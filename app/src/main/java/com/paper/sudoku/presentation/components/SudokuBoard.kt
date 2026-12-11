@@ -1,0 +1,936 @@
+package com.paper.sudoku.presentation.components
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Lightbulb
+import com.paper.sudoku.domain.model.SudokuCell
+import com.paper.sudoku.domain.game.ScoreEvent
+import com.paper.sudoku.domain.game.ScoreEventType
+import com.paper.sudoku.presentation.game.LockBubbleEvent
+import com.paper.sudoku.presentation.game.HintBulbEvent
+import com.paper.sudoku.presentation.theme.HandwrittenFamily
+import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@Composable
+fun SudokuBoard(
+    cells: List<SudokuCell>,
+    selectedIndex: Int?,
+    highlightedNumber: Int,
+    highlightMatchingNumbers: Boolean,
+    highlightMistakes: Boolean,
+    showConflictWarnings: Boolean,
+    errorIndices: Set<Int>,
+    conflictIndices: Set<Int>,
+    lineGlow: Map<Int, Float> = emptyMap(),
+    lineScale: Map<Int, Float> = emptyMap(),
+    scorePopups: List<ScoreEvent> = emptyList(),
+    onScorePopupFinished: (String) -> Unit = {},
+    onCellClick: (Int) -> Unit,
+    /**
+     * Identifier of the board load that produced [cells]. Each non-zero
+     * value the board has not yet presented replays the one-time loading
+     * presentation: every visible number - original clues, restored player
+     * entries and hint fills - reveals progressively centre-outward, and
+     * [onRevealStart] fires once. 0 (the default) disables the
+     * presentation: the board is shown complete immediately.
+     */
+    boardLoadId: Int = 0,
+    /** Event requesting the "locked cell" speech bubble; null = no bubble. */
+    lockBubble: LockBubbleEvent? = null,
+    /** Called when the bubble animation finishes so the caller can clear its state. */
+    onLockBubbleFinished: () -> Unit = {},
+    /**
+     * Event requesting the contextual hint bulb, rendered inside the
+     * currently selected cell; null = none.
+     */
+    hintBulb: HintBulbEvent? = null,
+    /** Called when the bulb animation finishes so the caller can clear its state. */
+    onHintBulbFinished: () -> Unit = {},
+    /**
+     * Fired exactly once per board load, on the same frame the first
+     * number begins its reveal animation. Callers use it to start the
+     * one-time loading sound so audio and animation start together. Never
+     * called when [boardLoadId] is 0 or when the load has already been
+     * presented (recomposition, modal return, mid-session review entry).
+     */
+    onRevealStart: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalSudokuColors.current
+    val selectedRow = selectedIndex?.let { it / 9 }
+    val selectedCol = selectedIndex?.let { it % 9 }
+    val selectedBox = selectedRow?.let { row ->
+        selectedCol?.let { col -> (row / 3) * 3 + col / 3 }
+    }
+    val selectedValue = selectedIndex?.let { cells.getOrNull(it)?.value } ?: 0
+    // The hint bulb anchors to the selected cell while its reminder is on
+    // screen; that cell's content is briefly de-emphasised behind it.
+    val hintIndex = hintBulb?.index
+    val effectiveNumber = when {
+        selectedValue in 1..9 -> selectedValue
+        highlightedNumber in 1..9 -> highlightedNumber
+        else -> 0
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .shadow(8.dp, RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.paperElevated)
+            .border(2.dp, colors.outerLine.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+    ) {
+        // The board fills the width its caller allows (call sites cap it on large
+        // screens), so the drawn grid and the computed font sizes stay in sync.
+        val cellWidth = maxWidth / 9
+        val density = LocalDensity.current
+        val cellPx = with(density) { cellWidth.toPx() }
+        val numberSize = with(density) {
+            (cellPx * 0.65f / density.fontScale).coerceAtLeast(9f).toSp()
+        }
+        val givenNumberSize = with(density) {
+            (cellPx * 0.70f / density.fontScale).coerceAtLeast(9f).toSp()
+        }
+        val noteSize = with(density) {
+            (cellPx * 0.22f / density.fontScale).coerceAtLeast(6f).toSp()
+        }
+
+        // Centre-outward reveal order, snapshotted once per board load from
+        // every visible number - original clues, restored player entries and
+        // hint fills - so the loading presentation shows the board's full
+        // saved state. Keyed to [boardLoadId] (not [cells]) so in-game moves
+        // never retrigger the sequence; a fresh composition of an already
+        // loaded board re-snapshots from the current cells but presents it
+        // as complete (see [revealed] below), so nothing replays.
+        val revealOrder = remember(boardLoadId) {
+            (0 until 81)
+                .filter { cells[it].value != 0 }
+                .sortedBy { index ->
+                    val row = index / 9
+                    val col = index % 9
+                    (row - 4).toFloat() * (row - 4) + (col - 4).toFloat() * (col - 4)
+                }
+        }
+
+        // Once the loading animation completes, every cell that was in the
+        // initial reveal set is marked as "loaded" and will appear immediately
+        // in subsequent recompositions. Cells populated by gameplay after load
+        // (hints, manual entries) are always visible immediately.
+        var revealed by remember(boardLoadId, revealOrder) {
+            mutableStateOf(if (boardLoadId == 0) revealOrder.toSet() else emptySet())
+        }
+
+        // Track whether the loading animation has finished for this board load.
+        // Once true, all cells that started with a value are visible (either
+        // via progressive reveal or because boardLoadId is 0 for non-loaded boards).
+        val loadingComplete = remember(boardLoadId) {
+            mutableStateOf(boardLoadId == 0 || revealed.size == revealOrder.size)
+        }
+
+        LaunchedEffect(boardLoadId, revealOrder) {
+            if (boardLoadId == 0 || revealed.containsAll(revealOrder)) {
+                loadingComplete.value = true
+                return@LaunchedEffect
+            }
+            // Hold one frame with nothing revealed so the hidden state is drawn,
+            // then stagger the centre-outward reveal.
+            delay(80)
+            // Fire the audio hook on the same frame the first number begins
+            // its reveal, so the one-time loading sound and the animation
+            // start together. The effect is keyed to the board-load
+            // sequence, so this fires exactly once per genuine load and
+            // never on resume, return, recomposition, or mid-session review
+            // entry.
+            onRevealStart()
+            for (index in revealOrder) {
+                revealed = revealed + index
+                delay(25)
+            }
+            loadingComplete.value = true
+        }
+
+        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+            val cell = size.width / 9f
+            // Base wash.
+            drawRect(colors.gridBackground)
+
+            for (index in 0 until 81) {
+                val row = index / 9
+                val col = index % 9
+                val cellValue = cells[index].value
+                val isSelected = index == selectedIndex
+                val isRelated = selectedIndex != null &&
+                    (row == selectedRow || col == selectedCol ||
+                        (row / 3) * 3 + col / 3 == selectedBox)
+                val isMatching = highlightMatchingNumbers && effectiveNumber != 0 &&
+                    cellValue == effectiveNumber
+
+                var fill: Color? = null
+                if (isRelated && !isMatching) fill = colors.relatedCell
+                if (isMatching) fill = colors.matchingNumberCell
+                // Matching selection keeps its sage interior; the pink outline
+                // below remains the strongest selection cue.
+                if (isSelected && !isMatching) fill = colors.pinkAccentSoft
+                if (highlightMistakes && index in errorIndices) {
+                    fill = blend(fill ?: colors.gridBackground, colors.error, 0.28f)
+                }
+                if (cells[index].hinted) {
+                    fill = blend(fill ?: colors.gridBackground, colors.hint, 0.10f)
+                }
+                if (fill != null) {
+                    drawRect(
+                        color = fill,
+                        topLeft = Offset(col * cell, row * cell),
+                        size = Size(cell + 0.7f, cell + 0.7f)
+                    )
+                }
+            }
+
+            // Completion wave: a soft sage-green wash travels cell by cell. Drawn
+            // under the grid lines so the paper grid stays crisp.
+            if (lineGlow.isNotEmpty()) {
+                for ((index, rawIntensity) in lineGlow) {
+                    val intensity = rawIntensity.coerceIn(0f, 1f)
+                    if (intensity <= 0f || index !in 0 until 81) continue
+                    val row = index / 9
+                    val col = index % 9
+                    drawRect(
+                        color = colors.completionHighlight.copy(alpha = 0.75f * intensity),
+                        topLeft = Offset(col * cell, row * cell),
+                        size = Size(cell + 0.7f, cell + 0.7f)
+                    )
+                }
+            }
+
+            // Thin and thick grid lines - subgrid boundaries are stronger visually
+            val thin = 0.6.dp.toPx().coerceAtLeast(0.8f)
+            val thick = 2.2.dp.toPx().coerceAtLeast(1.8f)
+            val outerStroke = 2.5.dp.toPx().coerceAtLeast(2.0f)
+            for (i in 0..9) {
+                val isThick = i % 3 == 0
+                val isOuter = i == 0 || i == 9
+                val stroke = when {
+                    isOuter -> outerStroke
+                    isThick -> thick
+                    else -> thin
+                }
+                val color = when {
+                    isOuter -> colors.outerLine
+                    isThick -> colors.lineThick
+                    else -> colors.lineThin.copy(alpha = 0.7f)
+                }
+                val pos = i * cell
+                drawLine(
+                    color = color,
+                    start = Offset(pos, 0f),
+                    end = Offset(pos, size.height),
+                    strokeWidth = stroke
+                )
+                drawLine(
+                    color = color,
+                    start = Offset(0f, pos),
+                    end = Offset(size.width, pos),
+                    strokeWidth = stroke
+                )
+            }
+
+            // Selected outline with pink accent, drawn over the grid so it stays crisp.
+            if (selectedIndex != null) {
+                val row = selectedIndex / 9
+                val col = selectedIndex % 9
+                val inset = 1.5.dp.toPx()
+                drawRect(
+                    color = colors.pinkAccent,
+                    topLeft = Offset(col * cell + inset, row * cell + inset),
+                    size = Size(cell - inset * 2, cell - inset * 2),
+                    style = Stroke(width = 2.dp.toPx())
+                )
+                // Subtle inner glow
+                val innerInset = 3.5.dp.toPx()
+                drawRect(
+                    color = colors.pinkAccentSoft,
+                    topLeft = Offset(col * cell + innerInset, row * cell + innerInset),
+                    size = Size(cell - innerInset * 2, cell - innerInset * 2),
+                    style = Stroke(width = 1.dp.toPx())
+                )
+            }
+
+            // Conflict indicator: a small red tick in the lower-right corner.
+            if (showConflictWarnings) {
+                for (index in conflictIndices) {
+                    if (index !in 0 until 81) continue
+                    val row = index / 9
+                    val col = index % 9
+                    val center = Offset(
+                        x = (col + 1) * cell - cell * 0.18f,
+                        y = (row + 1) * cell - cell * 0.18f
+                    )
+                    drawCircle(
+                        color = colors.error,
+                        radius = (cell * 0.065f).coerceAtLeast(1.4f),
+                        center = center
+                    )
+                }
+            }
+        }
+
+        Column(Modifier.fillMaxSize()) {
+            for (row in 0 until 9) {
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                ) {
+                    for (col in 0 until 9) {
+                        val index = row * 9 + col
+                        val cell = cells[index]
+                        val isSelected = index == selectedIndex
+                        val interactionSource = remember { MutableInteractionSource() }
+                        val description = buildString {
+                            append("Row ${row + 1}, column ${col + 1}")
+                            when {
+                                cell.value != 0 -> {
+                                    append(", ${cell.value}")
+                                    if (cell.given) append(", given")
+                                    if (cell.hinted) append(", hint")
+                                }
+
+                                cell.notes.isNotEmpty() -> {
+                                    append(", notes ${cell.notes.sorted().joinToString(" ")}")
+                                }
+
+                                else -> append(", empty")
+                            }
+                            if (index in errorIndices) append(", incorrect")
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .testTag("sudoku_cell_$index")
+                                .semantics {
+                                    contentDescription = description
+                                    selected = isSelected
+                                }
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = null
+                                ) { onCellClick(index) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CellContent(
+                                cell = cell,
+                                index = index,
+                                revealed = revealed,
+                                numberSize = numberSize,
+                                givenNumberSize = givenNumberSize,
+                                noteSize = noteSize,
+                                numberScale = lineScale[index] ?: 1f,
+                                isError = highlightMistakes && index in errorIndices,
+                                isConflict = showConflictWarnings && index in conflictIndices,
+                                dimmed = index == hintIndex
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Board-local overlay uses the live board dimensions, so popup anchors
+        // track responsive resizing without changing any cell layout.
+        scorePopups.forEach { popup ->
+            val (rowFraction, columnFraction) = scorePopupAnchor(popup)
+            val centerY = (maxHeight * rowFraction)
+                .coerceIn(75.dp, (maxHeight - 40.dp).coerceAtLeast(75.dp))
+            val centerX = (maxWidth * columnFraction)
+                .coerceIn(35.dp, (maxWidth - 35.dp).coerceAtLeast(35.dp))
+            Box(
+                Modifier
+                    .offset(
+                        x = centerX - 30.dp,
+                        y = centerY - 14.dp
+                    )
+                    .wrapContentSize()
+            ) {
+                FloatingScorePopup(popup, onScorePopupFinished)
+            }
+        }
+
+        // Locked-cell speech bubble overlay
+        lockBubble?.let { event ->
+            LockCellBubble(
+                event = event,
+                boardSize = minOf(maxWidth, maxHeight),
+                onFinished = onLockBubbleFinished
+            )
+        }
+
+        // Contextual hint bulb overlay: a small glowing bulb centered inside
+        // the selected cell, clipped to it. It refreshes (never stacks) on
+        // each new event and dismisses itself when its animation finishes.
+        hintBulb?.let { event ->
+            HintBulb(
+                event = event,
+                boardSize = minOf(maxWidth, maxHeight),
+                onFinished = onHintBulbFinished
+            )
+        }
+    }
+}
+
+private fun scorePopupAnchor(event: ScoreEvent): Pair<Float, Float> {
+    val index = event.sourceCell
+    if (index != null && index in 0 until 81) {
+        return ((index / 9 + 0.5f) / 9f) to ((index % 9 + 0.5f) / 9f)
+    }
+    val unit = event.structureIndex ?: 4
+    return when (event.type) {
+        ScoreEventType.ROW_COMPLETION -> ((unit + 0.5f) / 9f) to 0.5f
+        ScoreEventType.COLUMN_COMPLETION -> 0.5f to ((unit + 0.5f) / 9f)
+        ScoreEventType.SUBGRID_COMPLETION -> {
+            val row = (unit / 3) * 3 + 1.5f
+            val col = (unit % 3) * 3 + 1.5f
+            (row / 9f) to (col / 9f)
+        }
+        else -> 0.5f to 0.5f
+    }
+}
+
+@Composable
+fun FloatingScorePopup(
+    event: ScoreEvent,
+    onFinished: (String) -> Unit
+) {
+    val colors = LocalSudokuColors.current
+    val progress = remember(event.id) { Animatable(0f) }
+    LaunchedEffect(event.id) {
+        progress.animateTo(
+            1f,
+            animationSpec = tween(
+                durationMillis = 1000,
+                easing = FastOutSlowInEasing
+            )
+        )
+        onFinished(event.id)
+    }
+    Box(
+        modifier = Modifier
+            .graphicsLayer {
+                val p = progress.value
+                alpha = if (p < 0.45f) 1f else (1f - (p - 0.45f) / 0.55f).coerceIn(0f, 1f)
+                scaleX = when {
+                    p < 0.25f -> 0.75f + (1.05f - 0.75f) * (p / 0.25f)
+                    else -> 1.05f - 0.05f * ((p - 0.25f) / 0.75f).coerceIn(0f, 1f)
+                }
+                scaleY = scaleX
+                translationY = -40.dp.toPx() * p
+            }
+            .clip(RoundedCornerShape(8.dp))
+            .background(colors.sageAccentSoft)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "+${event.amount}",
+            color = colors.ink,
+            fontFamily = HandwrittenFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 28.sp,
+            lineHeight = 30.sp,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun CellContent(
+    cell: SudokuCell,
+    index: Int,
+    revealed: Set<Int>,
+    numberSize: androidx.compose.ui.unit.TextUnit,
+    givenNumberSize: androidx.compose.ui.unit.TextUnit,
+    noteSize: androidx.compose.ui.unit.TextUnit,
+    numberScale: Float,
+    isError: Boolean,
+    isConflict: Boolean,
+    dimmed: Boolean = false
+) {
+    val colors = LocalSudokuColors.current
+    var flashCorrect by remember { mutableStateOf(false) }
+    // While the hint bulb floats over this cell, its number/notes are briefly
+    // de-emphasised so the bulb reads clearly; the content fades back when
+    // the bulb is dismissed (or the cell changes).
+    val dimAlpha by animateFloatAsState(
+        targetValue = if (dimmed) 0.15f else 1f,
+        animationSpec = tween(
+            durationMillis = if (dimmed) 160 else 220,
+            easing = FastOutSlowInEasing
+        ),
+        label = "cell-dim-$index"
+    )
+    LaunchedEffect(cell.value) {
+        if (!cell.given && !cell.hinted && cell.value != 0 && !isError) {
+            flashCorrect = true
+            delay(360)
+            flashCorrect = false
+        } else {
+            flashCorrect = false
+        }
+    }
+
+    AnimatedContent(
+        targetState = cell.value,
+        transitionSpec = {
+            (fadeIn(tween(150)) + scaleIn(tween(180), initialScale = 0.72f)) togetherWith
+                fadeOut(tween(90))
+        },
+        label = "cell-value"
+    ) { value ->
+        if (value != 0) {
+            // Cells that appear during board loading (given clues, restored player
+            // entries, restored hints) participate in the progressive reveal. Cells
+            // populated by *current* gameplay operations (new hints, manual entries)
+            // must appear immediately and bypass the reveal animation.
+            val isRevealTarget = (cell.given || cell.hinted || index in revealed)
+            val isGameplayValue = cell.hinted && index !in revealed
+            // Must be composed unconditionally so the animation node exists from the
+            // first frame; it simply animates 0→1 when the index enters `revealed`.
+            val revealProgress by animateFloatAsState(
+                targetValue = if (isRevealTarget && !isGameplayValue) (if (revealed.contains(index)) 1f else 0f) else 1f,
+                animationSpec = tween(
+                    durationMillis = 250,
+                    easing = FastOutSlowInEasing
+                ),
+                label = "cell-reveal-$index"
+            )
+            // Cells in the reveal set appear progressively; gameplay-introduced
+            // values and non-given cells that weren't in the initial set are
+            // visible immediately.
+            val revealedYet = isGameplayValue || !isRevealTarget || revealed.contains(index)
+            if (revealedYet) {
+                val color = when {
+                    cell.hinted -> colors.hint
+                    isError -> colors.error
+                    cell.given -> colors.fixedClue
+                    flashCorrect -> colors.sageAccent
+                    else -> colors.userNumber
+                }
+                val baseScale = if (isRevealTarget && !isGameplayValue) 0.8f + 0.2f * revealProgress else 1f
+                Text(
+                    text = value.toString(),
+                    modifier = Modifier
+                        .graphicsLayer {
+                            alpha = dimAlpha * (if (isRevealTarget && !isGameplayValue) revealProgress else 1f)
+                            scaleX = baseScale * numberScale
+                            scaleY = baseScale * numberScale
+                        },
+                    fontSize = if (cell.given) givenNumberSize else numberSize,
+                    lineHeight = numberSize,
+                    fontWeight = if (cell.given) FontWeight.Medium else FontWeight.Normal,
+                    color = color,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1
+                )
+            }
+        } else if (cell.notes.isNotEmpty()) {
+            // Same dimming as the number above: notes behind the bulb fade
+            // out and smoothly return with it.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = dimAlpha }
+            ) {
+                NoteGrid(notes = cell.notes, fontSize = noteSize)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoteGrid(
+    notes: Set<Int>,
+    fontSize: androidx.compose.ui.unit.TextUnit
+) {
+    val colors = LocalSudokuColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(1.5.dp)
+    ) {
+        for (row in 0 until 3) {
+            Row(Modifier.weight(1f)) {
+                for (col in 0 until 3) {
+                    val digit = row * 3 + col + 1
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (digit in notes) {
+                            Text(
+                                text = digit.toString(),
+                                fontSize = fontSize,
+                                lineHeight = fontSize,
+                                color = colors.pencil,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun blend(base: Color, overlay: Color, amount: Float): Color {
+    val a = amount.coerceIn(0f, 1f)
+    return Color(
+        red = base.red * (1 - a) + overlay.red * a,
+        green = base.green * (1 - a) + overlay.green * a,
+        blue = base.blue * (1 - a) + overlay.blue * a,
+        alpha = 1f
+    )
+}
+
+/**
+ * A compact speech-bubble overlay for locked cells. It is anchored directly
+ * above the attempted cell (flipping below when there is not enough room
+ * above) with a tail pointing at the cell. It fades in with a slight rise,
+ * stays for a short while, then fades out and reports [onFinished] so the
+ * caller can clear the event.
+ */
+@Composable
+fun LockCellBubble(
+    event: LockBubbleEvent,
+    boardSize: Dp,
+    onFinished: () -> Unit
+) {
+    val index = event.index
+    if (index !in 0 until 81) return
+
+    val colors = LocalSudokuColors.current
+    val density = LocalDensity.current
+
+    // All board geometry stays in Dp; no pixel round-tripping, so the bubble
+    // tracks responsive resizing without density-dependent drift.
+    val cell = boardSize / 9
+    val row = index / 9
+    val col = index % 9
+    val cellCenterX = ((col + 0.5f) * cell.value).dp
+    val cellTopY = (row * cell.value).dp
+    val cellBottomY = ((row + 1f) * cell.value).dp
+
+    // Bubble geometry
+    val bubbleWidth = 170.dp
+    val bubbleHeight = 56.dp
+    val cornerRadius = 14.dp
+    val tailHeight = 8.dp
+    val tailWidth = 10.dp
+    val gap = 6.dp
+
+    // Prefer the slot above the cell; flip below when the top rows leave
+    // no room for the bubble + tail.
+    val placeAbove = cellTopY >= bubbleHeight + tailHeight + gap
+    val bubbleTopY = if (placeAbove) {
+        cellTopY - bubbleHeight - tailHeight - gap
+    } else {
+        cellBottomY + tailHeight + gap
+    }
+
+    // Keep the bubble fully inside the board horizontally.
+    val clampedX = (cellCenterX - bubbleWidth / 2)
+        .coerceIn(8.dp, (boardSize - bubbleWidth - 8.dp).coerceAtLeast(8.dp))
+
+    // Fade-in + slight upward movement, hold, then fade out. Keyed on the
+    // event id, so a repeat attempt restarts the same bubble (refresh, never
+    // stack).
+    val progress = remember(event.id) { Animatable(0f) }
+    LaunchedEffect(event.id) {
+        progress.animateTo(
+            1f,
+            animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing)
+        )
+        delay(1200)
+        progress.animateTo(
+            0f,
+            animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing)
+        )
+        onFinished()
+    }
+    val risePx = with(density) { 8.dp.toPx() }
+
+    Box(
+        modifier = Modifier
+            .graphicsLayer {
+                alpha = progress.value
+                translationY = risePx * (1f - progress.value)
+            }
+            .offset(x = clampedX, y = bubbleTopY)
+    ) {
+        // Speech bubble body
+        Box(
+            modifier = Modifier
+                .width(bubbleWidth)
+                .height(bubbleHeight)
+                .shadow(3.dp, RoundedCornerShape(cornerRadius))
+                .background(colors.paper, RoundedCornerShape(cornerRadius))
+                .border(
+                    width = 1.dp,
+                    color = colors.sageAccent.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(cornerRadius)
+                )
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "This number is correct! Let's keep it safe. 😊",
+                color = colors.ink,
+                fontFamily = HandwrittenFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+                maxLines = 2,
+                textAlign = TextAlign.Center
+            )
+        }
+
+        // Tail: a small triangle aimed at the cell, filled like the bubble body
+        // with the same sage edge. Coordinates are local to the outer box,
+        // which is already offset to (clampedX, bubbleTopY).
+        val strokeW = with(density) { 1.dp.toPx() }
+        Canvas(
+            modifier = Modifier
+                .size(width = tailWidth, height = tailHeight)
+                .offset(
+                    x = (cellCenterX - clampedX - tailWidth / 2)
+                        .coerceIn(0.dp, bubbleWidth - tailWidth),
+                    y = if (placeAbove) bubbleHeight else (0.dp - tailHeight)
+                )
+        ) {
+            val cx = size.width / 2f
+            val path = Path().apply {
+                if (placeAbove) {
+                    moveTo(0f, 0f)
+                    lineTo(size.width, 0f)
+                    lineTo(cx, size.height)
+                } else {
+                    moveTo(0f, size.height)
+                    lineTo(size.width, size.height)
+                    lineTo(cx, 0f)
+                }
+                close()
+            }
+            drawPath(path = path, color = colors.paper)
+            drawPath(
+                path = path,
+                color = colors.sageAccent.copy(alpha = 0.5f),
+                style = Stroke(width = strokeW)
+            )
+        }
+    }
+}
+
+/**
+ * Contextual hint bulb. When the idle reminder fires, a small glowing
+ * lightbulb appears *inside* the currently selected cell, centered, and
+ * never overflows into neighbouring cells: it is a board-coordinate overlay
+ * clipped to the selected cell, layered above the cell content with a high
+ * z-index, and it intercepts no input.
+ *
+ * The animation is crisp and brief: a quick fade-in, a scale up from 0.65
+ * with a small overshoot to 1.08 before settling, a short two-step shake,
+ * and a golden glow that briefly intensifies then settles — roughly 0.9 s
+ * total, then a quick fade-out.
+ *
+ * It is purely presentational: it never triggers or consumes a hint, and
+ * plays no sound. While it is on screen, the selected cell's own number or
+ * notes are de-emphasised (driven separately in [CellContent]) and restored
+ * when the bulb disappears. Keyed on the event id, so a fresh reminder
+ * refreshes the bulb (never stacks) and the composable dismisses itself
+ * when its animation finishes.
+ */
+@Composable
+fun HintBulb(
+    event: HintBulbEvent,
+    boardSize: Dp,
+    onFinished: () -> Unit
+) {
+    val index = event.index
+    if (index !in 0 until 81) return
+
+    val colors = LocalSudokuColors.current
+    val density = LocalDensity.current
+
+    // All geometry stays in Dp, so the bulb tracks responsive resizing
+    // without density-dependent drift.
+    val cell = boardSize / 9
+    val row = index / 9
+    val col = index % 9
+    val cellLeft = cell * col.toFloat()
+    val cellTop = cell * row.toFloat()
+
+    // The glow canvas fills the whole cell: its radial gradient reaches the
+    // cell edge midpoints and fades out (corners stay clear), so it reads as
+    // a circle of light around the bulb without ever bleeding into a
+    // neighbour. The bulb icon scales with the cell but clamps to a range
+    // that stays crisp on normal phone screens.
+    val bulbSize = (cell * 0.42f).coerceIn(13.dp, 20.dp)
+
+    // Bright golden-yellow glow, visible in both light and dark themes.
+    val glowCore = Color(0xFFFFF0B0)
+    val glowMid = Color(0xFFFFD84A)
+
+    // Animation channels, reset together when a new reminder event arrives.
+    val alphaAnim = remember(event.id) { Animatable(0f) }
+    val scaleAnim = remember(event.id) { Animatable(0.65f) }
+    val shakeAnim = remember(event.id) { Animatable(0f) }
+    val glowAnim = remember(event.id) { Animatable(0f) }
+
+    LaunchedEffect(event.id) {
+        coroutineScope {
+            // Quick, smooth fade-in.
+            launch {
+                alphaAnim.animateTo(1f, tween(170, easing = FastOutSlowInEasing))
+            }
+            // Crisp scale: 0.65 -> 1.08 (overshoot) -> settle at 1.0.
+            launch {
+                scaleAnim.animateTo(1.08f, tween(230, easing = FastOutSlowInEasing))
+                scaleAnim.animateTo(1f, tween(140, easing = FastOutSlowInEasing))
+            }
+            // Short, subtle two-step shake (~300 ms total).
+            launch {
+                shakeAnim.animateTo(2.4f, tween(95, easing = FastOutSlowInEasing))
+                shakeAnim.animateTo(-2.4f, tween(95, easing = FastOutSlowInEasing))
+                shakeAnim.animateTo(0f, tween(110, easing = FastOutSlowInEasing))
+            }
+            // Controlled glow pulse: intensify, then settle.
+            launch {
+                glowAnim.animateTo(1f, tween(400, easing = FastOutSlowInEasing))
+                glowAnim.animateTo(0.55f, tween(180, easing = FastOutSlowInEasing))
+            }
+        }
+        // Rest briefly at the settled state, then fade out.
+        delay(140)
+        alphaAnim.animateTo(0f, tween(180, easing = FastOutSlowInEasing))
+        onFinished()
+    }
+
+    // Read the glow value in the composition body so the canvas below
+    // re-renders as the animation progresses.
+    val glowLevel = glowAnim.value
+
+    // Outer container: exactly the selected cell, hard-clipped to it so the
+    // bulb can never bleed into neighbouring cells. It intercepts no input
+    // (no pointer modifier), so cell selection and gameplay are unaffected.
+    Box(
+        modifier = Modifier
+            .zIndex(2f)
+            .offset(x = cellLeft, y = cellTop)
+            .size(cell)
+            .clip(RoundedCornerShape(0.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        // Inner layer carries the fade / scale / shake; the glow canvas and
+        // icon sit centered inside the cell.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = alphaAnim.value
+                    scaleX = scaleAnim.value
+                    scaleY = scaleAnim.value
+                    translationX = with(density) { shakeAnim.value.dp.toPx() }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            // Bright, clearly visible golden-yellow glow.
+            Canvas(Modifier.fillMaxSize()) {
+                val r = size.minDimension / 2f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            glowCore.copy(alpha = 0.75f * glowLevel),
+                            glowMid.copy(alpha = 0.42f * glowLevel),
+                            glowMid.copy(alpha = 0.14f * glowLevel),
+                            Color.Transparent
+                        ),
+                        center = Offset(r, r),
+                        radius = r
+                    ),
+                    radius = r
+                )
+            }
+            // The bulb itself.
+            Icon(
+                imageVector = Icons.Outlined.Lightbulb,
+                contentDescription = null,
+                modifier = Modifier.size(bulbSize),
+                tint = colors.hint
+            )
+        }
+    }
+}

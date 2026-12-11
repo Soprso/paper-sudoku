@@ -1,0 +1,90 @@
+# Gradle
+/build/
+/.gradle/
+/.gradle/*
+*~
+.DS_Store
+
+# Production Android
+local.properties
+
+# Keystore files
+/*. keystore
+/*.jks
+
+# Signing configurations
+/signing.properties
+/secrets.properties
+
+# IDE
+.idea/
+*.iml
+*.iws
+*.ipr
+
+# Android Studio
+*.AndroidStudio.plist
+*.AndroidStudio*
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Build outputs
+*.apk
+*.ap_.
+*.aab
+*.jar
+*.war
+*.ear
+
+# Maven
+target/
+
+# Gradle caches
+.gradle/
+build/
+
+# External native build folder generated in Android Studio 
+/ndk/
+
+# Debugging records in Android Studio
+*.trace
+
+# Java class files
+*.class
+
+# Coverage files
+*.ec
+*.exec
+*.cover
+*.class
+*.gcno
+*.gcda
+
+# Kotlin
+*.kts
+
+# Kotlin metadata
+*.kotlin_module
+*.kotlin_prebuilt
+
+# ProGuard
+bfuscated.txt
+
+# Crashlytics
+firebasecrashlytics.com.googleapis.com
+
+# Large binary media files
+*.mp4
+*.mov
+*.avi
+
+# Duplicate asset backups (same content as app/src/main/res)
+/assets/
+docs/

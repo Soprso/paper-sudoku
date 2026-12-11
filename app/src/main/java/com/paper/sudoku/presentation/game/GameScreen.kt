@@ -1,0 +1,1942 @@
+package com.paper.sudoku.presentation.game
+
+import android.os.SystemClock
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.Backspace
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.Undo
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.paper.sudoku.R
+import com.paper.sudoku.domain.model.AppSettings
+import com.paper.sudoku.domain.game.ScoreEvent
+import com.paper.sudoku.domain.model.Difficulty
+import com.paper.sudoku.domain.model.GameMode
+import com.paper.sudoku.domain.model.GameStatus
+import com.paper.sudoku.presentation.components.HandDrawnDivider
+import com.paper.sudoku.presentation.components.PaperCard
+import com.paper.sudoku.presentation.components.PaperPill
+import com.paper.sudoku.presentation.components.PrimaryActionButton
+import com.paper.sudoku.presentation.components.QuietActionButton
+import com.paper.sudoku.presentation.components.SectionLabel
+import com.paper.sudoku.presentation.components.SudokuBoard
+import com.paper.sudoku.presentation.components.FloatingScorePopup
+import com.paper.sudoku.presentation.components.paperTexture
+import com.paper.sudoku.presentation.theme.HandwrittenFamily
+import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import com.paper.sudoku.presentation.theme.PaperTypography
+import com.paper.sudoku.presentation.theme.difficultyColor
+import com.paper.sudoku.util.formatDuration
+import com.paper.sudoku.util.rememberFeedbackController
+import kotlin.math.PI
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+@Composable
+fun GameScreen(
+    viewModel: GameViewModel,
+    onBack: () -> Unit,
+    onNextLevel: (Difficulty, Int) -> Unit,
+    onHome: () -> Unit,
+    onSettings: () -> Unit
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val elapsed by viewModel.elapsedMillis.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val colors = LocalSudokuColors.current
+    val feedback = rememberFeedbackController()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestSettings by rememberUpdatedState(settings)
+
+    // --- Contextual idle hint-bulb reminder ----------------------------------------
+    // A single-slot, presentation-only request for the glowing bulb near the
+    // selected cell. Each reminder is a new event id, so the bulb refreshes
+    // (never stacks) and dismisses itself when its animation finishes.
+    var hintBulbEvent by remember { mutableStateOf<HintBulbEvent?>(null) }
+    // Plain, non-observable marker of the last meaningful gameplay
+    // interaction. Marking it must never trigger a recomposition.
+    val idleTracker = remember { IdleTracker() }
+    // The reminder loop only runs while the screen is actually in the
+    // foreground, so a pending idle job is cancelled the moment the gameplay
+    // screen leaves the foreground.
+    val foregroundState = remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState == Lifecycle.State.RESUMED)
+    }
+
+    // Transient, presentation-only highlight/scale values for the completion
+    // wave. They never feed back into the puzzle or scoring state.
+    val lineGlow = remember { mutableStateMapOf<Int, Float>() }
+    val lineScale = remember { mutableStateMapOf<Int, Float>() }
+    val seenLineWaves = remember { mutableSetOf<String>() }
+    val scorePopups = remember { mutableStateListOf<ScoreEvent>() }
+    val seenScorePopupIds = remember { mutableSetOf<String>() }
+
+    LaunchedEffect(viewModel) {
+        viewModel.lineCompletionEvents.collect { event ->
+            event.takeUnseen(seenLineWaves)?.let { accepted ->
+                playCompletionWave(accepted, lineGlow, lineScale) { popup ->
+                    if (seenScorePopupIds.add(popup.id)) scorePopups.add(popup)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.scorePopupEvents.collect { popup ->
+            if (seenScorePopupIds.add(popup.id)) scorePopups.add(popup)
+        }
+    }
+
+    // Single bubble slot: a new event replaces (never stacks) the current bubble.
+    var lockBubbleEvent by remember { mutableStateOf<LockBubbleEvent?>(null) }
+    LaunchedEffect(viewModel) {
+        viewModel.lockBubbleEvents.collect { event ->
+            lockBubbleEvent = event
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.feedback.collect { event ->
+            val current = latestSettings
+            when (event) {
+                FeedbackEvent.TAP -> feedback.tap(current.soundEnabled, current.hapticsEnabled)
+                FeedbackEvent.SOFT -> feedback.soft(current.soundEnabled, current.hapticsEnabled)
+                FeedbackEvent.ERROR -> feedback.error(current.soundEnabled, current.hapticsEnabled)
+                FeedbackEvent.SUCCESS -> feedback.success(current.soundEnabled, current.hapticsEnabled)
+                FeedbackEvent.CORRECT_ENTRY -> feedback.correctEntry(current.soundEnabled)
+            }
+        }
+    }
+
+    // --- One-time new-board clue-reveal sound --------------------------------------
+    // The board is the single timing authority: it invokes [onRevealStart] on
+    // the exact frame the first number begins its reveal animation,
+    // so the audio and the animation start together and can never desync.
+    // It fires at most once per board load (keyed to [boardLoadId]) and never
+    // on resume, Settings return, recomposition, or mid-session review entry.
+    val revealScope = rememberCoroutineScope()
+    val onRevealStart: () -> Unit = onRevealStart@{
+        if (!latestSettings.soundEnabled) return@onRevealStart
+        if (feedback.isRevealReady()) {
+            feedback.reveal(true)
+        } else {
+            // Rare cold start: the sample is still decoding. Begin as soon as
+            // it is ready, with a bounded wait so a stuck load can never
+            // leave an orphaned or overlapping stream.
+            revealScope.launch {
+                var tries = 0
+                while (!feedback.isRevealReady() && tries < 20) {
+                    delay(25)
+                    tries++
+                }
+                feedback.reveal(latestSettings.soundEnabled)
+            }
+        }
+    }
+
+    // --- Contextual idle hint-bulb reminder ------------------------------------------
+    // While a player has a selected, editable cell and sits idle, a small
+    // glowing bulb floats near that cell: first after ~8 s of inactivity,
+    // then ~every 15 s while they stay idle. Any meaningful interaction
+    // (which marks the idle tracker) restarts the 8 s window and cancels a
+    // bulb on screen; a changed selection repositions the reminder to the
+    // new cell. A lightweight poll keeps the loop simple and it cancels
+    // cleanly on recomposition or when the screen leaves the foreground
+    // (keyed on both the viewModel and foregroundState), so an old
+    // session's timer can't leak into a newly opened one. The reminder is
+    // purely presentational: it never triggers or consumes a hint.
+    LaunchedEffect(viewModel, foregroundState.value) {
+        if (!foregroundState.value) return@LaunchedEffect
+        // (Re)starting the loop happens on entry and whenever the screen
+        // returns to the foreground; reset the idle window so a bulb can't
+        // fire instantly from time accumulated while the screen was hidden.
+        idleTracker.mark()
+        var bulbSequence = 0
+        var lastCell: Int? = null
+        var reminded = false
+        var lastReminderTime = 0L
+        var lastSeenInteraction = idleTracker.lastInteractionMillis
+        while (isActive) {
+            delay(250)
+            val ui = viewModel.state.value
+            // Remind only while a hint is genuinely available: an active,
+            // unpaused game with no completion, game-over, or review screen
+            // up. (This app has no hint limit, so "no hints remaining" is
+            // covered by the button being disabled or unavailable.)
+            val hintAvailable =
+                ui.status == GameStatus.IN_PROGRESS &&
+                    !ui.paused &&
+                    !ui.isLoading &&
+                    !ui.showCompletionOverlay &&
+                    !ui.showGameOverOverlay &&
+                    !ui.isReview
+            // The reminder needs a selected, editable cell (not a fixed
+            // clue, and not a hint-filled or locked cell) to anchor the
+            // bulb to.
+            val targetCell = if (hintAvailable) ui.selectedIndex else null
+            val targetValid = targetCell?.let { ui.cells.getOrNull(it)?.isEditable == true } == true
+            if (!hintAvailable || !targetValid) {
+                // No valid target: dismiss any active bulb and reset the
+                // clock so the first 8 s window starts fresh when a cell
+                // becomes selectable again.
+                if (hintBulbEvent != null) hintBulbEvent = null
+                lastCell = null
+                reminded = false
+                lastSeenInteraction = idleTracker.lastInteractionMillis
+                continue
+            }
+            val cell = targetCell!!
+            // A new meaningful interaction restarts the 8 s window and
+            // cancels any bulb currently on screen.
+            val currentInteraction = idleTracker.lastInteractionMillis
+            if (currentInteraction != lastSeenInteraction) {
+                lastSeenInteraction = currentInteraction
+                reminded = false
+                if (hintBulbEvent != null) hintBulbEvent = null
+            }
+            if (cell != lastCell) {
+                // Selection changed: reposition the reminder to the new cell
+                // and restart its timer. (Selecting is itself a marked
+                // interaction, so the 8 s window just reset.)
+                lastCell = cell
+                reminded = false
+            }
+            val now = SystemClock.elapsedRealtime()
+            val due = when {
+                !reminded -> lastSeenInteraction + 8_000L
+                else -> lastReminderTime + 15_000L
+            }
+            if (now >= due) {
+                // Refresh (never stack) the bulb for this cell.
+                bulbSequence += 1
+                hintBulbEvent = HintBulbEvent(id = bulbSequence.toString(), index = cell)
+                reminded = true
+                lastReminderTime = now
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) viewModel.onAppBackgrounded()
+            foregroundState.value =
+                lifecycleOwner.lifecycle.currentState == Lifecycle.State.RESUMED
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    BackHandler {
+        when {
+            state.showCompletionOverlay -> viewModel.dismissCompletionOverlay()
+            state.paused -> {
+                viewModel.onExit()
+                onBack()
+            }
+            else -> {
+                viewModel.onExit()
+                onBack()
+            }
+        }
+    }
+
+    // Show completed screen when game is done (completion overlay is active)
+    val showCompletedScreen = state.status == GameStatus.COMPLETED && 
+        state.showCompletionOverlay
+    
+    // Show gameplay UI when viewing solved board after completion
+    val showSolvedBoard = state.status == GameStatus.COMPLETED && 
+        !state.showCompletionOverlay && 
+        state.completion != null && 
+        state.isReview
+
+    // Only show gameplay UI when not completed and not in completion overlay state
+    val showGameplay = state.status == GameStatus.IN_PROGRESS && 
+        !state.paused && 
+        !state.showCompletionOverlay &&
+        !state.showGameOverOverlay
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .paperTexture(colors)
+    ) {
+        if (state.isLoading) {
+            LoadingGame(onBack)
+        } else if (state.error != null && state.cells.isEmpty()) {
+            GameError(state.error ?: "Something went wrong.", viewModel::load, onBack)
+        } else if (showCompletedScreen && state.completion != null) {
+            val completion = state.completion!!
+            // Render the dedicated completed screen with opaque background
+            GameCompletedScreen(
+                summary = completion,
+                onNext = {
+                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                    val next = completion.nextLevel
+                    if (next != null) onNextLevel(completion.difficulty, next) else onHome()
+                },
+                onHome = {
+                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                    onHome()
+                },
+                onViewBoard = {
+                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                    viewModel.dismissCompletionOverlay()
+                }
+            )
+        } else if (showSolvedBoard) {
+            GameplayLayout(
+                state = state,
+                elapsedMillis = elapsed,
+                settings = settings,
+                review = true,
+                lineGlow = lineGlow,
+                lineScale = lineScale,
+                scorePopups = emptyList(),
+                onScorePopupFinished = { id -> scorePopups.removeAll { it.id == id } },
+                lockBubble = null,
+                onLockBubbleFinished = {},
+                hintBulb = null,
+                onRevealStart = {},
+                onBack = {
+                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                    viewModel.onExit()
+                    onBack()
+                },
+                onPause = {
+                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                    viewModel.pauseGame()
+                },
+                onSettings = onSettings,
+                onUndo = {},
+                onErase = {},
+                onNotes = {},
+                onHint = {},
+                onNumber = {},
+                onCellClick = {}
+            )
+        } else if (showGameplay) {
+            GameplayLayout(
+                state = state,
+                elapsedMillis = elapsed,
+                settings = settings,
+                review = false,
+                lineGlow = lineGlow,
+                lineScale = lineScale,
+                scorePopups = scorePopups,
+                onScorePopupFinished = { id -> scorePopups.removeAll { it.id == id } },
+                lockBubble = lockBubbleEvent,
+                onLockBubbleFinished = { lockBubbleEvent = null },
+                onBack = {
+                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                    viewModel.onExit()
+                    onBack()
+                },
+                onPause = {
+                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                    viewModel.pauseGame()
+                },
+                onSettings = onSettings,
+                hintBulb = hintBulbEvent,
+                onHintBulbFinished = { hintBulbEvent = null },
+                onRevealStart = onRevealStart,
+                onUndo = {
+                    idleTracker.mark()
+                    viewModel.onUndo()
+                },
+                onErase = {
+                    idleTracker.mark()
+                    viewModel.onErase()
+                },
+                onNotes = {
+                    idleTracker.mark()
+                    viewModel.togglePencilMode()
+                },
+                onHint = {
+                    idleTracker.mark()
+                    viewModel.onHint()
+                },
+                onNumber = { digit ->
+                    idleTracker.mark()
+                    viewModel.onNumberPressed(digit)
+                },
+                onCellClick = { index ->
+                    idleTracker.mark()
+                    viewModel.onCellSelected(index)
+                }
+            )
+        }
+
+        if (state.showGameOverOverlay) {
+            GameOverOverlay(
+                mistakes = state.mistakes,
+                limit = settings.mistakeLimit,
+                onRetry = {
+                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                    viewModel.restart()
+                },
+                onHome = {
+                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                    viewModel.onExit()
+                    onHome()
+                }
+            )
+        }
+
+        if (state.paused && state.status == GameStatus.IN_PROGRESS &&
+            !state.showGameOverOverlay
+        ) {
+            PauseOverlay(
+                elapsedMillis = elapsed,
+                onResume = {
+                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                    viewModel.resumeGame()
+                },
+                onHome = {
+                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                    viewModel.onExit()
+                    onHome()
+                }
+            )
+        }
+
+        scorePopups.firstOrNull { it.type == com.paper.sudoku.domain.game.ScoreEventType.PUZZLE_COMPLETION }
+            ?.let { finalPopup ->
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    FloatingScorePopup(finalPopup) { id ->
+                        scorePopups.removeAll { it.id == id }
+                    }
+                }
+            }
+    }
+}
+
+@Composable
+private fun GameplayLayout(
+    state: GameUiState,
+    elapsedMillis: Long,
+    settings: AppSettings,
+    review: Boolean,
+    hintBulb: HintBulbEvent? = null,
+    onHintBulbFinished: () -> Unit = {},
+    onRevealStart: () -> Unit = {},
+    lineGlow: Map<Int, Float>,
+    lineScale: Map<Int, Float>,
+    scorePopups: List<ScoreEvent> = emptyList(),
+    onScorePopupFinished: (String) -> Unit = {},
+    onBack: () -> Unit,
+    onPause: () -> Unit,
+    onSettings: () -> Unit,
+    onUndo: () -> Unit,
+    onErase: () -> Unit,
+    onNotes: () -> Unit,
+    onHint: () -> Unit,
+    onNumber: (Int) -> Unit,
+    onCellClick: (Int) -> Unit,
+    lockBubble: LockBubbleEvent? = null,
+    onLockBubbleFinished: () -> Unit = {}
+) {
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        val landscape = maxWidth > maxHeight
+        val sizing = gameplaySizing(maxWidth, maxHeight)
+        if (landscape) {
+            val contentWidth = maxWidth - sizing.horizontalPadding * 2
+            val paneWidth = ((contentWidth - 12.dp) * 0.5f).coerceAtLeast(1.dp)
+            // On tablets the controls do not need to keep growing; the board
+            // takes every extra pixel instead.
+            val controlsWidth = minOf(paneWidth, 420.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(
+                        horizontal = sizing.horizontalPadding,
+                        vertical = sizing.verticalPadding
+                    ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BoardPane(
+                    state = state,
+                    review = review,
+                    settings = settings,
+                    lineGlow = lineGlow,
+                    lineScale = lineScale,
+                    scorePopups = scorePopups,
+                    onScorePopupFinished = onScorePopupFinished,
+                    onCellClick = onCellClick,
+                    lockBubble = lockBubble,
+                    onLockBubbleFinished = onLockBubbleFinished,
+                    hintBulb = hintBulb,
+                    onHintBulbFinished = onHintBulbFinished,
+                    onRevealStart = onRevealStart,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(
+                    modifier = Modifier
+                        .width(controlsWidth)
+                        .fillMaxHeight(),
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    GameTopBar(
+                        state = state,
+                        onBack = onBack,
+                        onPause = onPause,
+                        onSettings = onSettings,
+                        compact = sizing.compact,
+                        condensed = sizing.condensedHeader
+                    )
+                    Spacer(Modifier.height(sizing.statsGap))
+                    GameStatsRow(
+                        state = state,
+                        elapsedMillis = elapsedMillis,
+                        mistakeLimit = settings.mistakeLimit,
+                        compact = sizing.compact
+                    )
+                    Spacer(Modifier.height(sizing.controlsGap))
+                    if (review) {
+                        ReviewFooter()
+                    } else {
+                        ToolsRow(
+                            state = state,
+                            onUndo = onUndo,
+                            onErase = onErase,
+                            onNotes = onNotes,
+                            onHint = onHint,
+                            sizing = sizing
+                        )
+                        Spacer(Modifier.height(sizing.controlsGap))
+                        NumberPad(
+                            state = state,
+                            onNumber = onNumber,
+                            sizing = sizing
+                        )
+                        if (sizing.showInstruction) {
+                            Spacer(Modifier.height(sizing.keypadGap))
+                            GameInstruction(state = state)
+                        }
+                    }
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(
+                        horizontal = sizing.horizontalPadding,
+                        vertical = sizing.verticalPadding
+                    ),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = sizing.maxContentWidth)
+                        .fillMaxWidth()
+                        .fillMaxHeight()
+                ) {
+                    GameTopBar(
+                        state = state,
+                        onBack = onBack,
+                        onPause = onPause,
+                        onSettings = onSettings,
+                        compact = sizing.compact,
+                        condensed = sizing.condensedHeader
+                    )
+                    Spacer(Modifier.height(sizing.headerGap))
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        GameStatsRow(
+                            state = state,
+                            elapsedMillis = elapsedMillis,
+                            mistakeLimit = settings.mistakeLimit,
+                            compact = sizing.compact
+                        )
+                        Spacer(Modifier.height(sizing.statsGap))
+                        if (review) {
+                            BoardPane(
+                                state = state,
+                                review = true,
+                                settings = settings,
+                                lineGlow = lineGlow,
+                                lineScale = lineScale,
+                                scorePopups = emptyList(),
+                                onScorePopupFinished = onScorePopupFinished,
+                                onCellClick = onCellClick,
+                                boardLoadId = 0,
+                                lockBubble = null,
+                                onLockBubbleFinished = {},
+                                hintBulb = null,
+                                onHintBulbFinished = {},
+                                onRevealStart = {},
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(sizing.controlsGap))
+                            ReviewFooter()
+                        } else {
+                            BoardPane(
+                                state = state,
+                                review = false,
+                                settings = settings,
+                                lineGlow = lineGlow,
+                                lineScale = lineScale,
+                                scorePopups = scorePopups,
+                                onScorePopupFinished = onScorePopupFinished,
+                                onCellClick = onCellClick,
+                                boardLoadId = state.boardLoadId,
+                                lockBubble = lockBubble,
+                                onLockBubbleFinished = onLockBubbleFinished,
+                                hintBulb = hintBulb,
+                                onHintBulbFinished = onHintBulbFinished,
+                                onRevealStart = onRevealStart,
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .fillMaxWidth(),
+                                contentAlignment = Alignment.TopCenter
+                            )
+                            Spacer(Modifier.height(sizing.boardGap))
+                            ToolsRow(
+                                state = state,
+                                onUndo = onUndo,
+                                onErase = onErase,
+                                onNotes = onNotes,
+                                onHint = onHint,
+                                sizing = sizing
+                            )
+                            Spacer(Modifier.height(sizing.controlsGap))
+                            NumberPad(
+                                state = state,
+                                onNumber = onNumber,
+                                sizing = sizing
+                            )
+                            if (sizing.showInstruction) {
+                                Spacer(Modifier.height(sizing.keypadGap))
+                                GameInstruction(state = state)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * All adaptive dimensions for the gameplay screen, derived from the actual
+ * space Compose offers after system-bar insets. Keeping them in one place makes
+ * the compact/normal differences explicit and testable in one glance.
+ */
+private data class GameplaySizing(
+    val compact: Boolean,
+    val dense: Boolean,
+    val condensedHeader: Boolean,
+    val horizontalPadding: Dp,
+    val verticalPadding: Dp,
+    val headerGap: Dp,
+    val statsGap: Dp,
+    val boardGap: Dp,
+    val controlsGap: Dp,
+    val keypadGap: Dp,
+    val toolsHeight: Dp,
+    val toolsIconSize: Dp,
+    val toolsSpacing: Dp,
+    val keypadButtonHeight: Dp,
+    val keypadFontSize: TextUnit,
+    val keypadVerticalPadding: Dp,
+    val keypadSpacing: Dp,
+    val showInstruction: Boolean,
+    val maxContentWidth: Dp
+)
+
+private fun gameplaySizing(width: Dp, height: Dp): GameplaySizing {
+    val narrowWidth = width < 360.dp
+    val compact = height < 800.dp || narrowWidth
+    val dense = height < 620.dp || width < 340.dp
+    return GameplaySizing(
+        compact = compact,
+        dense = dense,
+        condensedHeader = height < 480.dp,
+        horizontalPadding = if (narrowWidth) 6.dp else 8.dp,
+        verticalPadding = when {
+            dense -> 3.dp
+            compact -> 4.dp
+            else -> 6.dp
+        },
+        headerGap = when {
+            dense -> 3.dp
+            compact -> 5.dp
+            else -> 8.dp
+        },
+        statsGap = when {
+            dense -> 4.dp
+            compact -> 5.dp
+            else -> 8.dp
+        },
+        boardGap = when {
+            dense -> 4.dp
+            compact -> 6.dp
+            else -> 8.dp
+        },
+        controlsGap = when {
+            dense -> 4.dp
+            compact -> 6.dp
+            else -> 8.dp
+        },
+        keypadGap = if (compact) 3.dp else 4.dp,
+        toolsHeight = if (compact) 42.dp else 48.dp,
+        toolsIconSize = if (compact) 20.dp else 22.dp,
+        toolsSpacing = if (compact) 6.dp else 8.dp,
+        keypadButtonHeight = when {
+            dense -> 46.dp
+            compact -> 50.dp
+            else -> 56.dp
+        },
+        keypadFontSize = when {
+            dense -> 24.sp
+            compact -> 25.sp
+            else -> 26.sp
+        },
+        keypadVerticalPadding = when {
+            dense -> 5.dp
+            compact -> 6.dp
+            else -> 8.dp
+        },
+        keypadSpacing = if (compact) 3.dp else 4.dp,
+        // On short screens the helper line is the first thing to go so the
+        // board keeps as much vertical room as possible.
+        showInstruction = !dense,
+        maxContentWidth = 600.dp
+    )
+}
+
+@Composable
+private fun BoardPane(
+    state: GameUiState,
+    review: Boolean,
+    settings: AppSettings,
+    lineGlow: Map<Int, Float>,
+    lineScale: Map<Int, Float>,
+    scorePopups: List<ScoreEvent> = emptyList(),
+    onScorePopupFinished: (String) -> Unit = {},
+    onCellClick: (Int) -> Unit,
+    boardLoadId: Int = 0,
+    lockBubble: LockBubbleEvent? = null,
+    onLockBubbleFinished: () -> Unit = {},
+    hintBulb: HintBulbEvent? = null,
+    onHintBulbFinished: () -> Unit = {},
+    onRevealStart: () -> Unit = {},
+    modifier: Modifier = Modifier,
+    contentAlignment: Alignment = Alignment.Center
+) {
+    BoxWithConstraints(
+        modifier = modifier,
+        contentAlignment = contentAlignment
+    ) {
+        // The largest square that fits both the available width and height.
+        // This is what lets the board grow to the page edges on a phone and
+        // stay fully visible with the controls in landscape.
+        val boardSize = minOf(maxWidth, maxHeight).coerceAtLeast(1.dp)
+        SudokuBoard(
+            cells = state.cells,
+            selectedIndex = if (review) null else state.selectedIndex,
+            highlightedNumber = if (review) 0 else state.highlightedNumber,
+            highlightMatchingNumbers = !review && settings.highlightMatchingNumbers,
+            highlightMistakes = settings.highlightMistakes,
+            showConflictWarnings = !review && settings.immediateConflictWarnings,
+            errorIndices = if (review) emptySet() else state.errorIndices,
+            conflictIndices = if (review) emptySet() else state.conflictIndices,
+            lineGlow = if (review) emptyMap() else lineGlow,
+            lineScale = if (review) emptyMap() else lineScale,
+            scorePopups = if (review) emptyList() else scorePopups,
+            onScorePopupFinished = onScorePopupFinished,
+            onCellClick = if (review) ({}) else onCellClick,
+            boardLoadId = if (review) 0 else state.boardLoadId,
+            lockBubble = if (review) null else lockBubble,
+            onLockBubbleFinished = if (review) ({}) else onLockBubbleFinished,
+            hintBulb = if (review) null else hintBulb,
+            onHintBulbFinished = if (review) ({}) else onHintBulbFinished,
+            onRevealStart = if (review) ({}) else onRevealStart,
+            modifier = Modifier.size(boardSize)
+        )
+    }
+}
+
+@Composable
+private fun GameInstruction(state: GameUiState) {
+    val colors = LocalSudokuColors.current
+    Text(
+        text = when {
+            state.status == GameStatus.COMPLETED -> "This page is complete. Take a moment to admire it."
+            state.pencilMode -> "Pencil mode · tap a number to add or remove a note."
+            state.selectedIndex == null -> "Tap a cell, then write a number."
+            state.selectedIndex?.let { state.cells.getOrNull(it) }?.given == true ->
+                "Original clue · tap another cell to write."
+            else -> "Take your time. The paper isn't going anywhere."
+        },
+        modifier = Modifier.fillMaxWidth(),
+        style = PaperTypography.bodySmall,
+        color = colors.inkSecondary,
+        textAlign = TextAlign.Center
+    )
+}
+
+@Composable
+private fun ReviewFooter() {
+    val colors = LocalSudokuColors.current
+    Text(
+        text = "This page is complete. Take a moment to admire it.",
+        modifier = Modifier.fillMaxWidth(),
+        style = PaperTypography.bodySmall,
+        color = colors.inkSecondary,
+        textAlign = TextAlign.Center
+    )
+}
+
+@Composable
+private fun GameTopBar(
+    state: GameUiState,
+    onBack: () -> Unit,
+    onPause: () -> Unit,
+    onSettings: () -> Unit,
+    compact: Boolean = false,
+    condensed: Boolean = false
+) {
+    val colors = LocalSudokuColors.current
+    if (condensed) {
+        // Very short phones: keep the same information, but sit it beside the
+        // back button so the board can keep the vertical space.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PaperIconButton(
+                icon = Icons.Outlined.ArrowBack,
+                contentDescription = "Back",
+                onClick = onBack
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                DifficultyHeading(state, colors, compact)
+            }
+            PaperIconButton(
+                icon = Icons.Outlined.Settings,
+                contentDescription = "Open settings",
+                onClick = onSettings
+            )
+            Spacer(Modifier.width(6.dp))
+            PaperIconButton(
+                icon = Icons.Outlined.Pause,
+                contentDescription = "Pause game",
+                onClick = onPause,
+                enabled = state.status == GameStatus.IN_PROGRESS
+            )
+        }
+    } else {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PaperIconButton(
+                    icon = Icons.Outlined.ArrowBack,
+                    contentDescription = "Back",
+                    onClick = onBack
+                )
+                Spacer(Modifier.weight(1f))
+                PaperIconButton(
+                    icon = Icons.Outlined.Settings,
+                    contentDescription = "Open settings",
+                    onClick = onSettings
+                )
+                Spacer(Modifier.width(8.dp))
+                PaperIconButton(
+                    icon = Icons.Outlined.Pause,
+                    contentDescription = "Pause game",
+                    onClick = onPause,
+                    enabled = state.status == GameStatus.IN_PROGRESS
+                )
+            }
+            Spacer(Modifier.height(if (compact) 5.dp else 8.dp))
+            Column(Modifier.fillMaxWidth()) {
+                DifficultyHeading(state, colors, compact)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DifficultyHeading(
+    state: GameUiState,
+    colors: com.paper.sudoku.presentation.theme.SudokuColors,
+    compact: Boolean
+) {
+    Text(
+        text = state.difficulty.displayName,
+        style = PaperTypography.titleLarge.copy(
+            fontSize = 20.sp,
+            lineHeight = 26.sp
+        ),
+        color = difficultyColor(state.difficulty)
+    )
+    Spacer(Modifier.height(if (compact) 1.dp else 2.dp))
+    Text(
+        text = when {
+            state.isDaily && state.dailyDate != null ->
+                "Daily puzzle · ${state.dailyDate.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()))}"
+
+            state.mode == GameMode.REPLAY -> "Level ${state.level} · replay"
+            else -> "Level ${state.level ?: 1} · chapter ${(((state.level ?: 1) - 1) / 10) + 1}"
+        },
+        style = PaperTypography.labelSmall.copy(
+            fontSize = 12.sp,
+            lineHeight = 16.sp
+        ),
+        color = colors.inkSecondary
+    )
+}
+
+@Composable
+private fun GameStatsRow(
+    state: GameUiState,
+    elapsedMillis: Long,
+    mistakeLimit: Int,
+    compact: Boolean = false
+) {
+    val colors = LocalSudokuColors.current
+    // One reserved row for the caption so labelled and unlabelled counters share
+    // the same baseline without growing the header more than the labels need.
+    val labelRowHeight = if (compact) 13.dp else 15.dp
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 6.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        Box(Modifier.weight(1f), contentAlignment = Alignment.BottomCenter) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Spacer(Modifier.height(labelRowHeight))
+                MetaPill(
+                    icon = Icons.Outlined.Schedule,
+                    text = formatDuration(elapsedMillis),
+                    tint = colors.inkSecondary,
+                    compact = compact
+                )
+            }
+        }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.BottomCenter) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                StatsLabel("MISTAKES", colors.error, labelRowHeight, compact)
+                MetaPill(
+                    icon = Icons.Outlined.ErrorOutline,
+                    text = if (mistakeLimit > 0) "${state.mistakes} / $mistakeLimit" else "${state.mistakes}",
+                    tint = if (state.mistakes > 0) colors.error else colors.inkSecondary,
+                    compact = compact
+                )
+            }
+        }
+        if (state.hintsUsed > 0) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.BottomCenter) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Spacer(Modifier.height(labelRowHeight))
+                    MetaPill(
+                        icon = Icons.Outlined.Lightbulb,
+                        text = "${state.hintsUsed} hint${if (state.hintsUsed == 1) "" else "s"}",
+                        tint = colors.hint,
+                        compact = compact
+                    )
+                }
+            }
+        }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.BottomCenter) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                StatsLabel("SCORES", colors.accent, labelRowHeight, compact)
+                MetaPill(
+                    icon = Icons.Outlined.Star,
+                    text = "${state.currentScore}",
+                    tint = colors.accent,
+                    compact = compact
+                )
+            }
+        }
+    }
+}
+
+/**
+ * A small Patrick Hand caption centred above a [MetaPill]. Fixed to [height]
+ * (matching the reserved spacer row) so labelled and unlabelled counters keep
+ * the same baseline. Kept smaller than the number inside the pill so the value
+ * stays the prominent element.
+ */
+@Composable
+private fun StatsLabel(text: String, color: Color, height: Dp, compact: Boolean) {
+    Box(
+        Modifier.height(height).fillMaxWidth(),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            style = PaperTypography.labelSmall.copy(
+                fontSize = if (compact) 9.sp else 10.sp,
+                lineHeight = if (compact) 12.sp else 14.sp
+            ),
+            color = color
+        )
+    }
+}
+
+@Composable
+private fun MetaPill(
+    icon: ImageVector,
+    text: String,
+    tint: Color,
+    compact: Boolean = false
+) {
+    val colors = LocalSudokuColors.current
+    Row(
+        modifier = Modifier
+            .background(colors.paperSecondary.copy(alpha = 0.8f), CircleShape)
+            .padding(
+                horizontal = if (compact) 5.dp else 10.dp,
+                vertical = if (compact) 4.dp else 6.dp
+            ),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(if (compact) 12.dp else 14.dp)
+        )
+        Spacer(Modifier.width(if (compact) 3.dp else 5.dp))
+        Text(
+            text = text,
+            style = if (compact) {
+                PaperTypography.labelMedium.copy(fontSize = 11.sp, lineHeight = 15.sp)
+            } else {
+                PaperTypography.labelMedium
+            },
+            color = tint
+        )
+    }
+}
+
+@Composable
+private fun PaperIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true
+) {
+    val colors = LocalSudokuColors.current
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .size(40.dp)
+            .background(
+                colors.paperSecondary.copy(alpha = if (enabled) 0.9f else 0.4f),
+                CircleShape
+            ),
+        enabled = enabled
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            modifier = Modifier.size(20.dp),
+            tint = if (enabled) colors.ink else colors.inkFaint
+        )
+    }
+}
+
+@Composable
+private fun ToolsRow(
+    state: GameUiState,
+    onUndo: () -> Unit,
+    onErase: () -> Unit,
+    onNotes: () -> Unit,
+    onHint: () -> Unit,
+    sizing: GameplaySizing
+) {
+    val colors = LocalSudokuColors.current
+    val selected = state.selectedIndex?.let { state.cells.getOrNull(it) }
+    val canEdit = state.status == GameStatus.IN_PROGRESS &&
+        !state.paused && selected != null && selected.isEditable
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(sizing.toolsSpacing),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ToolButton(
+            icon = Icons.Outlined.Undo,
+            label = "Undo",
+            enabled = state.canUndo && state.status == GameStatus.IN_PROGRESS && !state.paused,
+            tint = colors.ink,
+            onClick = onUndo,
+            modifier = Modifier.weight(1f),
+            buttonHeight = sizing.toolsHeight,
+            iconSize = sizing.toolsIconSize
+        )
+        ToolButton(
+            icon = Icons.Outlined.Backspace,
+            label = "Erase",
+            enabled = canEdit,
+            tint = colors.error,
+            onClick = onErase,
+            modifier = Modifier.weight(1f),
+            buttonHeight = sizing.toolsHeight,
+            iconSize = sizing.toolsIconSize
+        )
+        ToolButton(
+            icon = Icons.Outlined.Edit,
+            label = "Notes",
+            enabled = state.status == GameStatus.IN_PROGRESS && !state.paused,
+            active = state.pencilMode,
+            activeColor = colors.correct,
+            tint = colors.correct,
+            onClick = onNotes,
+            modifier = Modifier.weight(1f),
+            buttonHeight = sizing.toolsHeight,
+            iconSize = sizing.toolsIconSize
+        )
+        ToolButton(
+            icon = Icons.Outlined.Lightbulb,
+            label = "Hint",
+            enabled = state.status == GameStatus.IN_PROGRESS && !state.paused,
+            tint = colors.hint,
+            onClick = onHint,
+            modifier = Modifier.weight(1f),
+            buttonHeight = sizing.toolsHeight,
+            iconSize = sizing.toolsIconSize
+        )
+    }
+}
+
+@Composable
+private fun ToolButton(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    activeColor: Color = LocalSudokuColors.current.correct,
+    tint: Color = LocalSudokuColors.current.inkSecondary,
+    buttonHeight: Dp = 48.dp,
+    iconSize: Dp = 22.dp
+) {
+    val colors = LocalSudokuColors.current
+    val shape = RoundedCornerShape(14.dp)
+    val surface = if (active) activeColor.copy(alpha = 0.13f) else colors.paperElevated
+    val border = when {
+        active -> activeColor.copy(alpha = 0.8f)
+        enabled -> tint.copy(alpha = 0.35f)
+        else -> colors.border
+    }
+    val content = when {
+        !enabled -> colors.inkFaint
+        active -> activeColor
+        else -> tint
+    }
+
+    Column(
+        modifier = modifier
+            .clickable(enabled = enabled, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(buttonHeight)
+                .shadow(
+                    elevation = if (enabled) 1.5.dp else 0.dp,
+                    shape = shape,
+                    ambientColor = colors.shadow,
+                    spotColor = colors.shadow
+                )
+                .clip(shape)
+                .background(surface, shape)
+                .border(if (active) 1.5.dp else 1.dp, border, shape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = content,
+                modifier = Modifier.size(iconSize)
+            )
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = label,
+            style = PaperTypography.labelSmall.copy(letterSpacing = 0.3.sp, fontSize = 10.sp),
+            color = content
+        )
+    }
+}
+
+@Composable
+private fun NumberPad(
+    state: GameUiState,
+    onNumber: (Int) -> Unit,
+    sizing: GameplaySizing
+) {
+    val colors = LocalSudokuColors.current
+    val selected = state.selectedIndex?.let { state.cells.getOrNull(it) }
+    // Check if a cell is selected AND it's editable (not a given clue) AND game is active
+    val canEnterNumber = state.status == GameStatus.IN_PROGRESS && 
+        !state.paused && selected != null && selected.isEditable
+    
+    val PatrickHandFont = FontFamily(Font(R.font.patrick_hand_regular, FontWeight.Normal))
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.paperSecondary.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+            .padding(
+                horizontal = if (sizing.compact) 6.dp else 8.dp,
+                vertical = sizing.keypadVerticalPadding
+            ),
+        horizontalArrangement = Arrangement.spacedBy(sizing.keypadSpacing)
+    ) {
+        for (digit in 1..9) {
+            val isCompleted = digit in state.completedNumbers
+            val isHighlighted = state.highlightedNumber == digit
+            
+            NumberPadButton(
+                digit = digit,
+                onClick = { onNumber(digit) },
+                enabled = canEnterNumber,
+                isCompleted = isCompleted,
+                isHighlighted = isHighlighted,
+                colors = colors,
+                font = PatrickHandFont,
+                modifier = Modifier.weight(1f),
+                buttonHeight = sizing.keypadButtonHeight,
+                digitFontSize = sizing.keypadFontSize
+            )
+        }
+    }
+}
+
+@Composable
+private fun NumberPadButton(
+    digit: Int,
+    onClick: () -> Unit,
+    enabled: Boolean,
+    isCompleted: Boolean,
+    isHighlighted: Boolean,
+    colors: com.paper.sudoku.presentation.theme.SudokuColors,
+    font: FontFamily,
+    modifier: Modifier = Modifier,
+    buttonHeight: Dp = 56.dp,
+    digitFontSize: TextUnit = 26.sp
+) {
+    // Interaction source for pressed animation
+    val interactionSource = remember { MutableInteractionSource() }
+    var pressed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(interactionSource) {
+        interactionSource.interactions.collect { interaction ->
+            pressed = when (interaction) {
+                is PressInteraction.Press -> true
+                is PressInteraction.Release, is PressInteraction.Cancel -> false
+                else -> pressed
+            }
+        }
+    }
+
+    val buttonBackground = when {
+        pressed && enabled && (isCompleted || isHighlighted) -> colors.sageAccentSoft
+        pressed && enabled -> colors.pinkAccentSoft
+        isCompleted -> colors.sageAccentSoft
+        else -> colors.paper
+    }
+
+    val buttonColor = when {
+        isCompleted -> colors.correct
+        enabled -> colors.ink
+        else -> colors.inkSecondary
+    }
+
+    val borderColor = when {
+        pressed && enabled -> colors.pinkAccent
+        isCompleted -> colors.sageAccent
+        isHighlighted && enabled -> colors.sageAccent
+        enabled -> colors.sageAccent.copy(alpha = 0.55f)
+        else -> colors.border
+    }
+    val borderWidth = if ((isHighlighted && enabled) || (pressed && enabled)) 1.5.dp else 1.dp
+
+    val scale = if (pressed && enabled) 0.96f else 1f
+    val elevation = when {
+        pressed && enabled -> 0.dp
+        enabled -> 1.dp
+        else -> 0.dp
+    }
+    val shape = RoundedCornerShape(14.dp)
+
+    Box(
+        modifier = modifier
+            .height(buttonHeight)
+            .shadow(elevation = elevation, shape = shape)
+            .clip(shape)
+            .background(color = buttonBackground, shape = shape)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null
+            ) { onClick() }
+            .border(
+                width = borderWidth,
+                color = borderColor,
+                shape = shape
+            )
+            .graphicsLayer { scaleX = scale; scaleY = scale },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = digit.toString(),
+            fontSize = digitFontSize,
+            lineHeight = digitFontSize * 1.15f,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = font,
+            color = buttonColor
+        )
+        
+        // Completion indicator - small checkmark
+        if (isCompleted) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Check,
+                    contentDescription = "Completed",
+                    tint = colors.correct,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineCompletionBanner(summary: CompletionSummary, onView: () -> Unit) {
+    val colors = LocalSudokuColors.current
+    PaperCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onView),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                Icons.Outlined.CheckCircle,
+                contentDescription = null,
+                tint = colors.correct,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(9.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "Solved in ${formatDuration(summary.durationMillis)}",
+                    style = PaperTypography.labelLarge,
+                    color = colors.correct
+                )
+                Text(
+                    text = "${summary.mistakes} mistake${if (summary.mistakes == 1) "" else "s"} · ${summary.hintsUsed} hint${if (summary.hintsUsed == 1) "" else "s"}",
+                    style = PaperTypography.bodySmall,
+                    color = colors.inkSecondary
+                )
+            }
+            Text(
+                text = "View result",
+                style = PaperTypography.labelMedium,
+                color = colors.accent
+            )
+        }
+    }
+}
+
+@Composable
+private fun PauseOverlay(
+    elapsedMillis: Long,
+    onResume: () -> Unit,
+    onHome: () -> Unit
+) {
+    val colors = LocalSudokuColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.paper.copy(alpha = 0.98f))
+            .clickable(enabled = false) {},
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(36.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .background(colors.paperSecondary, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Outlined.Pause,
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(32.dp)
+                )
+            }
+            Spacer(Modifier.height(22.dp))
+            Text(
+                text = "A little pause",
+                fontFamily = HandwrittenFamily,
+                fontSize = 42.sp,
+                lineHeight = 46.sp,
+                color = colors.ink
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Your paper is waiting exactly where you left it.",
+                style = PaperTypography.bodyMedium,
+                color = colors.inkSecondary,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(18.dp))
+            Text(
+                text = formatDuration(elapsedMillis),
+                fontFamily = HandwrittenFamily,
+                fontSize = 34.sp,
+                color = colors.accent
+            )
+            Spacer(Modifier.height(28.dp))
+            PrimaryActionButton(
+                text = "Resume",
+                onClick = onResume,
+                modifier = Modifier.fillMaxWidth(),
+                leadingIcon = Icons.Outlined.PlayArrow
+            )
+            Spacer(Modifier.height(4.dp))
+            QuietActionButton(
+                text = "Return home",
+                onClick = onHome,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
+private fun GameOverOverlay(
+    mistakes: Int,
+    limit: Int,
+    onRetry: () -> Unit,
+    onHome: () -> Unit
+) {
+    val colors = LocalSudokuColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .paperTexture(colors)
+            .padding(30.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .background(colors.errorWash, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Outlined.ErrorOutline,
+                    contentDescription = null,
+                    tint = colors.error,
+                    modifier = Modifier.size(32.dp)
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+            Text(
+                text = "A few too many\nwrong turns.",
+                style = PaperTypography.displaySmall,
+                color = colors.ink,
+                textAlign = TextAlign.Center,
+                lineHeight = 38.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = if (limit > 0) {
+                    "You reached $mistakes of $limit mistakes. Erase the page and give it another go whenever you're ready."
+                } else {
+                    "This page has run its course. Start fresh whenever you're ready."
+                },
+                style = PaperTypography.bodyMedium,
+                color = colors.inkSecondary,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(26.dp))
+            PrimaryActionButton(
+                text = "Try again",
+                onClick = onRetry,
+                modifier = Modifier.fillMaxWidth(),
+                leadingIcon = Icons.Outlined.Refresh
+            )
+            Spacer(Modifier.height(4.dp))
+            QuietActionButton(
+                text = "Return home",
+                onClick = onHome,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompletionStat(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalSudokuColors.current
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = value,
+            fontFamily = HandwrittenFamily,
+            fontSize = 28.sp,
+            lineHeight = 30.sp,
+            color = colors.ink
+        )
+        Spacer(Modifier.height(2.dp))
+        SectionLabel(label)
+    }
+}
+
+@Composable
+private fun CompletionDivider() {
+    Box(
+        modifier = Modifier
+            .width(1.dp)
+            .height(34.dp)
+            .background(LocalSudokuColors.current.border)
+    )
+}
+
+@Composable
+private fun SuccessMark() {
+    val colors = LocalSudokuColors.current
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        progress.animateTo(1f, animationSpec = tween(950, easing = FastOutSlowInEasing))
+    }
+    AnimatedVisibility(
+        visible = true,
+        enter = fadeIn(tween(400)) + scaleIn(tween(500), initialScale = 0.85f)
+    ) {
+        Canvas(Modifier.size(104.dp)) {
+            val stroke = 2.5.dp.toPx()
+            val p = progress.value
+            drawCircle(
+                color = colors.correct.copy(alpha = 0.10f),
+                radius = size.minDimension * 0.44f
+            )
+            drawArc(
+                color = colors.correct,
+                startAngle = -90f,
+                sweepAngle = 360f * p,
+                useCenter = false,
+                topLeft = Offset(stroke, stroke),
+                size = Size(size.width - stroke * 2, size.height - stroke * 2),
+                style = Stroke(width = stroke, cap = StrokeCap.Round)
+            )
+            if (p > 0.45f) {
+                val checkProgress = ((p - 0.45f) / 0.55f).coerceIn(0f, 1f)
+                val path = Path().apply {
+                    moveTo(size.width * 0.31f, size.height * 0.53f)
+                    lineTo(
+                        size.width * (0.31f + 0.14f * checkProgress),
+                        size.height * (0.53f + 0.14f * checkProgress)
+                    )
+                    if (checkProgress > 0.45f) {
+                        val second = (checkProgress - 0.45f) / 0.55f
+                        lineTo(
+                            size.width * (0.45f + 0.25f * second),
+                            size.height * (0.67f - 0.28f * second)
+                        )
+                    }
+                }
+                drawPath(
+                    path = path,
+                    color = colors.correct,
+                    style = Stroke(width = stroke * 1.15f, cap = StrokeCap.Round)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GameCompletedScreen(
+    summary: CompletionSummary,
+    onNext: () -> Unit,
+    onHome: () -> Unit,
+    onViewBoard: () -> Unit = {}
+) {
+    val colors = LocalSudokuColors.current
+    val PatrickHandFont = FontFamily(Font(R.font.patrick_hand_regular, FontWeight.Normal))
+    
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.paper)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 28.dp, vertical = 30.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 28.dp, vertical = 30.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(10.dp))
+            SuccessMark()
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "Beautifully solved!",
+                fontFamily = HandwrittenFamily,
+                fontSize = 44.sp,
+                lineHeight = 48.sp,
+                color = colors.ink,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Every number found its place.",
+                style = PaperTypography.bodyMedium,
+                color = colors.inkSecondary,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(18.dp))
+            PaperPill(
+                text = summary.difficulty.displayName + if (summary.isDaily) " · Daily" else "",
+                containerColor = difficultyColor(summary.difficulty).copy(alpha = 0.12f),
+                contentColor = difficultyColor(summary.difficulty)
+            )
+            Spacer(Modifier.height(24.dp))
+
+            PaperCard(modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CompletionStat(
+                            label = "Time",
+                            value = formatDuration(summary.durationMillis),
+                            modifier = Modifier.weight(1f)
+                        )
+                        CompletionDivider()
+                        CompletionStat(
+                            label = "Mistakes",
+                            value = summary.mistakes.toString(),
+                            modifier = Modifier.weight(1f)
+                        )
+                        CompletionDivider()
+                        CompletionStat(
+                            label = "Hints",
+                            value = summary.hintsUsed.toString(),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (summary.difficultyMultiplier > 1.0) {
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Score",
+                                style = PaperTypography.labelMedium,
+                                color = colors.inkSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "×${"%.2f".format(summary.difficultyMultiplier).trimEnd('0').trimEnd('.')}",
+                                style = PaperTypography.labelMedium,
+                                color = difficultyColor(summary.difficulty),
+                                modifier = Modifier.weight(0.4f)
+                            )
+                            Text(
+                                text = summary.finalScore.toString(),
+                                fontFamily = HandwrittenFamily,
+                                fontSize = 32.sp,
+                                lineHeight = 34.sp,
+                                color = colors.ink,
+                                modifier = Modifier.weight(0.8f)
+                                    .align(Alignment.CenterVertically)
+                            )
+                        }
+                    } else {
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Score",
+                                style = PaperTypography.labelMedium,
+                                color = colors.inkSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = summary.finalScore.toString(),
+                                fontFamily = HandwrittenFamily,
+                                fontSize = 32.sp,
+                                lineHeight = 34.sp,
+                                color = colors.ink,
+                                modifier = Modifier.align(Alignment.CenterVertically)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (summary.isPersonalBest) {
+                Spacer(Modifier.height(14.dp))
+                PaperPill(
+                    text = "New personal best",
+                    containerColor = colors.correct.copy(alpha = 0.12f),
+                    contentColor = colors.correct,
+                    icon = Icons.Outlined.Check
+                )
+            } else if (summary.bestMillis != null) {
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = "Personal best: ${formatDuration(summary.bestMillis)}",
+                    style = PaperTypography.bodySmall,
+                    color = colors.inkSecondary
+                )
+            } else {
+                // No personal best record yet
+            }
+
+            Spacer(Modifier.height(28.dp))
+            PrimaryActionButton(
+                text = if (summary.nextLevel != null) "Next puzzle" else "Back to puzzles",
+                onClick = onNext,
+                modifier = Modifier.fillMaxWidth(),
+                leadingIcon = if (summary.nextLevel != null) Icons.Outlined.ArrowForward else Icons.Outlined.Home
+            )
+            Spacer(Modifier.height(4.dp))
+            QuietActionButton(
+                text = "Return home",
+                onClick = onHome,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(4.dp))
+            TextButton(onClick = onViewBoard) {
+                Text(
+                    text = "View solved board",
+                    style = PaperTypography.labelMedium,
+                    color = colors.inkSecondary
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            HandDrawnDivider(modifier = Modifier.widthIn(max = 160.dp))
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "A small victory, beautifully written.",
+                fontFamily = HandwrittenFamily,
+                fontSize = 19.sp,
+                color = colors.inkFaint,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+/**
+ * A lightweight, non-observable tracker for the last user interaction timestamp.
+ * Updates do not trigger Compose recompositions.
+ */
+private class IdleTracker {
+    var lastInteractionMillis: Long = SystemClock.elapsedRealtime()
+        private set
+
+    fun mark() {
+        lastInteractionMillis = SystemClock.elapsedRealtime()
+    }
+}
+
+@Composable
+private fun LoadingGame(onBack: () -> Unit) {
+    val colors = LocalSudokuColors.current
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CircularProgressIndicator(color = colors.accent, strokeWidth = 2.dp)
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = "Sharpening a fresh pencil…",
+                fontFamily = HandwrittenFamily,
+                fontSize = 24.sp,
+                color = colors.inkSecondary
+            )
+            Text(
+                text = "Building a puzzle with exactly one solution.",
+                style = PaperTypography.bodySmall,
+                color = colors.inkSecondary,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(10.dp))
+            QuietActionButton(text = "Back", onClick = onBack)
+        }
+    }
+}
+
+@Composable
+private fun GameError(message: String, onRetry: () -> Unit, onBack: () -> Unit) {
+    val colors = LocalSudokuColors.current
+    Box(
+        Modifier
+            .fillMaxSize()
+            .padding(28.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        PaperCard(modifier = Modifier.fillMaxWidth()) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = "The pencil slipped.",
+                    style = PaperTypography.headlineSmall,
+                    color = colors.ink
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = message,
+                    style = PaperTypography.bodyMedium,
+                    color = colors.inkSecondary,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(18.dp))
+                PrimaryActionButton(
+                    text = "Try again",
+                    onClick = onRetry,
+                    modifier = Modifier.fillMaxWidth(),
+                    leadingIcon = Icons.Outlined.Refresh
+                )
+                QuietActionButton(
+                    text = "Back",
+                    onClick = onBack,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}

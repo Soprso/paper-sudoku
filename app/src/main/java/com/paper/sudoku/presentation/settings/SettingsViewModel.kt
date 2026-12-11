@@ -1,0 +1,89 @@
+package com.paper.sudoku.presentation.settings
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.paper.sudoku.SudokuApplication
+import com.paper.sudoku.data.preferences.SettingsRepository
+import com.paper.sudoku.data.repository.StatisticsRepository
+import com.paper.sudoku.domain.model.AppSettings
+import com.paper.sudoku.domain.model.ThemeMode
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class SettingsViewModel(
+    private val settingsRepository: SettingsRepository,
+    private val statisticsRepository: StatisticsRepository
+) : ViewModel() {
+
+    val settings: StateFlow<AppSettings> = settingsRepository.settings.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = AppSettings()
+    )
+
+    private val _isResetting = MutableStateFlow(false)
+    val isResetting: StateFlow<Boolean> = _isResetting.asStateFlow()
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    fun setSound(enabled: Boolean) = request { settingsRepository.setSoundEnabled(enabled) }
+
+    fun setHaptics(enabled: Boolean) = request { settingsRepository.setHapticsEnabled(enabled) }
+
+    fun setHighlightMatching(enabled: Boolean) =
+        request { settingsRepository.setHighlightMatchingNumbers(enabled) }
+
+    fun setHighlightMistakes(enabled: Boolean) =
+        request { settingsRepository.setHighlightMistakes(enabled) }
+
+    fun setConflictWarnings(enabled: Boolean) =
+        request { settingsRepository.setImmediateConflictWarnings(enabled) }
+
+    fun setAutoRemoveNotes(enabled: Boolean) =
+        request { settingsRepository.setAutoRemoveConflictingNotes(enabled) }
+
+    fun setMistakeLimit(limit: Int) = request { settingsRepository.setMistakeLimit(limit) }
+
+    fun setThemeMode(mode: ThemeMode) = request { settingsRepository.setThemeMode(mode) }
+
+    fun resetStatistics() {
+        if (_isResetting.value) return
+        viewModelScope.launch {
+            _isResetting.value = true
+            try {
+                statisticsRepository.clearStatistics()
+                _message.value = "Statistics have been reset."
+            } catch (error: Exception) {
+                _message.value = error.message ?: "Statistics could not be reset."
+            } finally {
+                _isResetting.value = false
+            }
+        }
+    }
+
+    fun clearMessage() {
+        _message.value = null
+    }
+
+    private fun request(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            runCatching { block() }.onFailure {
+                _message.value = it.message ?: "This setting could not be saved."
+            }
+        }
+    }
+
+    companion object {
+        fun factory(app: SudokuApplication): androidx.lifecycle.ViewModelProvider.Factory = object : androidx.lifecycle.ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return SettingsViewModel(app.settingsRepository, app.statisticsRepository) as T
+            }
+        }
+    }
+}

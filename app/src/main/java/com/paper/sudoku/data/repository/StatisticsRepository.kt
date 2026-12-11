@@ -1,0 +1,167 @@
+package com.paper.sudoku.data.repository
+
+import androidx.room.withTransaction
+import com.paper.sudoku.data.database.AppDatabase
+import com.paper.sudoku.data.entity.CompletedGameEntity
+import com.paper.sudoku.domain.model.Difficulty
+import com.paper.sudoku.domain.model.LevelProgress
+import com.paper.sudoku.domain.model.StatisticsOverview
+import com.paper.sudoku.domain.model.ScoreAggregate
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+class StatisticsRepository(
+    private val database: AppDatabase,
+    private val clock: () -> Long = System::currentTimeMillis
+) {
+    private val completedDao = database.completedGameDao()
+    private val sessionDao = database.gameSessionDao()
+    private val dailyDao = database.dailyPuzzleDao()
+
+    suspend fun overview(today: LocalDate = LocalDate.now()): StatisticsOverview {
+        val games = completedDao.getAll()
+        val failed = sessionDao.countByStatus("FAILED")
+        val dailyDates = games.asSequence()
+            .filter { it.isDaily }
+            .mapNotNull { it.dailyDate }
+            .mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }
+            .distinct()
+            .sorted()
+            .toList()
+
+        val totalCompleted = games.size
+        val totalGames = totalCompleted + failed
+        val bestTimes = games.groupBy { Difficulty.fromStorage(it.difficulty) }
+            .mapValues { (_, list) -> list.minOf { it.durationMillis } }
+
+        val counts = Difficulty.entries.associateWith { difficulty ->
+            games.count { it.difficulty == difficulty.name }
+        }
+        val zone = ZoneId.systemDefault()
+        val byDay = games.groupingBy {
+            Instant.ofEpochMilli(it.completedAt).atZone(zone).toLocalDate()
+        }.eachCount()
+        val lastSevenDays = (6 downTo 0).map { offset ->
+            val date = today.minusDays(offset.toLong())
+            StatisticsOverview.DayCount(date, byDay[date] ?: 0)
+        }
+
+        return StatisticsOverview(
+            totalCompleted = totalCompleted,
+            totalGamesPlayed = totalGames,
+            winRatePercent = if (totalGames == 0) 0 else (totalCompleted * 100) / totalGames,
+            currentStreak = currentStreak(dailyDates, today),
+            longestStreak = longestStreak(dailyDates),
+            bestTimes = bestTimes,
+            totalSolvingTimeMillis = games.sumOf { it.durationMillis },
+            totalHintsUsed = games.sumOf { it.hintsUsed },
+            totalScore = games.sumOf { it.score },
+            completionsByDifficulty = counts,
+            lastSevenDays = lastSevenDays,
+            highestSingleScore = games.maxOfOrNull { it.score } ?: 0,
+            averageScore = if (games.isEmpty()) 0 else games.sumOf { it.score } / games.size,
+            scoreByDifficulty = Difficulty.entries.associateWith { difficulty ->
+                val matching = games.filter { it.difficulty == difficulty.name }
+                ScoreAggregate(
+                    score = matching.sumOf { it.score },
+                    puzzles = matching.size,
+                    averageScore = if (matching.isEmpty()) 0 else matching.sumOf { it.score } / matching.size,
+                    highestScore = matching.maxOfOrNull { it.score } ?: 0,
+                    mostRecentCompletedAt = matching.maxOfOrNull { it.completedAt } ?: 0L
+                )
+            },
+            dailyScore = buildScoreAggregate(games.filter { it.isDaily }),
+            normalScore = buildScoreAggregate(games.filterNot { it.isDaily })
+        )
+    }
+
+    suspend fun levelProgress(difficulty: Difficulty): LevelProgress {
+        val completed = completedDao.completedLevels(difficulty.name).toSet()
+        val current = (completed.maxOrNull() ?: 0) + 1
+        val chapter = (current - 1) / 10 + 1
+        val chapterStart = (chapter - 1) * 10 + 1
+        val inChapter = completed.count { it in chapterStart until chapterStart + 10 }
+        return LevelProgress(
+            difficulty = difficulty,
+            currentLevel = current,
+            completedLevels = completed,
+            chapter = chapter,
+            chapterPercent = (inChapter * 100) / 10
+        )
+    }
+
+    suspend fun currentStreak(today: LocalDate = LocalDate.now()): Int {
+        val dates = completedDao.getAll().asSequence()
+            .filter { it.isDaily }
+            .mapNotNull { it.dailyDate }
+            .mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }
+            .distinct()
+            .sorted()
+            .toList()
+        return currentStreak(dates, today)
+    }
+
+    suspend fun bestTime(difficulty: Difficulty): Long? {
+        val games = completedDao.getAll().filter { it.difficulty == difficulty.name }
+        return games.minOfOrNull { it.durationMillis }
+    }
+
+    suspend fun recentCompletions(): List<CompletedGameEntity> = completedDao.getAll()
+
+    suspend fun clearStatistics() {
+        database.withTransaction {
+            completedDao.deleteAll()
+            sessionDao.deleteFinishedSessions()
+            dailyDao.clearCompletionFlags()
+        }
+    }
+
+    suspend fun completedDailyDates(): Set<LocalDate> =
+        completedDao.getAll().asSequence()
+            .filter { it.isDaily }
+            .mapNotNull { it.dailyDate }
+            .mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }
+            .toSet()
+
+    private fun currentStreak(dates: List<LocalDate>, today: LocalDate): Int {
+        if (dates.isEmpty()) return 0
+        val distinct = dates.distinct().sortedDescending()
+        val latest = distinct.first()
+        if (latest.isBefore(today.minusDays(1))) return 0
+        var expected = latest
+        var streak = 0
+        for (date in distinct) {
+            if (date == expected) {
+                streak++
+                expected = expected.minusDays(1)
+            } else if (date.isBefore(expected)) {
+                break
+            }
+        }
+        return streak
+    }
+
+    private fun longestStreak(dates: List<LocalDate>): Int {
+        if (dates.isEmpty()) return 0
+        val sorted = dates.distinct().sorted()
+        var best = 1
+        var run = 1
+        for (index in 1 until sorted.size) {
+            run = if (sorted[index] == sorted[index - 1].plusDays(1)) run + 1 else 1
+            if (run > best) best = run
+        }
+        return best
+    }
+
+    private fun buildScoreAggregate(games: List<CompletedGameEntity>): ScoreAggregate {
+        if (games.isEmpty()) return ScoreAggregate()
+        return ScoreAggregate(
+            score = games.sumOf { it.score },
+            puzzles = games.size,
+            averageScore = games.sumOf { it.score } / games.size,
+            highestScore = games.maxOf { it.score },
+            mostRecentCompletedAt = games.maxOf { it.completedAt }
+        )
+    }
+}

@@ -1,0 +1,509 @@
+package com.paper.sudoku.data.repository
+
+import androidx.room.withTransaction
+import com.paper.sudoku.data.database.AppDatabase
+import com.paper.sudoku.data.entity.CompletedGameEntity
+import com.paper.sudoku.data.entity.GameSessionEntity
+import com.paper.sudoku.domain.engine.SudokuValidator
+import com.paper.sudoku.domain.game.ScoringConfig
+import com.paper.sudoku.domain.model.CompletionResult
+import com.paper.sudoku.domain.model.Difficulty
+import com.paper.sudoku.domain.model.GameMode
+import com.paper.sudoku.domain.model.GameSnapshot
+import com.paper.sudoku.domain.model.GameStatus
+import com.paper.sudoku.domain.model.SudokuBoard
+import com.paper.sudoku.domain.model.SudokuPuzzle
+import java.time.LocalDate
+
+data class StoredGame(
+    val entity: GameSessionEntity,
+    val puzzle: SudokuPuzzle,
+    val snapshot: GameSnapshot,
+    val elapsedMillis: Long,
+    /** True when this session row was just created; false when an existing session was restored. */
+    val isNew: Boolean = false
+)
+
+/**
+ * Persists games and completes them transactionally.
+ *
+ * Every read is defensive: a corrupted session is reset to a clean board for the
+ * same puzzle instead of crashing the game screen.
+ */
+class GameRepository(
+    private val database: AppDatabase,
+    private val clock: () -> Long = System::currentTimeMillis
+) {
+    private val sessionDao = database.gameSessionDao()
+    private val completedDao = database.completedGameDao()
+    private val dailyDao = database.dailyPuzzleDao()
+
+    suspend fun getSessionByKey(key: String): GameSessionEntity? = sessionDao.getByKey(key)
+
+    suspend fun getLatestActiveNonDaily(): GameSessionEntity? =
+        sessionDao.getLatestActiveNonDaily()
+
+    suspend fun getActiveSessionByDifficulty(difficulty: Difficulty): GameSessionEntity? =
+        sessionDao.getActiveSessionByDifficulty(difficulty.name)
+
+    /**
+     * Repairs completions recorded before scoring was wired into the gameplay
+     * flow. A legitimate solved game can never have a zero score, so zero is a
+     * safe marker for a legacy row. Only rows with both stored grids can be
+     * reconstructed; anything else is left untouched.
+     */
+    suspend fun backfillLegacyScores(): Int = database.withTransaction {
+        var repaired = 0
+        for (game in completedDao.getAll()) {
+            if (game.score != 0 && game.finalScore != 0) continue
+            val initialGrid = game.originalGrid ?: continue
+            val completedGrid = game.completedGrid ?: continue
+            if (initialGrid.length != 81 || completedGrid.length != 81) continue
+            val baseScore = ScoringConfig.scoreFullyCompletedGame(initialGrid, game.hintsUsed)
+            if (baseScore <= 0) continue
+            val difficulty = Difficulty.fromStorage(game.difficulty)
+            val multiplier = ScoringConfig.multiplierFor(difficulty)
+            val adjustedScore = ScoringConfig.finalBoardScore(baseScore, difficulty)
+            val manualEntryPoints =
+                (initialGrid.count { it == '0' } - game.hintsUsed.coerceAtLeast(0))
+                    .coerceAtLeast(0) * ScoringConfig.CORRECT_ENTRY
+            val rowPoints = 9 * ScoringConfig.ROW_COMPLETION
+            val columnPoints = 9 * ScoringConfig.COLUMN_COMPLETION
+            val boxPoints = 9 * ScoringConfig.SUBGRID_COMPLETION
+            val puzzlePoints = ScoringConfig.PUZZLE_COMPLETION
+
+            completedDao.update(
+                game.copy(
+                    score = adjustedScore,
+                    manualEntryPoints = manualEntryPoints,
+                    rowBonusPoints = rowPoints,
+                    columnBonusPoints = columnPoints,
+                    boxBonusPoints = boxPoints,
+                    puzzleCompletionBonus = puzzlePoints,
+                    difficultyMultiplier = multiplier,
+                    finalScore = adjustedScore
+                )
+            )
+            sessionDao.getByKey(game.sessionKey)?.let { session ->
+                if (session.score == 0) {
+                    sessionDao.update(
+                        session.copy(
+                            score = adjustedScore,
+                            manualEntryPoints = manualEntryPoints,
+                            rowBonusPoints = rowPoints,
+                            columnBonusPoints = columnPoints,
+                            boxBonusPoints = boxPoints,
+                            puzzleCompletionBonus = puzzlePoints
+                        )
+                    )
+                }
+            }
+            repaired++
+        }
+        repaired
+    }
+
+    suspend fun ensureSession(
+        puzzle: SudokuPuzzle,
+        mode: GameMode,
+        replay: Boolean = false
+    ): StoredGame {
+        val key = when (mode) {
+            GameMode.DAILY -> {
+                val date = requireNotNull(puzzle.dailyDate) { "Daily puzzle is missing its date." }
+                dailySessionKey(date)
+            }
+
+            GameMode.LEVEL -> levelSessionKey(puzzle.difficulty, requireNotNull(puzzle.level))
+            GameMode.REPLAY -> replayKey(puzzle)
+        }
+
+        val existing = sessionDao.getByKey(key)
+        var isNew = false
+        if (existing != null) {
+            val restored = restore(existing)
+            if (restored != null && samePuzzle(restored.puzzle, puzzle)) {
+                val shouldStartFresh = mode == GameMode.REPLAY && restored.snapshot.status == GameStatus.COMPLETED
+                if (shouldStartFresh) {
+                    // Fall through below to create a brand-new session row.
+                } else if (existing.status == GameStatus.FAILED.name) {
+                    return reset(existing, puzzle).copy(isNew = false)
+                } else {
+                    return restored.copy(isNew = false)
+                }
+            } else {
+                return reset(existing, puzzle).copy(isNew = false)
+            }
+        }
+
+        if (mode == GameMode.REPLAY && puzzle.sourceId > 0) {
+            val activeReplay = sessionDao.getActiveReplay(puzzle.sourceId)
+            if (activeReplay != null) {
+                val restored = restore(activeReplay)
+                if (restored != null && samePuzzle(restored.puzzle, puzzle)) {
+                    // Resume the active replay attempt rather than duplicating it.
+                    return restored.copy(isNew = false)
+                }
+            }
+        }
+
+        val entity = newSessionEntity(key, puzzle, mode)
+        val inserted = sessionDao.insertIfAbsent(entity)
+        val storedEntity = if (inserted == -1L) {
+            sessionDao.getByKey(key) ?: error("Session row disappeared after insert.")
+        } else {
+            isNew = true
+            entity.copy(id = inserted)
+        }
+        val restored = restore(storedEntity)
+        return restored?.copy(isNew = true) ?: reset(storedEntity, puzzle).copy(isNew = true)
+    }
+
+    suspend fun saveProgress(
+        stored: StoredGame,
+        snapshot: GameSnapshot,
+        elapsedMillis: Long
+    ): GameSessionEntity {
+        val now = clock()
+        val entity = stored.entity.copy(
+            playerGrid = snapshot.grid.joinToString(""),
+            notes = encodeNotes(snapshot.notes),
+            hintedCells = snapshot.hintedIndices.sorted().joinToString(","),
+            lockedCells = snapshot.lockedIndices.sorted().joinToString(","),
+            mistakes = snapshot.mistakes,
+            hintsUsed = snapshot.hintsUsed,
+            elapsedMillis = elapsedMillis.coerceAtLeast(0),
+            status = snapshot.status.name,
+            updatedAt = now,
+            completedAt = if (snapshot.status == GameStatus.COMPLETED) {
+                stored.entity.completedAt ?: now
+            } else {
+                null
+            },
+            score = snapshot.score,
+            manualEntryPoints = snapshot.scoreBreakdown.manualEntryPoints,
+            rowBonusPoints = snapshot.scoreBreakdown.rowBonusPoints,
+            columnBonusPoints = snapshot.scoreBreakdown.columnBonusPoints,
+            boxBonusPoints = snapshot.scoreBreakdown.boxBonusPoints,
+            puzzleCompletionBonus = snapshot.scoreBreakdown.puzzleCompletionBonus
+        )
+        sessionDao.update(entity)
+        return entity
+    }
+
+    suspend fun completeSession(
+        stored: StoredGame,
+        snapshot: GameSnapshot,
+        elapsedMillis: Long,
+        finalScore: Int = snapshot.score
+    ): CompletionResult {
+        val completedAt = clock()
+        val baseScore = finalScore
+        val multiplier = ScoringConfig.multiplierFor(stored.puzzle.difficulty)
+        val adjustedScore = ScoringConfig.finalBoardScore(baseScore, stored.puzzle.difficulty)
+        return database.withTransaction {
+            val fresh = sessionDao.getByKey(stored.entity.sessionKey) ?: stored.entity
+            val previousBest = completedDao.getAll()
+                .filter {
+                    it.difficulty == stored.puzzle.difficulty.name &&
+                        it.sessionKey != fresh.sessionKey
+                }
+                .minOfOrNull { it.durationMillis }
+
+            val alreadyCompleted = completedDao.getBySessionKey(fresh.sessionKey)
+            if (alreadyCompleted != null) {
+                if (alreadyCompleted.score == 0 && adjustedScore > 0) {
+                    completedDao.update(
+                        alreadyCompleted.copy(
+                            score = adjustedScore,
+                            manualEntryPoints = snapshot.scoreBreakdown.manualEntryPoints,
+                            rowBonusPoints = snapshot.scoreBreakdown.rowBonusPoints,
+                            columnBonusPoints = snapshot.scoreBreakdown.columnBonusPoints,
+                            boxBonusPoints = snapshot.scoreBreakdown.boxBonusPoints,
+                            puzzleCompletionBonus = snapshot.scoreBreakdown.puzzleCompletionBonus,
+                            difficultyMultiplier = multiplier,
+                            finalScore = adjustedScore
+                        )
+                    )
+                    if (fresh.score == 0) {
+                        sessionDao.update(
+                            fresh.copy(
+                                score = adjustedScore,
+                                manualEntryPoints = snapshot.scoreBreakdown.manualEntryPoints,
+                                rowBonusPoints = snapshot.scoreBreakdown.rowBonusPoints,
+                                columnBonusPoints = snapshot.scoreBreakdown.columnBonusPoints,
+                                boxBonusPoints = snapshot.scoreBreakdown.boxBonusPoints,
+                                puzzleCompletionBonus = snapshot.scoreBreakdown.puzzleCompletionBonus
+                            )
+                        )
+                    }
+                }
+                return@withTransaction CompletionResult(
+                    completedAt = alreadyCompleted.completedAt,
+                    durationMillis = alreadyCompleted.durationMillis,
+                    isPersonalBest = false,
+                    previousBestMillis = previousBest
+                )
+            }
+
+            val updated = fresh.copy(
+                playerGrid = snapshot.grid.joinToString(""),
+                notes = encodeNotes(snapshot.notes),
+                hintedCells = snapshot.hintedIndices.sorted().joinToString(","),
+                lockedCells = snapshot.lockedIndices.sorted().joinToString(","),
+                mistakes = snapshot.mistakes,
+                hintsUsed = snapshot.hintsUsed,
+                elapsedMillis = elapsedMillis.coerceAtLeast(0),
+                status = GameStatus.COMPLETED.name,
+                updatedAt = completedAt,
+                completedAt = completedAt,
+                score = adjustedScore,
+                manualEntryPoints = snapshot.scoreBreakdown.manualEntryPoints,
+                rowBonusPoints = snapshot.scoreBreakdown.rowBonusPoints,
+                columnBonusPoints = snapshot.scoreBreakdown.columnBonusPoints,
+                boxBonusPoints = snapshot.scoreBreakdown.boxBonusPoints,
+                puzzleCompletionBonus = snapshot.scoreBreakdown.puzzleCompletionBonus
+            )
+            sessionDao.update(updated)
+
+            val completedGridString = snapshot.grid.joinToString("")
+            completedDao.insertIfAbsent(
+                CompletedGameEntity(
+                    sessionKey = fresh.sessionKey,
+                    puzzleId = fresh.puzzleId,
+                    difficulty = fresh.difficulty,
+                    level = fresh.level,
+                    dailyDate = fresh.dailyDate,
+                    isDaily = fresh.mode == GameMode.DAILY.name,
+                    durationMillis = elapsedMillis.coerceAtLeast(0),
+                    mistakes = snapshot.mistakes,
+                    hintsUsed = snapshot.hintsUsed,
+                    completedAt = completedAt,
+                    wasPerfect = snapshot.mistakes == 0 && snapshot.hintsUsed == 0,
+                    score = adjustedScore,
+                    originalGrid = fresh.initialGrid,
+                    completedGrid = completedGridString,
+                    manualEntryPoints = snapshot.scoreBreakdown.manualEntryPoints,
+                    rowBonusPoints = snapshot.scoreBreakdown.rowBonusPoints,
+                    columnBonusPoints = snapshot.scoreBreakdown.columnBonusPoints,
+                    boxBonusPoints = snapshot.scoreBreakdown.boxBonusPoints,
+                    puzzleCompletionBonus = snapshot.scoreBreakdown.puzzleCompletionBonus,
+                    difficultyMultiplier = multiplier,
+                    finalScore = adjustedScore
+                )
+            )
+
+            fresh.dailyDate?.let { date ->
+                dailyDao.markCompleted(date, completedAt, elapsedMillis.coerceAtLeast(0))
+            }
+
+            CompletionResult(
+                completedAt = completedAt,
+                durationMillis = elapsedMillis.coerceAtLeast(0),
+                isPersonalBest = previousBest == null || elapsedMillis < previousBest,
+                previousBestMillis = previousBest
+            )
+        }
+    }
+
+    suspend fun reset(stored: StoredGame): StoredGame = reset(stored.entity, stored.puzzle)
+
+    suspend fun updateStatus(stored: StoredGame, status: GameStatus, elapsedMillis: Long) {
+        sessionDao.update(
+            stored.entity.copy(
+                status = status.name,
+                elapsedMillis = elapsedMillis.coerceAtLeast(0),
+                updatedAt = clock(),
+                completedAt = null
+            )
+        )
+    }
+
+    private suspend fun reset(
+        entity: GameSessionEntity,
+        puzzle: SudokuPuzzle
+    ): StoredGame {
+        val now = clock()
+        val fresh = entity.copy(
+            difficulty = puzzle.difficulty.name,
+            level = puzzle.level,
+            dailyDate = puzzle.dailyDate?.toString(),
+            initialGrid = puzzle.initial.toGridString(),
+            solution = puzzle.solution.toGridString(),
+            playerGrid = puzzle.initial.toGridString(),
+            notes = "",
+            hintedCells = "",
+            lockedCells = "",
+            mistakes = 0,
+            hintsUsed = 0,
+            elapsedMillis = 0,
+            status = GameStatus.IN_PROGRESS.name,
+            startedAt = now,
+            updatedAt = now,
+            completedAt = null,
+            score = 0,
+            manualEntryPoints = 0,
+            rowBonusPoints = 0,
+            columnBonusPoints = 0,
+            boxBonusPoints = 0,
+            puzzleCompletionBonus = 0
+        )
+        sessionDao.update(fresh)
+        return restore(fresh) ?: error("Failed to reset a game session.")
+    }
+
+    private fun newSessionEntity(
+        key: String,
+        puzzle: SudokuPuzzle,
+        mode: GameMode
+    ): GameSessionEntity {
+        val now = clock()
+        return GameSessionEntity(
+            sessionKey = key,
+            mode = mode.name,
+            puzzleId = puzzle.sourceId.takeIf { it > 0 },
+            dailyDate = puzzle.dailyDate?.toString(),
+            difficulty = puzzle.difficulty.name,
+            level = puzzle.level,
+            initialGrid = puzzle.initial.toGridString(),
+            solution = puzzle.solution.toGridString(),
+            playerGrid = puzzle.initial.toGridString(),
+            notes = "",
+            hintedCells = "",
+            lockedCells = "",
+            mistakes = 0,
+            hintsUsed = 0,
+            elapsedMillis = 0,
+            status = GameStatus.IN_PROGRESS.name,
+            startedAt = now,
+            updatedAt = now
+        )
+    }
+
+    fun restore(entity: GameSessionEntity): StoredGame? {
+        return runCatching {
+            val initial = SudokuBoard.fromGridString(entity.initialGrid)
+            val solution = SudokuBoard.fromGridString(entity.solution)
+            val player = SudokuBoard.fromGridString(entity.playerGrid)
+            if (!solution.isComplete || !SudokuValidator.isCompleteAndValid(solution)) return null
+            if (!initial.cluesMatch(solution)) return null
+            if (!SudokuValidator.isStructurallyValid(initial)) return null
+
+            val grid = IntArray(SudokuBoard.CELL_COUNT) { index ->
+                if (initial[index] != 0) initial[index] else player[index]
+            }
+            // Player values must not overwrite givens; hints must match the solution.
+            val hinted = parseIndices(entity.hintedCells)
+                .filter { index ->
+                    index in 0 until 81 && initial[index] == 0 &&
+                        grid[index] == solution[index]
+                }
+                .toSet()
+
+            // Locked cells: non-given, non-hinted, and currently holds correct value.
+            val locked = parseIndices(entity.lockedCells)
+                .filter { index ->
+                    index in 0 until 81 && initial[index] == 0 &&
+                        grid[index] == solution[index] && index !in hinted
+                }
+                .toSet()
+
+            val notes = decodeNotes(entity.notes).filterKeys { index ->
+                index in 0 until 81 && initial[index] == 0 && grid[index] == 0
+            }
+
+            val puzzle = SudokuPuzzle(
+                sourceId = entity.puzzleId ?: 0,
+                initial = initial,
+                solution = solution,
+                difficulty = Difficulty.fromStorage(entity.difficulty),
+                level = entity.level,
+                dailyDate = entity.dailyDate?.let { LocalDate.parse(it) }
+            )
+
+            val solved = grid.indices.all { grid[it] == solution[it] }
+            val requestedStatus = runCatching { GameStatus.valueOf(entity.status) }
+                .getOrDefault(GameStatus.IN_PROGRESS)
+            val status = when {
+                solved -> GameStatus.COMPLETED
+                requestedStatus == GameStatus.FAILED -> GameStatus.FAILED
+                else -> GameStatus.IN_PROGRESS
+            }
+
+            val snapshot = GameSnapshot(
+                puzzle = puzzle,
+                grid = grid.toList(),
+                notes = notes,
+                hintedIndices = hinted,
+                lockedIndices = locked,
+                mistakes = entity.mistakes.coerceAtLeast(0),
+                hintsUsed = entity.hintsUsed.coerceAtLeast(0),
+                status = status,
+                moveCount = 0,
+                // A solved legacy board cannot legitimately carry a zero
+                // score; derive the deterministic value so every read agrees.
+                score = if (solved && entity.score == 0) {
+                    ScoringConfig.scoreFullyCompletedGame(
+                        entity.initialGrid,
+                        entity.hintsUsed.coerceAtLeast(0)
+                    )
+                } else {
+                    entity.score
+                },
+                scoreBreakdown = com.paper.sudoku.domain.model.ScoreBreakdown(
+                    manualEntryPoints = entity.manualEntryPoints,
+                    rowBonusPoints = entity.rowBonusPoints,
+                    columnBonusPoints = entity.columnBonusPoints,
+                    boxBonusPoints = entity.boxBonusPoints,
+                    puzzleCompletionBonus = entity.puzzleCompletionBonus
+                )
+            )
+            StoredGame(
+                entity = entity,
+                puzzle = puzzle,
+                snapshot = snapshot,
+                elapsedMillis = entity.elapsedMillis.coerceAtLeast(0)
+            )
+        }.getOrNull()
+    }
+
+    private fun samePuzzle(a: SudokuPuzzle, b: SudokuPuzzle): Boolean =
+        a.initial == b.initial && a.solution == b.solution &&
+            a.difficulty == b.difficulty && a.level == b.level &&
+            a.dailyDate == b.dailyDate
+
+    private fun replayKey(puzzle: SudokuPuzzle): String {
+        val base = puzzle.sourceId.takeIf { it > 0 }?.toString()
+            ?: "${puzzle.difficulty.name}:${puzzle.level}"
+        return "replay:$base:${clock()}"
+    }
+
+    companion object {
+        fun dailySessionKey(date: LocalDate): String = "daily:$date"
+
+        fun levelSessionKey(difficulty: Difficulty, level: Int): String =
+            "level:${difficulty.name}:$level"
+
+        fun encodeNotes(notes: Map<Int, Set<Int>>): String =
+            (0 until SudokuBoard.CELL_COUNT).joinToString(";") { index ->
+                notes[index]?.filter { it in 1..9 }?.sorted()?.joinToString("") ?: ""
+            }
+
+        fun decodeNotes(encoded: String): Map<Int, Set<Int>> {
+            if (encoded.isBlank()) return emptyMap()
+            val parts = encoded.split(';')
+            val result = LinkedHashMap<Int, Set<Int>>()
+            parts.forEachIndexed { index, part ->
+                if (index >= SudokuBoard.CELL_COUNT) return@forEachIndexed
+                val digits = part.filter { it in '1'..'9' }.map { it - '0' }.toSortedSet()
+                if (digits.isNotEmpty()) result[index] = digits
+            }
+            return result
+        }
+
+        private fun parseIndices(value: String): List<Int> {
+            if (value.isBlank()) return emptyList()
+            return value.split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it in 0 until 81 }
+        }
+    }
+}
