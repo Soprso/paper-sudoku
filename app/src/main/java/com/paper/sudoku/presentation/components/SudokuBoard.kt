@@ -51,6 +51,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,9 +59,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
-import androidx.compose.material3.Icon
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Lightbulb
 import com.paper.sudoku.domain.model.SudokuCell
 import com.paper.sudoku.domain.game.ScoreEvent
 import com.paper.sudoku.domain.game.ScoreEventType
@@ -82,6 +80,27 @@ fun SudokuBoard(
     showConflictWarnings: Boolean,
     errorIndices: Set<Int>,
     conflictIndices: Set<Int>,
+    /**
+     * Temporary cells highlighted by the current hint: the relevant row,
+     * column or box, and (from the reasoning level onward) the target cell.
+     * Purely presentational; never affects game state.
+     */
+    hintFocusIndices: Set<Int> = emptySet(),
+    hintTargetIndex: Int? = null,
+    /**
+     * Pair/pattern cells for elimination hints. Rendered as a sage/blue wash
+     * with an accent outline, purely for the lifetime of the hint card.
+     */
+    hintPatternIndices: Set<Int> = emptySet(),
+    /** Cells from which the current hint removes at least one candidate. */
+    hintEliminationIndices: Set<Int> = emptySet(),
+    /**
+     * Temporary candidate digits to draw inside hint cells. This never reads or
+     * writes [SudokuCell.notes]; it is a presentation overlay only.
+     */
+    hintCandidateOverlay: Map<Int, Set<Int>> = emptyMap(),
+    /** Candidates struck out in the overlay as the hint's logical elimination. */
+    hintEliminatedCandidates: Map<Int, Set<Int>> = emptyMap(),
     lineGlow: Map<Int, Float> = emptyMap(),
     lineScale: Map<Int, Float> = emptyMap(),
     scorePopups: List<ScoreEvent> = emptyList(),
@@ -155,6 +174,37 @@ fun SudokuBoard(
         }
         val noteSize = with(density) {
             (cellPx * 0.22f / density.fontScale).coerceAtLeast(6f).toSp()
+        }
+        // Slightly larger than player pencil notes so hint candidates stay
+        // readable without changing the normal board rendering.
+        val hintCandidateSize = with(density) {
+            (cellPx * 0.24f / density.fontScale).coerceAtLeast(7f).toSp()
+        }
+
+        // Spotlight region for the current hint step. A placement spotlights
+        // its unit until the target cell is revealed, then the cell itself; an
+        // elimination spotlights the shared unit until its pattern/affected
+        // cells are explained. This is derived only from the hint presentation
+        // data supplied by the existing highlight model.
+        val spotlightIndices = when {
+            hintPatternIndices.isNotEmpty() || hintEliminationIndices.isNotEmpty() ->
+                hintPatternIndices + hintEliminationIndices
+            hintTargetIndex != null && hintTargetIndex in 0 until 81 ->
+                setOf(hintTargetIndex)
+            else -> hintFocusIndices
+        }
+        var previousSpotlight by remember { mutableStateOf<Set<Int>>(emptySet()) }
+        var currentSpotlight by remember { mutableStateOf<Set<Int>>(emptySet()) }
+        val spotlightFade = remember { Animatable(1f) }
+        LaunchedEffect(spotlightIndices) {
+            if (spotlightIndices == currentSpotlight) return@LaunchedEffect
+            previousSpotlight = currentSpotlight
+            currentSpotlight = spotlightIndices
+            spotlightFade.snapTo(0f)
+            spotlightFade.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(240, easing = FastOutSlowInEasing)
+            )
         }
 
         // Centre-outward reveal order, snapshotted once per board load from
@@ -239,6 +289,20 @@ fun SudokuBoard(
                 if (cells[index].hinted) {
                     fill = blend(fill ?: colors.gridBackground, colors.hint, 0.10f)
                 }
+                // Hint highlighting: the relevant unit gets a faint sage wash,
+                // the deduced cell (later levels) a stronger blue wash.
+                if (index in hintFocusIndices) {
+                    fill = blend(fill ?: colors.gridBackground, colors.sageAccent, 0.16f)
+                }
+                if (index in hintEliminationIndices && index !in hintPatternIndices) {
+                    fill = blend(fill ?: colors.gridBackground, colors.error, 0.10f)
+                }
+                if (index in hintPatternIndices) {
+                    fill = blend(fill ?: colors.gridBackground, colors.accent, 0.18f)
+                }
+                if (index == hintTargetIndex) {
+                    fill = blend(fill ?: colors.gridBackground, colors.accent, 0.22f)
+                }
                 if (fill != null) {
                     drawRect(
                         color = fill,
@@ -297,8 +361,7 @@ fun SudokuBoard(
             }
 
             // Selected outline with pink accent, drawn over the grid so it stays crisp.
-            if (selectedIndex != null) {
-                val row = selectedIndex / 9
+            if (selectedIndex != null) {                val row = selectedIndex / 9
                 val col = selectedIndex % 9
                 val inset = 1.5.dp.toPx()
                 drawRect(
@@ -314,6 +377,48 @@ fun SudokuBoard(
                     topLeft = Offset(col * cell + innerInset, row * cell + innerInset),
                     size = Size(cell - innerInset * 2, cell - innerInset * 2),
                     style = Stroke(width = 1.dp.toPx())
+                )
+            }
+
+            // Hint target outline: a crisp blue frame on the deduced cell once
+            // the reasoning level (or the revealed answer) is on screen.
+            if (hintTargetIndex != null && hintTargetIndex in 0 until 81) {
+                val row = hintTargetIndex / 9
+                val col = hintTargetIndex % 9
+                val inset = 1.5.dp.toPx()
+                drawRect(
+                    color = colors.accent,
+                    topLeft = Offset(col * cell + inset, row * cell + inset),
+                    size = Size(cell - inset * 2, cell - inset * 2),
+                    style = Stroke(width = 2.dp.toPx())
+                )
+            }
+
+            // Elimination-hint overlays: a solid blue frame marks the pattern
+            // cells, and a softer red frame marks cells whose candidates are
+            // removed. Cells that are both keep the stronger pattern frame.
+            for (index in hintPatternIndices) {
+                if (index !in 0 until 81) continue
+                val row = index / 9
+                val col = index % 9
+                val inset = 1.5.dp.toPx()
+                drawRect(
+                    color = colors.accent,
+                    topLeft = Offset(col * cell + inset, row * cell + inset),
+                    size = Size(cell - inset * 2, cell - inset * 2),
+                    style = Stroke(width = 2.dp.toPx())
+                )
+            }
+            for (index in hintEliminationIndices) {
+                if (index !in 0 until 81 || index in hintPatternIndices) continue
+                val row = index / 9
+                val col = index % 9
+                val inset = 2.dp.toPx()
+                drawRect(
+                    color = colors.error.copy(alpha = 0.65f),
+                    topLeft = Offset(col * cell + inset, row * cell + inset),
+                    size = Size(cell - inset * 2, cell - inset * 2),
+                    style = Stroke(width = 1.5.dp.toPx())
                 )
             }
 
@@ -390,10 +495,51 @@ fun SudokuBoard(
                                 numberScale = lineScale[index] ?: 1f,
                                 isError = highlightMistakes && index in errorIndices,
                                 isConflict = showConflictWarnings && index in conflictIndices,
-                                dimmed = index == hintIndex
+                                dimmed = index == hintIndex,
+                                candidateOverlay = hintCandidateOverlay[index],
+                                eliminatedCandidates = hintEliminatedCandidates[index].orEmpty(),
+                                emphasizedCandidates = index in hintPatternIndices,
+                                candidateSize = hintCandidateSize
                             )
                         }
                     }
+                }
+            }
+        }
+
+        // Hint spotlight: wash the non-relevant cells with the paper colour so
+        // the active row/column/box, target cell or pair pattern stays bright.
+        // The layer is purely visual and has no pointer input, so taps pass
+        // straight through to the cell grid below.
+        if (currentSpotlight.isNotEmpty() || previousSpotlight.isNotEmpty()) {
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                val cell = size.width / 9f
+                val fade = spotlightFade.value.coerceIn(0f, 1f)
+                val baseAlpha = 0.62f
+                val current = currentSpotlight
+                val previous = previousSpotlight
+                val entering = previous.isEmpty() && current.isNotEmpty()
+                val exiting = current.isEmpty() && previous.isNotEmpty()
+
+                for (index in 0 until 81) {
+                    val inCurrent = index in current
+                    val inPrevious = index in previous
+                    val alpha = when {
+                        exiting -> baseAlpha * (1f - fade)
+                        entering -> if (inCurrent) 0f else baseAlpha * fade
+                        inCurrent && inPrevious -> 0f
+                        inCurrent -> baseAlpha * (1f - fade)
+                        inPrevious -> baseAlpha * fade
+                        else -> baseAlpha
+                    }
+                    if (alpha <= 0.001f) continue
+                    val row = index / 9
+                    val col = index % 9
+                    drawRect(
+                        color = colors.paperElevated.copy(alpha = alpha),
+                        topLeft = Offset(col * cell, row * cell),
+                        size = Size(cell + 0.7f, cell + 0.7f)
+                    )
                 }
             }
         }
@@ -512,9 +658,13 @@ private fun CellContent(
     numberSize: androidx.compose.ui.unit.TextUnit,
     givenNumberSize: androidx.compose.ui.unit.TextUnit,
     noteSize: androidx.compose.ui.unit.TextUnit,
+    candidateSize: androidx.compose.ui.unit.TextUnit,
     numberScale: Float,
     isError: Boolean,
     isConflict: Boolean,
+    candidateOverlay: Set<Int>? = null,
+    eliminatedCandidates: Set<Int> = emptySet(),
+    emphasizedCandidates: Boolean = false,
     dimmed: Boolean = false
 ) {
     val colors = LocalSudokuColors.current
@@ -594,6 +744,21 @@ private fun CellContent(
                     maxLines = 1
                 )
             }
+        } else if (!candidateOverlay.isNullOrEmpty()) {
+            // Temporary hint candidates: a presentation-only stand-in for this
+            // cell's contents. The player's real notes are never read or edited.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = dimAlpha }
+            ) {
+                CandidateHintGrid(
+                    digits = candidateOverlay,
+                    eliminated = eliminatedCandidates,
+                    emphasized = emphasizedCandidates,
+                    fontSize = candidateSize
+                )
+            }
         } else if (cell.notes.isNotEmpty()) {
             // Same dimming as the number above: notes behind the bulb fade
             // out and smoothly return with it.
@@ -635,6 +800,61 @@ private fun NoteGrid(
                                 fontSize = fontSize,
                                 lineHeight = fontSize,
                                 color = colors.pencil,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CandidateHintGrid(
+    digits: Set<Int>,
+    eliminated: Set<Int>,
+    emphasized: Boolean,
+    fontSize: androidx.compose.ui.unit.TextUnit
+) {
+    val colors = LocalSudokuColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(1.5.dp)
+    ) {
+        for (row in 0 until 3) {
+            Row(Modifier.weight(1f)) {
+                for (col in 0 until 3) {
+                    val digit = row * 3 + col + 1
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (digit in digits) {
+                            val removed = digit in eliminated
+                            Text(
+                                text = digit.toString(),
+                                fontSize = fontSize,
+                                lineHeight = fontSize,
+                                color = when {
+                                    removed -> colors.error.copy(alpha = 0.85f)
+                                    emphasized -> colors.accent
+                                    else -> colors.pencil
+                                },
+                                textDecoration = if (removed) {
+                                    TextDecoration.LineThrough
+                                } else {
+                                    null
+                                },
+                                fontWeight = if (emphasized && !removed) {
+                                    FontWeight.Medium
+                                } else {
+                                    FontWeight.Normal
+                                },
                                 textAlign = TextAlign.Center,
                                 maxLines = 1
                             )
@@ -801,10 +1021,10 @@ fun LockCellBubble(
  * clipped to the selected cell, layered above the cell content with a high
  * z-index, and it intercepts no input.
  *
- * The animation is crisp and brief: a quick fade-in, a scale up from 0.65
- * with a small overshoot to 1.08 before settling, a short two-step shake,
- * and a golden glow that briefly intensifies then settles — roughly 0.9 s
- * total, then a quick fade-out.
+ * The animation is crisp and calm: a quick fade-in while the bulb's interior
+ * warms from unlit to golden, a brief controlled glow that settles, then a quick
+ * fade-out — roughly 1 s total. There is no scaling or shake, so the vector
+ * silhouette stays sharp on every frame.
  *
  * It is purely presentational: it never triggers or consumes a hint, and
  * plays no sound. While it is on screen, the selected cell's own number or
@@ -821,9 +1041,6 @@ fun HintBulb(
 ) {
     val index = event.index
     if (index !in 0 until 81) return
-
-    val colors = LocalSudokuColors.current
-    val density = LocalDensity.current
 
     // All geometry stays in Dp, so the bulb tracks responsive resizing
     // without density-dependent drift.
@@ -846,8 +1063,6 @@ fun HintBulb(
 
     // Animation channels, reset together when a new reminder event arrives.
     val alphaAnim = remember(event.id) { Animatable(0f) }
-    val scaleAnim = remember(event.id) { Animatable(0.65f) }
-    val shakeAnim = remember(event.id) { Animatable(0f) }
     val glowAnim = remember(event.id) { Animatable(0f) }
 
     LaunchedEffect(event.id) {
@@ -856,25 +1071,15 @@ fun HintBulb(
             launch {
                 alphaAnim.animateTo(1f, tween(170, easing = FastOutSlowInEasing))
             }
-            // Crisp scale: 0.65 -> 1.08 (overshoot) -> settle at 1.0.
+            // Calm illumination: warm up, then settle. No scale or shake, so the
+            // crisp vector silhouette never blurs or jumps.
             launch {
-                scaleAnim.animateTo(1.08f, tween(230, easing = FastOutSlowInEasing))
-                scaleAnim.animateTo(1f, tween(140, easing = FastOutSlowInEasing))
-            }
-            // Short, subtle two-step shake (~300 ms total).
-            launch {
-                shakeAnim.animateTo(2.4f, tween(95, easing = FastOutSlowInEasing))
-                shakeAnim.animateTo(-2.4f, tween(95, easing = FastOutSlowInEasing))
-                shakeAnim.animateTo(0f, tween(110, easing = FastOutSlowInEasing))
-            }
-            // Controlled glow pulse: intensify, then settle.
-            launch {
-                glowAnim.animateTo(1f, tween(400, easing = FastOutSlowInEasing))
-                glowAnim.animateTo(0.55f, tween(180, easing = FastOutSlowInEasing))
+                glowAnim.animateTo(1f, tween(420, easing = FastOutSlowInEasing))
+                glowAnim.animateTo(0.72f, tween(200, easing = FastOutSlowInEasing))
             }
         }
         // Rest briefly at the settled state, then fade out.
-        delay(140)
+        delay(160)
         alphaAnim.animateTo(0f, tween(180, easing = FastOutSlowInEasing))
         onFinished()
     }
@@ -894,16 +1099,15 @@ fun HintBulb(
             .clip(RoundedCornerShape(0.dp)),
         contentAlignment = Alignment.Center
     ) {
-        // Inner layer carries the fade / scale / shake; the glow canvas and
-        // icon sit centered inside the cell.
+        // Inner layer carries the alpha fade; the glow canvas and the crisp
+        // vector bulb sit centered inside the cell.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
+                    // Alpha only: no scale/translation layer, so the vector is
+                    // re-drawn sharply instead of being resampled.
                     alpha = alphaAnim.value
-                    scaleX = scaleAnim.value
-                    scaleY = scaleAnim.value
-                    translationX = with(density) { shakeAnim.value.dp.toPx() }
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -924,12 +1128,10 @@ fun HintBulb(
                     radius = r
                 )
             }
-            // The bulb itself.
-            Icon(
-                imageVector = Icons.Outlined.Lightbulb,
-                contentDescription = null,
+            // The bulb itself, drawn as a crisp vector at its real size.
+            PaperLightbulb(
                 modifier = Modifier.size(bulbSize),
-                tint = colors.hint
+                illumination = { glowAnim.value }
             )
         }
     }

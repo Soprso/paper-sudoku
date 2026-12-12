@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -233,7 +234,8 @@ fun PrimaryActionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    leadingIcon: ImageVector? = null
+    leadingIcon: ImageVector? = null,
+    textStyle: TextStyle = PaperTypography.labelLarge
 ) {
     val colors = LocalSudokuColors.current
     val interaction = remember { MutableInteractionSource() }
@@ -263,7 +265,7 @@ fun PrimaryActionButton(
         }
         Text(
             text = text,
-            style = PaperTypography.labelLarge,
+            style = textStyle,
             fontWeight = FontWeight.SemiBold
         )
     }
@@ -274,7 +276,8 @@ fun QuietActionButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    textStyle: TextStyle = PaperTypography.labelLarge
 ) {
     val colors = LocalSudokuColors.current
     val interaction = remember { MutableInteractionSource() }
@@ -292,7 +295,7 @@ fun QuietActionButton(
     ) {
         Text(
             text = text,
-            style = PaperTypography.labelLarge,
+            style = textStyle,
             color = if (enabled) colors.inkSecondary else colors.inkFaint
         )
     }

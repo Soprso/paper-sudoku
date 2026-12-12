@@ -423,6 +423,17 @@ class SudokuGameSession(
         )
     }
 
+    /**
+     * Counts a hint that does not fill a cell, such as a verified Naked Pair or
+     * Hidden Pair elimination. It never writes to the board or notes, never
+     * awards entry points or completion bonuses, and never adds an undo step.
+     */
+    fun recordEliminationHint(): MoveOutcome {
+        if (status != GameStatus.IN_PROGRESS) return MoveOutcome()
+        hintsUsed++
+        return MoveOutcome(changed = true)
+    }
+
     fun conflictIndices(): Set<Int> {
         val board = SudokuBoard.fromValues(values.toList())
         return SudokuValidator.conflictIndices(board)

@@ -2,6 +2,7 @@ package com.paper.sudoku.presentation.game
 
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -97,11 +98,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.paper.sudoku.R
 import com.paper.sudoku.domain.model.AppSettings
 import com.paper.sudoku.domain.game.ScoreEvent
+import com.paper.sudoku.domain.hints.HintResult
+import com.paper.sudoku.domain.hints.SudokuHint
 import com.paper.sudoku.domain.model.Difficulty
 import com.paper.sudoku.domain.model.GameMode
 import com.paper.sudoku.domain.model.GameStatus
 import com.paper.sudoku.presentation.components.HandDrawnDivider
 import com.paper.sudoku.presentation.components.PaperCard
+import com.paper.sudoku.presentation.components.PaperLightbulb
 import com.paper.sudoku.presentation.components.PaperPill
 import com.paper.sudoku.presentation.components.PrimaryActionButton
 import com.paper.sudoku.presentation.components.QuietActionButton
@@ -136,7 +140,13 @@ fun GameScreen(
     val colors = LocalSudokuColors.current
     val feedback = rememberFeedbackController()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val hostActivity = LocalActivity.current
     val latestSettings by rememberUpdatedState(settings)
+
+    // The hint conversation is modal: back closes it before leaving the game.
+    BackHandler(enabled = state.hintDialog != null) {
+        viewModel.dismissHint()
+    }
 
     // --- Contextual idle hint-bulb reminder ----------------------------------------
     // A single-slot, presentation-only request for the glowing bulb near the
@@ -308,7 +318,11 @@ fun GameScreen(
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) viewModel.onAppBackgrounded()
+            if (event == Lifecycle.Event.ON_STOP &&
+                hostActivity?.isChangingConfigurations != true
+            ) {
+                viewModel.onAppBackgrounded()
+            }
             foregroundState.value =
                 lifecycleOwner.lifecycle.currentState == Lifecycle.State.RESUMED
         }
@@ -415,6 +429,19 @@ fun GameScreen(
                 lineScale = lineScale,
                 scorePopups = scorePopups,
                 onScorePopupFinished = { id -> scorePopups.removeAll { it.id == id } },
+                hintDialog = state.hintDialog,
+                onAdvanceHint = {
+                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                    viewModel.advanceHint()
+                },
+                onApplyElimination = {
+                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                    viewModel.applyEliminationHint()
+                },
+                onDismissHint = {
+                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                    viewModel.dismissHint()
+                },
                 lockBubble = lockBubbleEvent,
                 onLockBubbleFinished = { lockBubbleEvent = null },
                 onBack = {
@@ -514,6 +541,10 @@ private fun GameplayLayout(
     lineScale: Map<Int, Float>,
     scorePopups: List<ScoreEvent> = emptyList(),
     onScorePopupFinished: (String) -> Unit = {},
+    hintDialog: HintDialogState? = null,
+    onAdvanceHint: () -> Unit = {},
+    onApplyElimination: () -> Unit = {},
+    onDismissHint: () -> Unit = {},
     onBack: () -> Unit,
     onPause: () -> Unit,
     onSettings: () -> Unit,
@@ -549,24 +580,32 @@ private fun GameplayLayout(
                     ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                BoardPane(
-                    state = state,
-                    review = review,
-                    settings = settings,
-                    lineGlow = lineGlow,
-                    lineScale = lineScale,
-                    scorePopups = scorePopups,
-                    onScorePopupFinished = onScorePopupFinished,
-                    onCellClick = onCellClick,
-                    lockBubble = lockBubble,
-                    onLockBubbleFinished = onLockBubbleFinished,
-                    hintBulb = hintBulb,
-                    onHintBulbFinished = onHintBulbFinished,
-                    onRevealStart = onRevealStart,
+                Column(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxHeight()
-                )
+                        .fillMaxHeight(),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    BoardPane(
+                        state = state,
+                        review = review,
+                        settings = settings,
+                        lineGlow = lineGlow,
+                        lineScale = lineScale,
+                        scorePopups = scorePopups,
+                        onScorePopupFinished = onScorePopupFinished,
+                        onCellClick = onCellClick,
+                        lockBubble = lockBubble,
+                        onLockBubbleFinished = onLockBubbleFinished,
+                        hintBulb = hintBulb,
+                        onHintBulbFinished = onHintBulbFinished,
+                        onRevealStart = onRevealStart,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    )
+                }
                 Spacer(Modifier.width(12.dp))
                 Column(
                     modifier = Modifier
@@ -592,6 +631,21 @@ private fun GameplayLayout(
                     Spacer(Modifier.height(sizing.controlsGap))
                     if (review) {
                         ReviewFooter()
+                    } else if (hintDialog != null) {
+                        // Landscape: the hint conversation takes over the
+                        // controls column, so the board keeps its exact normal
+                        // size. The weighted card fills the space the tools and
+                        // number pad would use and scrolls only when the
+                        // explanation is taller than that space.
+                        HintPanel(
+                            dialog = hintDialog,
+                            compact = sizing.compact,
+                            fillHeight = true,
+                            modifier = Modifier.weight(1f),
+                            onAdvance = onAdvanceHint,
+                            onApplyElimination = onApplyElimination,
+                            onDismiss = onDismissHint
+                        )
                     } else {
                         ToolsRow(
                             state = state,
@@ -643,7 +697,7 @@ private fun GameplayLayout(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
-                        verticalArrangement = Arrangement.Center
+                        verticalArrangement = Arrangement.Top
                     ) {
                         GameStatsRow(
                             state = state,
@@ -695,24 +749,44 @@ private fun GameplayLayout(
                                     .fillMaxWidth(),
                                 contentAlignment = Alignment.TopCenter
                             )
-                            Spacer(Modifier.height(sizing.boardGap))
-                            ToolsRow(
-                                state = state,
-                                onUndo = onUndo,
-                                onErase = onErase,
-                                onNotes = onNotes,
-                                onHint = onHint,
-                                sizing = sizing
-                            )
-                            Spacer(Modifier.height(sizing.controlsGap))
-                            NumberPad(
-                                state = state,
-                                onNumber = onNumber,
-                                sizing = sizing
-                            )
-                            if (sizing.showInstruction) {
-                                Spacer(Modifier.height(sizing.keypadGap))
-                                GameInstruction(state = state)
+                            if (hintDialog != null) {
+                                // Reading a hint is a focused moment: the panel
+                                // takes the controls' place directly below the
+                                // board, so the grid keeps its full size and is
+                                // never covered. Controls return on dismissal.
+                                Spacer(Modifier.height(if (sizing.compact) 4.dp else 6.dp))
+                                HintPanel(
+                                    dialog = hintDialog,
+                                    maxPanelHeight = when {
+                                        sizing.dense -> 200.dp
+                                        sizing.compact -> 220.dp
+                                        else -> 240.dp
+                                    },
+                                    compact = sizing.compact,
+                                    onAdvance = onAdvanceHint,
+                                    onApplyElimination = onApplyElimination,
+                                    onDismiss = onDismissHint
+                                )
+                            } else {
+                                Spacer(Modifier.height(sizing.boardGap))
+                                ToolsRow(
+                                    state = state,
+                                    onUndo = onUndo,
+                                    onErase = onErase,
+                                    onNotes = onNotes,
+                                    onHint = onHint,
+                                    sizing = sizing
+                                )
+                                Spacer(Modifier.height(sizing.controlsGap))
+                                NumberPad(
+                                    state = state,
+                                    onNumber = onNumber,
+                                    sizing = sizing
+                                )
+                                if (sizing.showInstruction) {
+                                    Spacer(Modifier.height(sizing.keypadGap))
+                                    GameInstruction(state = state)
+                                }
                             }
                         }
                     }
@@ -846,6 +920,12 @@ private fun BoardPane(
             showConflictWarnings = !review && settings.immediateConflictWarnings,
             errorIndices = if (review) emptySet() else state.errorIndices,
             conflictIndices = if (review) emptySet() else state.conflictIndices,
+            hintFocusIndices = if (review) emptySet() else state.hintHighlight?.focusIndices.orEmpty(),
+            hintTargetIndex = if (review) null else state.hintHighlight?.targetIndex,
+            hintPatternIndices = if (review) emptySet() else state.hintHighlight?.patternIndices.orEmpty(),
+            hintEliminationIndices = if (review) emptySet() else state.hintHighlight?.eliminationIndices.orEmpty(),
+            hintCandidateOverlay = if (review) emptyMap() else state.hintHighlight?.candidateOverlay.orEmpty(),
+            hintEliminatedCandidates = if (review) emptyMap() else state.hintHighlight?.eliminatedCandidates.orEmpty(),
             lineGlow = if (review) emptyMap() else lineGlow,
             lineScale = if (review) emptyMap() else lineScale,
             scorePopups = if (review) emptyList() else scorePopups,
@@ -1936,6 +2016,240 @@ private fun GameError(message: String, onRetry: () -> Unit, onBack: () -> Unit) 
                     onClick = onBack,
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+        }
+    }
+}
+
+/**
+ * The progressive hint conversation. In portrait it renders inline directly
+ * beneath the board, so the grid is never covered and keeps its full size. In
+ * landscape the same card fills the controls column to the right of the board,
+ * while the controls are temporarily hidden, so the board keeps its normal
+ * dimensions there too.
+ *
+ * The panel scrolls internally only when its content genuinely exceeds the
+ * space available; the action row stays reachable.
+ */
+@Composable
+private fun HintPanel(
+    dialog: HintDialogState,
+    compact: Boolean,
+    maxPanelHeight: Dp? = null,
+    fillHeight: Boolean = false,
+    modifier: Modifier = Modifier,
+    onAdvance: () -> Unit,
+    onApplyElimination: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalSudokuColors.current
+    val available = dialog.result as? HintResult.HintAvailable
+
+    // Calm bulb that gently warms up, then settles - no scaling or flashing.
+    val illumination = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        illumination.animateTo(1f, tween(620, easing = FastOutSlowInEasing))
+        illumination.animateTo(0.9f, tween(300, easing = FastOutSlowInEasing))
+    }
+
+    val headingStyle = PaperTypography.titleSmall.copy(
+        fontSize = if (compact) 18.sp else 20.sp,
+        lineHeight = if (compact) 23.sp else 25.sp
+    )
+    val techniqueStyle = PaperTypography.labelSmall.copy(
+        fontSize = 13.sp,
+        lineHeight = 17.sp,
+        letterSpacing = 0.3.sp
+    )
+    val targetStyle = PaperTypography.titleSmall.copy(fontSize = 16.sp, lineHeight = 21.sp)
+    val explanationStyle = PaperTypography.bodyMedium.copy(
+        fontSize = if (compact) 16.sp else 17.sp,
+        lineHeight = if (compact) 22.sp else 23.sp
+    )
+    val answerStyle = PaperTypography.bodyMedium.copy(
+        fontSize = if (compact) 17.sp else 18.sp,
+        lineHeight = if (compact) 23.sp else 24.sp
+    )
+    val supportStyle = PaperTypography.bodySmall.copy(fontSize = 14.sp, lineHeight = 19.sp)
+    val actionTextStyle = PaperTypography.labelLarge.copy(fontSize = 15.sp, lineHeight = 20.sp)
+    val quietTextStyle = PaperTypography.labelMedium.copy(fontSize = 14.sp, lineHeight = 19.sp)
+
+    PaperCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (fillHeight || maxPanelHeight == null) Modifier
+                else Modifier.heightIn(max = maxPanelHeight)
+            ),
+        contentPadding = PaddingValues(
+            horizontal = if (compact) 14.dp else 16.dp,
+            vertical = if (compact) 10.dp else 12.dp
+        ),
+        cornerRadius = 18.dp
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .background(colors.sageAccentSoft, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PaperLightbulb(
+                        modifier = Modifier.size(18.dp),
+                        illumination = { illumination.value }
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "Need a little help?",
+                        style = headingStyle,
+                        color = colors.ink
+                    )
+                    val subtitle = when {
+                        available?.hint is SudokuHint.Elimination &&
+                            dialog.level >= 4 && dialog.eliminationApplied ->
+                            "Elimination applied"
+                        available?.hint is SudokuHint.Elimination && dialog.level >= 4 ->
+                            "Elimination revealed"
+                        available != null && dialog.level >= 4 -> "Answer revealed"
+                        available != null -> available.hint.technique.displayName
+                        else -> "No supported step right now"
+                    }
+                    Text(
+                        text = if (dialog.level > 0) "Step ${dialog.level} of 4 · $subtitle" else subtitle,
+                        style = techniqueStyle,
+                        color = colors.inkSecondary
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close hint",
+                        tint = colors.inkSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+
+            if (available == null) {
+                val message = (dialog.result as? HintResult.Unavailable)?.message
+                    ?: "I can't find a supported logical step on this board yet."
+                Text(
+                    text = message,
+                    style = explanationStyle,
+                    color = colors.inkSecondary
+                )
+                Spacer(Modifier.height(10.dp))
+                PrimaryActionButton(
+                    text = "Close",
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth(),
+                    textStyle = actionTextStyle
+                )
+            } else {
+                val hint = available.hint
+                val presentation = hint.presentation
+                val isElimination = hint is SudokuHint.Elimination
+
+                // Only the explanation scrolls; the action row stays pinned at
+                // the bottom so the next step is always reachable on short screens.
+                Column(
+                    modifier = Modifier
+                        .then(
+                            if (fillHeight) Modifier.weight(1f)
+                            else Modifier.weight(1f, fill = false)
+                        )
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    if (dialog.level >= 3) {
+                        Text(
+                            text = hint.targetLabel,
+                            style = targetStyle,
+                            color = colors.accent
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    Text(
+                        text = when (dialog.level) {
+                            1 -> presentation.gentle
+                            2 -> presentation.technique
+                            3 -> presentation.reasoning
+                            else -> presentation.answer
+                        },
+                        style = if (dialog.level >= 4) answerStyle else explanationStyle,
+                        color = colors.ink
+                    )
+                    if (isElimination && dialog.level >= 3) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = (hint as SudokuHint.Elimination).eliminationSummary,
+                            style = supportStyle,
+                            color = colors.inkSecondary
+                        )
+                    }
+                    if (dialog.level >= 4) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = presentation.reasoning,
+                            style = supportStyle,
+                            color = colors.inkSecondary
+                        )
+                    }
+                    if (isElimination && dialog.eliminationApplied) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Applied to this hint's logical candidates only. " +
+                                "Your board and notes are unchanged.",
+                            style = supportStyle,
+                            color = colors.inkSecondary
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                val nextLabel = when (dialog.level) {
+                    1 -> "Show the technique"
+                    2 -> if (isElimination) "Explain the pattern" else "Explain the cell"
+                    3 -> if (isElimination) "Show the elimination" else "Reveal answer"
+                    else -> null
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isElimination && dialog.level >= 4 && !dialog.eliminationApplied) {
+                        PrimaryActionButton(
+                            text = "Apply elimination",
+                            onClick = onApplyElimination,
+                            modifier = Modifier.weight(1f),
+                            leadingIcon = Icons.Outlined.Check,
+                            textStyle = actionTextStyle
+                        )
+                    } else if (nextLabel != null) {
+                        PrimaryActionButton(
+                            text = nextLabel,
+                            onClick = onAdvance,
+                            modifier = Modifier.weight(1f),
+                            leadingIcon = Icons.Outlined.Lightbulb,
+                            textStyle = actionTextStyle
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text(
+                            text = if (dialog.level >= 4) "Done" else "Not now",
+                            style = quietTextStyle,
+                            color = colors.inkSecondary
+                        )
+                    }
+                }
             }
         }
     }
