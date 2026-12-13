@@ -8,6 +8,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -83,6 +84,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -91,6 +93,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -113,6 +116,7 @@ import com.paper.sudoku.presentation.components.SectionLabel
 import com.paper.sudoku.presentation.components.SudokuBoard
 import com.paper.sudoku.presentation.components.FloatingScorePopup
 import com.paper.sudoku.presentation.components.paperTexture
+import com.paper.sudoku.presentation.profile.AchievementUnlockedDialog
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.presentation.theme.PaperTypography
@@ -142,6 +146,23 @@ fun GameScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val hostActivity = LocalActivity.current
     val latestSettings by rememberUpdatedState(settings)
+    val context = LocalContext.current
+    val rewardedHintAdManager = remember(context.applicationContext) {
+        RewardedHintAdManager(context.applicationContext)
+    }
+
+    DisposableEffect(rewardedHintAdManager) {
+        rewardedHintAdManager.preload()
+        onDispose { rewardedHintAdManager.release() }
+    }
+
+    // Make sure a fresh ad is ready before the player even opts in, and replace
+    // a creative that has reached the end of its usable life.
+    LaunchedEffect(state.rewardedHintOffer) {
+        if (state.rewardedHintOffer != null) {
+            rewardedHintAdManager.prepareForOffer()
+        }
+    }
 
     // The hint conversation is modal: back closes it before leaving the game.
     BackHandler(enabled = state.hintDialog != null) {
@@ -417,7 +438,11 @@ fun GameScreen(
                 onNotes = {},
                 onHint = {},
                 onNumber = {},
-                onCellClick = {}
+                onCellClick = {},
+                sessionNotice = null,
+                onDismissSessionNotice = {},
+                saveFailureWarning = null,
+                onDismissSaveFailureWarning = {}
             )
         } else if (showGameplay) {
             GameplayLayout(
@@ -480,7 +505,11 @@ fun GameScreen(
                 onCellClick = { index ->
                     idleTracker.mark()
                     viewModel.onCellSelected(index)
-                }
+                },
+                sessionNotice = state.sessionNotice,
+                onDismissSessionNotice = { viewModel.dismissSessionNotice() },
+                saveFailureWarning = state.saveFailureWarning,
+                onDismissSaveFailureWarning = { viewModel.dismissSaveFailureWarning() }
             )
         }
 
@@ -525,6 +554,108 @@ fun GameScreen(
                     }
                 }
             }
+
+        state.achievementUnlock?.let { unlocked ->
+            AchievementUnlockedDialog(
+                progress = unlocked,
+                onDismiss = {
+                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                    viewModel.dismissAchievementUnlock()
+                }
+            )
+        }
+
+        state.rewardedHintOffer?.let { offer ->
+            RewardedHintOfferDialog(
+                adUnavailable = offer.adUnavailable,
+                onWatchAd = {
+                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                    if (viewModel.beginRewardedHintAd()) {
+                        rewardedHintAdManager.show(
+                            activity = hostActivity,
+                            callbacks = object : RewardedHintAdManager.Callbacks {
+                                override fun onShown() = viewModel.onRewardedHintAdShown()
+                                override fun onReward() = viewModel.onRewardedHintRewardEarned()
+                                override fun onDismissed() = viewModel.onRewardedHintAdDismissed()
+                                override fun onFailed() = viewModel.onRewardedHintAdFailed()
+                            }
+                        )
+                    }
+                },
+                onDismiss = {
+                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                    viewModel.dismissRewardedHintOffer()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun RewardedHintOfferDialog(
+    adUnavailable: Boolean,
+    onWatchAd: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalSudokuColors.current
+    Dialog(onDismissRequest = onDismiss) {
+        PaperCard(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(22.dp)
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .background(colors.hintWash, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Lightbulb,
+                        contentDescription = null,
+                        tint = colors.hint,
+                        modifier = Modifier.size(25.dp)
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Need another hint?",
+                    style = PaperTypography.headlineSmall,
+                    color = colors.ink,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "You've used your 3 free hints. Watch a short ad to " +
+                        "unlock one additional hint.",
+                    style = PaperTypography.bodyMedium,
+                    color = colors.inkSecondary,
+                    textAlign = TextAlign.Center
+                )
+                if (adUnavailable) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "An ad isn't available right now. Please try again " +
+                            "in a moment.",
+                        style = PaperTypography.bodySmall,
+                        color = colors.error,
+                        textAlign = TextAlign.Center
+                    )
+                }
+                Spacer(Modifier.height(20.dp))
+                PrimaryActionButton(
+                    text = "Watch Ad – Unlock 1 Hint",
+                    onClick = onWatchAd,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(4.dp))
+                QuietActionButton(
+                    text = "Not Now",
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
     }
 }
 
@@ -555,7 +686,11 @@ private fun GameplayLayout(
     onNumber: (Int) -> Unit,
     onCellClick: (Int) -> Unit,
     lockBubble: LockBubbleEvent? = null,
-    onLockBubbleFinished: () -> Unit = {}
+    onLockBubbleFinished: () -> Unit = {},
+    sessionNotice: String? = null,
+    onDismissSessionNotice: () -> Unit = {},
+    saveFailureWarning: String? = null,
+    onDismissSaveFailureWarning: () -> Unit = {}
 ) {
     BoxWithConstraints(
         Modifier
@@ -613,6 +748,34 @@ private fun GameplayLayout(
                         .fillMaxHeight(),
                     verticalArrangement = Arrangement.Center
                 ) {
+                    AnimatedVisibility(
+                        visible = sessionNotice != null,
+                        enter = fadeIn(tween(200)),
+                        exit = fadeOut(tween(200))
+                    ) {
+                        sessionNotice?.let { notice ->
+                            SessionNoticeCard(
+                                text = notice,
+                                onDismiss = onDismissSessionNotice,
+                                modifier = Modifier.padding(bottom = sizing.statsGap)
+                            )
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = saveFailureWarning != null,
+                        enter = fadeIn(tween(200)),
+                        exit = fadeOut(tween(200))
+                    ) {
+                        saveFailureWarning?.let { warning ->
+                            SessionNoticeCard(
+                                text = warning,
+                                onDismiss = onDismissSaveFailureWarning,
+                                modifier = Modifier.padding(bottom = sizing.statsGap),
+                                containerColor = LocalSudokuColors.current.errorWash,
+                                borderColor = LocalSudokuColors.current.error
+                            )
+                        }
+                    }
                     GameTopBar(
                         state = state,
                         onBack = onBack,
@@ -693,6 +856,33 @@ private fun GameplayLayout(
                         condensed = sizing.condensedHeader
                     )
                     Spacer(Modifier.height(sizing.headerGap))
+                    AnimatedVisibility(
+                        visible = sessionNotice != null,
+                        enter = fadeIn(tween(200)),
+                        exit = fadeOut(tween(200))
+                    ) {
+                        sessionNotice?.let { notice ->
+                            SessionNoticeCard(
+                                text = notice,
+                                onDismiss = onDismissSessionNotice,
+                                modifier = Modifier.padding(bottom = sizing.statsGap)
+                            )
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = saveFailureWarning != null,
+                        enter = fadeIn(tween(200)),
+                        exit = fadeOut(tween(200))
+                    ) {
+                        saveFailureWarning?.let { warning ->
+                            SessionNoticeCard(
+                                text = warning,
+                                onDismiss = onDismissSaveFailureWarning,
+                                containerColor = LocalSudokuColors.current.errorWash,
+                                borderColor = LocalSudokuColors.current.error
+                            )
+                        }
+                    }
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -749,6 +939,7 @@ private fun GameplayLayout(
                                     .fillMaxWidth(),
                                 contentAlignment = Alignment.TopCenter
                             )
+                            Spacer(Modifier.height(sizing.controlsGap))
                             if (hintDialog != null) {
                                 // Reading a hint is a focused moment: the panel
                                 // takes the controls' place directly below the
@@ -791,6 +982,53 @@ private fun GameplayLayout(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Dismissible banner for session-level notices: the one-time
+ * session-restoration notice (sage by default) and the save-failure warning
+ * (soft red). Tapping the close icon dismisses the banner; the game itself is
+ * unaffected.
+ */
+@Composable
+private fun SessionNoticeCard(
+    text: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    containerColor: Color = LocalSudokuColors.current.sageAccentSoft,
+    borderColor: Color = LocalSudokuColors.current.sageAccent
+) {
+    val colors = LocalSudokuColors.current
+    PaperCard(
+        modifier = modifier.fillMaxWidth(),
+        containerColor = containerColor,
+        borderColor = borderColor,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        cornerRadius = 18.dp
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = text,
+                style = PaperTypography.bodySmall,
+                color = colors.ink,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "Dismiss notice",
+                    tint = colors.inkSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }
@@ -1054,8 +1292,8 @@ private fun DifficultyHeading(
     Text(
         text = state.difficulty.displayName,
         style = PaperTypography.titleLarge.copy(
-            fontSize = 20.sp,
-            lineHeight = 26.sp
+            fontSize = 21.sp,
+            lineHeight = 27.sp
         ),
         color = difficultyColor(state.difficulty)
     )
@@ -1065,12 +1303,13 @@ private fun DifficultyHeading(
             state.isDaily && state.dailyDate != null ->
                 "Daily puzzle · ${state.dailyDate.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()))}"
 
+            state.shopTitle != null -> "${state.shopTitle} · Puzzle Shop"
             state.mode == GameMode.REPLAY -> "Level ${state.level} · replay"
             else -> "Level ${state.level ?: 1} · chapter ${(((state.level ?: 1) - 1) / 10) + 1}"
         },
         style = PaperTypography.labelSmall.copy(
-            fontSize = 12.sp,
-            lineHeight = 16.sp
+            fontSize = 13.sp,
+            lineHeight = 17.sp
         ),
         color = colors.inkSecondary
     )
@@ -1156,8 +1395,8 @@ private fun StatsLabel(text: String, color: Color, height: Dp, compact: Boolean)
         Text(
             text = text,
             style = PaperTypography.labelSmall.copy(
-                fontSize = if (compact) 9.sp else 10.sp,
-                lineHeight = if (compact) 12.sp else 14.sp
+                fontSize = if (compact) 10.sp else 11.sp,
+                lineHeight = if (compact) 13.sp else 15.sp
             ),
             color = color
         )
@@ -1191,7 +1430,7 @@ private fun MetaPill(
         Text(
             text = text,
             style = if (compact) {
-                PaperTypography.labelMedium.copy(fontSize = 11.sp, lineHeight = 15.sp)
+                PaperTypography.labelMedium.copy(fontSize = 12.sp, lineHeight = 16.sp)
             } else {
                 PaperTypography.labelMedium
             },
@@ -2186,7 +2425,7 @@ private fun HintPanel(
                         style = if (dialog.level >= 4) answerStyle else explanationStyle,
                         color = colors.ink
                     )
-                    if (isElimination && dialog.level >= 3) {
+                    if (isElimination && dialog.level == 3) {
                         Spacer(Modifier.height(6.dp))
                         Text(
                             text = (hint as SudokuHint.Elimination).eliminationSummary,
@@ -2194,10 +2433,11 @@ private fun HintPanel(
                             color = colors.inkSecondary
                         )
                     }
-                    if (dialog.level >= 4) {
+                    if (isElimination && dialog.level >= 4 && !dialog.eliminationApplied) {
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = presentation.reasoning,
+                            text = "This rules out candidates for the hint. " +
+                                "Your board and pencil notes will remain unchanged.",
                             style = supportStyle,
                             color = colors.inkSecondary
                         )
@@ -2205,8 +2445,8 @@ private fun HintPanel(
                     if (isElimination && dialog.eliminationApplied) {
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Applied to this hint's logical candidates only. " +
-                                "Your board and notes are unchanged.",
+                            text = "These candidates are now ruled out for the rest of this hint " +
+                                "session. Your board and pencil notes are unchanged.",
                             style = supportStyle,
                             color = colors.inkSecondary
                         )

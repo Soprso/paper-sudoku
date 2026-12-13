@@ -102,7 +102,8 @@ fun HomeScreen(
     onContinue: (ContinueInfo) -> Unit,
     onRetry: () -> Unit,
     onRefresh: () -> Unit,
-    onDismissDailyPrompt: () -> Unit
+    onDismissDailyPrompt: () -> Unit,
+    onDismissInterruptionNotice: () -> Unit
 ) {
     val colors = LocalSudokuColors.current
     val feedback = rememberFeedbackController()
@@ -132,12 +133,32 @@ fun HomeScreen(
                 )
             }
 
-            if (state.error != null && state.daily == null && state.levels.isEmpty()) {
+            if (state.showInterruptionNotice) {
                 item {
-                    ErrorCard(message = state.error, onRetry = {
-                        soft()
-                        onRetry()
-                    })
+                    InterruptionNoticeCard(
+                        visible = true,
+                        onDismiss = {
+                            soft()
+                            onDismissInterruptionNotice()
+                        }
+                    )
+                }
+            }
+
+            // Show database error card when a classified DB error is present,
+            // regardless of whether stale daily/level data exists.
+            val dbError = state.dbError
+            if (dbError != null) {
+                item {
+                    ErrorCard(
+                        title = dbError.title,
+                        message = dbError.message,
+                        isTransient = dbError.isTransient,
+                        onRetry = {
+                            soft()
+                            onRetry()
+                        }
+                    )
                 }
             } else {
                 item {
@@ -622,12 +643,17 @@ private fun LoadingDailyCard() {
 }
 
 @Composable
-private fun ErrorCard(message: String, onRetry: () -> Unit) {
+private fun ErrorCard(
+    title: String,
+    message: String,
+    isTransient: Boolean,
+    onRetry: () -> Unit
+) {
     val colors = LocalSudokuColors.current
     PaperCard(modifier = Modifier.fillMaxWidth()) {
         Column {
             Text(
-                text = "The page didn't turn.",
+                text = title,
                 style = PaperTypography.titleLarge,
                 color = colors.ink
             )
@@ -637,6 +663,14 @@ private fun ErrorCard(message: String, onRetry: () -> Unit) {
                 style = PaperTypography.bodyMedium,
                 color = colors.inkSecondary
             )
+            if (isTransient) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "This may clear on its own. You can try again now.",
+                    style = PaperTypography.bodySmall,
+                    color = colors.inkFaint
+                )
+            }
             Spacer(Modifier.height(14.dp))
             PrimaryActionButton(text = "Try again", onClick = onRetry)
         }
@@ -795,6 +829,78 @@ fun LevelPickerDialog(
                     modifier = Modifier.fillMaxWidth(),
                     leadingIcon = Icons.Outlined.PlayArrow
                 )
+            }
+        }
+    }
+}
+
+/**
+ * A gentle notice that the previous app session may have been interrupted
+ * while a classic game was in progress, inviting the user to continue.
+ *
+ * Paper aesthetic: a soft sage card that fades in and scales up from 95%
+ * over about 300 ms. It is deliberately calm and neutral (a sage wash, not
+ * the red tone of the quarantine/save-failure warnings) and is dismissible
+ * for the duration of the current app run.
+ */
+@Composable
+private fun InterruptionNoticeCard(
+    visible: Boolean,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalSudokuColors.current
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(300, easing = FastOutSlowInEasing)) +
+            scaleIn(tween(300, easing = FastOutSlowInEasing), initialScale = 0.95f),
+        exit = fadeOut(tween(220, easing = FastOutSlowInEasing))
+    ) {
+        PaperCard(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(start = 18.dp, top = 16.dp, end = 8.dp, bottom = 16.dp),
+            containerColor = colors.sageAccentSoft,
+            borderColor = colors.sageAccent.copy(alpha = 0.35f)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(colors.sageAccent.copy(alpha = 0.22f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                        tint = colors.ink
+                    )
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Your previous game was interrupted",
+                        style = PaperTypography.titleMedium,
+                        color = colors.ink
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "You can continue where you left off.",
+                        style = PaperTypography.bodyMedium,
+                        color = colors.inkSecondary
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Dismiss",
+                        modifier = Modifier.size(18.dp),
+                        tint = colors.inkSecondary
+                    )
+                }
             }
         }
     }

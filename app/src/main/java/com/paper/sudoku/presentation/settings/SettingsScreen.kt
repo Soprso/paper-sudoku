@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Icon
@@ -51,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
 import com.paper.sudoku.domain.model.AppSettings
 import com.paper.sudoku.domain.model.ThemeMode
 import com.paper.sudoku.presentation.components.HandDrawnDivider
@@ -59,6 +61,7 @@ import com.paper.sudoku.presentation.components.PrimaryActionButton
 import com.paper.sudoku.presentation.components.QuietActionButton
 import com.paper.sudoku.presentation.components.SectionLabel
 import com.paper.sudoku.presentation.components.paperTexture
+import com.paper.sudoku.presentation.navigation.Routes
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.util.rememberFeedbackController
@@ -68,7 +71,8 @@ import com.paper.sudoku.presentation.theme.PaperTypography
 fun SettingsScreen(
     modifier: Modifier = Modifier,
     viewModel: SettingsViewModel,
-    onBackToGame: (() -> Unit)? = null
+    onBackToGame: (() -> Unit)? = null,
+    navController: NavController
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val isResetting by viewModel.isResetting.collectAsStateWithLifecycle()
@@ -281,6 +285,16 @@ fun SettingsScreen(
             item {
                 SettingsGroup(title = "About") {
                     ActionRow(
+                        icon = Icons.Outlined.MenuBook,
+                        title = "How to Play",
+                        subtitle = "Learn the rules, controls and scoring system.",
+                        onClick = {
+                            feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                            navController.navigate(Routes.HOW_TO_PLAY)
+                        }
+                    )
+                    HandDrawnDivider()
+                    ActionRow(
                         icon = Icons.Outlined.Shield,
                         title = "Privacy policy",
                         description = "How this quiet, offline app treats your data.",
@@ -485,9 +499,10 @@ private fun ThemeChoice(label: String, selected: Boolean, onClick: () -> Unit) {
 private fun ActionRow(
     icon: ImageVector,
     title: String,
-    description: String,
+    description: String = "",
     onClick: () -> Unit,
-    tint: Color = LocalSudokuColors.current.inkSecondary
+    tint: Color = LocalSudokuColors.current.inkSecondary,
+    subtitle: String? = null
 ) {
     val colors = LocalSudokuColors.current
     Row(
@@ -516,6 +531,16 @@ private fun ActionRow(
                 style = PaperTypography.bodySmall,
                 color = colors.inkSecondary
             )
+            subtitle?.let {
+                Text(
+                    text = it,
+                    style = PaperTypography.labelSmall.copy(
+                        letterSpacing = 0.4.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = colors.accent
+                )
+            }
         }
         Icon(
             Icons.Outlined.ArrowForward,

@@ -6,13 +6,17 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.paper.sudoku.SudokuApplication
 import com.paper.sudoku.data.preferences.SettingsRepository
+import com.paper.sudoku.data.repository.AchievementsRepository
 import com.paper.sudoku.data.repository.GameRepository
 import com.paper.sudoku.data.repository.PuzzleRepository
 import com.paper.sudoku.data.repository.StatisticsRepository
 import com.paper.sudoku.data.repository.StoredGame
+import com.paper.sudoku.domain.game.HintAllowanceUi
 import com.paper.sudoku.domain.game.MoveOutcome
+import com.paper.sudoku.domain.game.RewardedHintAllowance
 import com.paper.sudoku.domain.game.ScoringConfig
 import com.paper.sudoku.domain.game.SudokuGameSession
+import com.paper.sudoku.domain.achievements.AchievementProgress
 import com.paper.sudoku.domain.game.ScoreEvent
 import com.paper.sudoku.domain.game.ScoreEventType
 import com.paper.sudoku.domain.hints.EliminationHintApplier
@@ -28,7 +32,9 @@ import com.paper.sudoku.domain.model.GameMode
 import com.paper.sudoku.domain.model.GameSnapshot
 import com.paper.sudoku.domain.model.GameStatus
 import com.paper.sudoku.domain.model.SudokuCell
+import com.paper.sudoku.domain.shop.ShopPuzzleCatalog
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -44,6 +50,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
 data class CompletionSummary(
@@ -78,6 +85,15 @@ data class HintDialogState(
 )
 
 /**
+ * The opted-in rewarded-hint offer shown once the three free hints are spent.
+ * [adUnavailable] adds a quiet explanation when the ad could not be shown,
+ * while keeping the offer actionable so the player can retry or decline.
+ */
+data class RewardedHintOfferState(
+    val adUnavailable: Boolean = false
+)
+
+/**
  * The transient board highlight that accompanies a hint. Only the lives of the
  * current hint; cleared on dismissal, completion, or when the board is replaced.
  * [targetIndex] is null until the reasoning level for a placement hint, so
@@ -103,12 +119,23 @@ data class GameUiState(
     val level: Int? = null,
     val isDaily: Boolean = false,
     val dailyDate: LocalDate? = null,
+    /** Title of the curated Puzzle Shop challenge, when playing one. */
+    val shopTitle: String? = null,
     val cells: List<SudokuCell> = emptyList(),
     val selectedIndex: Int? = null,
     val highlightedNumber: Int = 0,
     val pencilMode: Boolean = false,
     val mistakes: Int = 0,
     val hintsUsed: Int = 0,
+    /**
+     * The current free/bonus hint allowance, snapshotted from the single
+     * [RewardedHintAllowance] source of truth. It changes only when a hint is
+     * actually consumed or a reward is confirmed.
+     */
+    val hintAllowance: HintAllowanceUi = HintAllowanceUi(
+        freeHintsRemaining = RewardedHintAllowance.DEFAULT_FREE_HINTS,
+        bonusHintsAvailable = 0
+    ),
     val status: GameStatus = GameStatus.IN_PROGRESS,
     val paused: Boolean = false,
     val errorIndices: Set<Int> = emptySet(),
@@ -129,10 +156,33 @@ data class GameUiState(
      * no board has been loaded yet.
      */
     val boardLoadId: Int = 0,
+    /**
+     * One-time notice shown when an existing session couldn't be restored and
+     * its saved data was preserved instead. Cleared by [dismissSessionNotice]
+     * and never re-emitted, because subsequent loads find the healthy
+     * replacement session.
+     */
+    val sessionNotice: String? = null,
+    /**
+     * Dismissible warning shown after three consecutive persistence attempts
+     * fail. It clears automatically the moment a save succeeds and is never
+     * re-emitted while the same failure streak continues (even after
+     * dismissal).
+     */
+    val saveFailureWarning: String? = null,
     /** The progressive hint conversation currently on screen, if any. */
     val hintDialog: HintDialogState? = null,
     /** Temporary hint highlight on the board, if any. */
-    val hintHighlight: HintHighlight? = null
+    val hintHighlight: HintHighlight? = null,
+    /** Non-null while the exhausted free allowance is being offered a reward. */
+    val rewardedHintOffer: RewardedHintOfferState? = null,
+    /** True from ad opt-in until the SDK reports that the ad closed or failed. */
+    val rewardedHintAdInProgress: Boolean = false,
+    /**
+     * A badge earned by the just-finished puzzle, shown once as an unlock
+     * notification. It is cleared on dismissal and never queued twice.
+     */
+    val achievementUnlock: AchievementProgress? = null
 )
 
 enum class FeedbackEvent {
@@ -169,6 +219,7 @@ class GameViewModel(
     private val puzzleRepository: PuzzleRepository,
     private val gameRepository: GameRepository,
     private val statisticsRepository: StatisticsRepository,
+    private val achievementsRepository: AchievementsRepository,
     private val settingsRepository: SettingsRepository,
     private val savedStateHandle: SavedStateHandle,
     private val applicationScope: CoroutineScope
@@ -202,6 +253,8 @@ class GameViewModel(
     private var storedGame: StoredGame? = null
     private var session: SudokuGameSession? = null
     private val hintEngine = SudokuHintEngine()
+    /** Per-attempt free hints and rewarded-ad callbacks. */
+    private val rewardedHintAllowance = RewardedHintAllowance()
     /**
      * In-memory logical eliminations from hints the player has already applied.
      * Never persisted and never written to the board or pencil notes. It is
@@ -219,6 +272,11 @@ class GameViewModel(
 
     private val saveMutex = Mutex()
     private val saveSignal = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    /** Consecutive failed persistence attempts; a successful save resets it to zero. */
+    private var consecutiveSaveFailures = 0
+    /** True while the current failure streak has already surfaced the warning, so
+     *  later failures of the same streak do not re-display it. */
+    private var saveFailureWarningShown = false
     private val replay: Boolean = savedStateHandle.get<Boolean>("replay") ?: false
     private val routeMode: GameMode = GameMode.fromStorage(savedStateHandle.get<String>("mode"))
     private val routeDifficulty: Difficulty =
@@ -227,6 +285,8 @@ class GameViewModel(
     private val routeDate: LocalDate? = savedStateHandle.get<String>("date")
         ?.takeIf { it.isNotBlank() }
         ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    private val routeShopId: String? = savedStateHandle.get<String>("shop")
+        ?.takeIf { it.isNotBlank() }
 
     init {
         viewModelScope.launch {
@@ -273,10 +333,18 @@ class GameViewModel(
                         puzzleRepository.getOrCreateDailyPuzzle(date)
                     }
 
+                    GameMode.SHOP -> {
+                        val id = requireNotNull(routeShopId) {
+                            "A Puzzle Shop challenge needs its catalogue id."
+                        }
+                        ShopPuzzleCatalog.requirePuzzle(id).toPuzzle()
+                    }
+
                     else -> puzzleRepository.getOrCreateLevelPuzzle(routeDifficulty, routeLevel)
                 }
                 val mode = when {
                     routeMode == GameMode.DAILY -> GameMode.DAILY
+                    routeMode == GameMode.SHOP -> GameMode.SHOP
                     replay -> GameMode.REPLAY
                     else -> GameMode.LEVEL
                 }
@@ -293,6 +361,7 @@ class GameViewModel(
                 session = gameSession
                 completionStarted = false
                 temporaryHintState = null
+                rewardedHintAllowance.reset()
 
                 val review = stored.snapshot.status == GameStatus.COMPLETED
                 val summary = if (review) {
@@ -335,6 +404,7 @@ class GameViewModel(
                     level = stored.puzzle.level,
                     isDaily = stored.puzzle.dailyDate != null,
                     dailyDate = stored.puzzle.dailyDate,
+                    shopTitle = ShopPuzzleCatalog.findByGrid(stored.puzzle.initial.toGridString())?.title,
                     selectedIndex = null,
                     pencilMode = false,
                     highlightedNumber = 0,
@@ -346,11 +416,22 @@ class GameViewModel(
                     showCompletionOverlay = false,
                     showGameOverOverlay = stored.snapshot.status == GameStatus.FAILED,
                     isReview = review,
-                    currentScore = session?.currentScore ?: 0
+                    currentScore = session?.currentScore ?: 0,
+                    sessionNotice = if (stored.quarantinedPrevious) {
+                        "Your previous game couldn't be restored. We've safely preserved its saved data, and you can start a fresh board."
+                    } else null
                 )
                 syncBoard(boardLoadId = ++boardLoadCounter)
                 if (stored.snapshot.status == GameStatus.IN_PROGRESS) {
                     startTimer()
+                    // Record that this classic session is active so an interruption
+                    // (process death before a confirmed normal exit) is detected on
+                    // next launch. Daily puzzles have their own flow and are skipped.
+                    if (mode == GameMode.LEVEL || mode == GameMode.REPLAY) {
+                        viewModelScope.launch {
+                            settingsRepository.markGameplayActive(stored.entity.sessionKey)
+                        }
+                    }
                 } else {
                     running = false
                 }
@@ -464,15 +545,25 @@ class GameViewModel(
     }
 
     /**
-     * Opens the progressive hint conversation. This is deliberately passive:
-     * nothing is filled, no points are awarded and no hint is counted until the
-     * player explicitly confirms the reveal. Analysis runs on the current board
-     * (never on the stored solution) and the result is fingerprinted so a
-     * deduction can never be advanced against a board it was not derived from.
+     * Requests a hint. The first three hints of every attempt open the existing
+     * progressive conversation exactly as before. Once those are spent, the
+     * request turns into an explicit rewarded-ad offer and no hint is analysed
+     * or counted until the SDK confirms the reward.
      */
     fun onHint() {
         val current = _state.value
         if (current.paused || current.isLoading || current.status != GameStatus.IN_PROGRESS) return
+        if (current.hintDialog != null) return
+        if (rewardedHintAllowance.requiresReward(current.hintsUsed)) {
+            _state.update { it.copy(rewardedHintOffer = RewardedHintOfferState()) }
+            _feedback.tryEmit(FeedbackEvent.SOFT)
+            return
+        }
+        openHintConversation()
+    }
+
+    /** Opens the existing four-step hint conversation for the current board. */
+    private fun openHintConversation() {
         val board = currentHintBoard() ?: return
         val result = findHintFor(board)
         val level = if (result is HintResult.HintAvailable) 1 else 0
@@ -483,10 +574,84 @@ class GameViewModel(
                     result = result,
                     fingerprint = board.values.hashCode()
                 ),
-                hintHighlight = highlightFor(result, level)
+                hintHighlight = highlightFor(result, level),
+                rewardedHintOffer = null
             )
         }
         _feedback.tryEmit(FeedbackEvent.SOFT)
+    }
+
+    /** The player declined the rewarded-hint offer. */
+    fun dismissRewardedHintOffer() {
+        _state.update { it.copy(rewardedHintOffer = null) }
+    }
+
+    /**
+     * Called after the player explicitly chooses to watch the ad.
+     * Returns false when the offer is no longer valid or an ad is already open.
+     */
+    fun beginRewardedHintAd(): Boolean {
+        val current = _state.value
+        if (current.rewardedHintAdInProgress) return false
+        if (current.rewardedHintOffer == null) return false
+        if (!rewardedHintAllowance.beginAd()) return false
+        _state.update {
+            it.copy(rewardedHintOffer = null, rewardedHintAdInProgress = true)
+        }
+        return true
+    }
+
+    /** The rewarded ad is actually covering the screen: pause the timer. */
+    fun onRewardedHintAdShown() {
+        if (!_state.value.rewardedHintAdInProgress) return
+        pauseGame()
+    }
+
+    /** The SDK's earned-reward callback. Never grants anything on its own. */
+    fun onRewardedHintRewardEarned() {
+        val unlockedNow = rewardedHintAllowance.onRewardEarned()
+        // Publish the banked bonus immediately so the hint area can show it,
+        // even when the callback arrives while the ad is still on screen.
+        _state.update {
+            it.copy(hintAllowance = rewardedHintAllowance.snapshot(it.hintsUsed))
+        }
+        if (unlockedNow) {
+            // A late callback after dismissal: resume the pending request now.
+            resumeGame()
+            _state.update { it.copy(rewardedHintAdInProgress = false) }
+            openHintConversation()
+        }
+    }
+
+    /**
+     * The ad closed. Only an already-received reward resumes the pending hint;
+     * dismissal without a reward leaves the game exactly as it was.
+     */
+    fun onRewardedHintAdDismissed() {
+        val wasInProgress = _state.value.rewardedHintAdInProgress
+        val rewarded = rewardedHintAllowance.onAdClosed()
+        if (!wasInProgress && !rewarded) return
+        if (wasInProgress) {
+            _state.update { it.copy(rewardedHintAdInProgress = false) }
+        }
+        _state.update { it.copy(hintAllowance = rewardedHintAllowance.snapshot(it.hintsUsed)) }
+        resumeGame()
+        if (rewarded) openHintConversation()
+    }
+
+    /**
+     * The ad failed to load or display. No hint is granted; the offer is shown
+     * again with a quiet explanation so the player can retry or keep solving.
+     */
+    fun onRewardedHintAdFailed() {
+        rewardedHintAllowance.onAdFailed()
+        _state.update {
+            it.copy(
+                rewardedHintAdInProgress = false,
+                rewardedHintOffer = RewardedHintOfferState(adUnavailable = true)
+            )
+        }
+        resumeGame()
     }
 
     /**
@@ -606,6 +771,8 @@ class GameViewModel(
         val outcome = game.recordEliminationHint()
         if (!outcome.changed) return
 
+        // The elimination was actually applied, so this hint is consumed.
+        rewardedHintAllowance.consumeBonusHint()
         temporaryHintState = updated
         handleOutcome(outcome, hintAction = true)
         _state.update {
@@ -703,6 +870,10 @@ class GameViewModel(
         if (before[hint.targetIndex] != 0) return false
         val outcome = game.useHint(preferredIndex = hint.targetIndex)
         if (!outcome.changed) return false
+
+        // The answer was revealed, so this hint is consumed. A banked bonus is
+        // spent first; a free hint was already accounted for by hintsUsed.
+        rewardedHintAllowance.consumeBonusHint()
         val snapshot = game.snapshot()
         if (snapshot.grid[hint.targetIndex] != hint.answer) return false
         // The board values changed, so every deduction that depended on the old
@@ -795,8 +966,15 @@ class GameViewModel(
         // an application-scoped coroutine instead of viewModelScope.
         applicationScope.launch {
             saveMutex.withLock {
-                runCatching {
+                try {
                     gameRepository.saveProgress(stored, snapshot, elapsed)
+                    noteSaveSuccess()
+                    // The exit is confirmed; forget this session's interruption
+                    // marker so it is not reported on the next launch. Other
+                    // sessions' markers (if any) are untouched.
+                    settingsRepository.clearInterruptionMarker(stored.entity.sessionKey)
+                } catch (_: Exception) {
+                    noteSaveFailure()
                 }
             }
         }
@@ -804,6 +982,28 @@ class GameViewModel(
 
     fun dismissCompletionOverlay() {
         _state.update { it.copy(showCompletionOverlay = false, isReview = true) }
+    }
+
+    fun dismissSessionNotice() {
+        _state.update { it.copy(sessionNotice = null) }
+    }
+
+    /** Dismisses the one-time achievement notification after it is shown. */
+    fun dismissAchievementUnlock() {
+        val unlocked = _state.value.achievementUnlock ?: return
+        _state.update { it.copy(achievementUnlock = null) }
+        viewModelScope.launch {
+            achievementsRepository.dismissNotification(unlocked.definition.id)
+        }
+    }
+
+    /**
+     * Dismisses the save-failure warning without resetting the failure streak:
+     * later failures of the same streak stay silent until a successful save
+     * resets it and a new streak reaches the threshold again.
+     */
+    fun dismissSaveFailureWarning() {
+        _state.update { it.copy(saveFailureWarning = null) }
     }
 
     fun showCompletionResult() {
@@ -829,6 +1029,7 @@ class GameViewModel(
                 session = gameSession
                 completionStarted = false
                 temporaryHintState = null
+                rewardedHintAllowance.reset()
                 _state.value = GameUiState(
                     isLoading = false,
                     mode = GameMode.fromStorage(fresh.entity.mode),
@@ -836,6 +1037,7 @@ class GameViewModel(
                     level = fresh.puzzle.level,
                     isDaily = fresh.puzzle.dailyDate != null,
                     dailyDate = fresh.puzzle.dailyDate,
+                    shopTitle = ShopPuzzleCatalog.findByGrid(fresh.puzzle.initial.toGridString())?.title,
                     paused = false
                 )
                 syncBoard(boardLoadId = ++boardLoadCounter)
@@ -976,6 +1178,16 @@ class GameViewModel(
                     )
                 }
                 syncBoard()
+                // Persist any newly earned badges. This never awards score and
+                // never touches the completion record itself; failures here must
+                // not break the completed-game flow.
+                val unlocked = runCatching { achievementsRepository.evaluate() }
+                    .getOrNull()
+                    ?.pendingNotifications
+                    ?.firstOrNull()
+                if (unlocked != null) {
+                    _state.update { it.copy(achievementUnlock = unlocked) }
+                }
             } catch (error: Exception) {
                 completionStarted = false
                 _state.update {
@@ -1010,6 +1222,7 @@ class GameViewModel(
                 selectedIndex = game.selectedIndex,
                 mistakes = snapshot.mistakes,
                 hintsUsed = snapshot.hintsUsed,
+                hintAllowance = rewardedHintAllowance.snapshot(snapshot.hintsUsed),
                 status = snapshot.status,
                 errorIndices = errors,
                 conflictIndices = conflicts,
@@ -1035,10 +1248,40 @@ class GameViewModel(
                 val elapsed = currentElapsed()
                 val entity = gameRepository.saveProgress(stored, snapshot, elapsed)
                 storedGame = stored.copy(entity = entity, snapshot = snapshot, elapsedMillis = elapsed)
+                noteSaveSuccess()
             } catch (_: Exception) {
                 // A transient save failure should never interrupt play. The next
-                // save/stop will retry with the latest board.
+                // save/stop will retry with the latest board; consecutive failures
+                // are tracked so the player is warned once persistence keeps
+                // failing.
+                noteSaveFailure()
             }
+        }
+    }
+
+    /**
+     * Records a failed persistence attempt. Both [persistNow] and the exit save
+     * run under [saveMutex], so the streak can never be corrupted by
+     * concurrent save requests.
+     */
+    private fun noteSaveFailure() {
+        consecutiveSaveFailures++
+        if (consecutiveSaveFailures >= SAVE_FAILURE_WARNING_THRESHOLD && !saveFailureWarningShown) {
+            saveFailureWarningShown = true
+            _state.update { it.copy(saveFailureWarning = SAVE_FAILURE_WARNING_TEXT) }
+        }
+    }
+
+    /**
+     * Records a successful persistence attempt: the streak resets and any
+     * visible warning clears automatically. Skipped when nothing is visible,
+     * so routine saves never trigger an extra recomposition.
+     */
+    private fun noteSaveSuccess() {
+        consecutiveSaveFailures = 0
+        if (saveFailureWarningShown) {
+            saveFailureWarningShown = false
+            _state.update { it.copy(saveFailureWarning = null) }
         }
     }
 
@@ -1064,4 +1307,10 @@ class GameViewModel(
         super.onCleared()
     }
 
+    companion object {
+        /** Consecutive failed saves before the warning banner appears. */
+        private const val SAVE_FAILURE_WARNING_THRESHOLD = 3
+        private const val SAVE_FAILURE_WARNING_TEXT =
+            "Your progress may not be saving. Please check your device storage and try again."
+    }
 }

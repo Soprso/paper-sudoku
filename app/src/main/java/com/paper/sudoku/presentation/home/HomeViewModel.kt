@@ -1,5 +1,9 @@
 package com.paper.sudoku.presentation.home
 
+import android.database.sqlite.SQLiteDatabaseCorruptException
+import android.database.sqlite.SQLiteDiskIOException
+import android.database.sqlite.SQLiteException
+import android.database.sqlite.SQLiteFullException
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.paper.sudoku.SudokuApplication
@@ -43,10 +47,112 @@ data class LevelUi(
     val completedLevels: Set<Int> get() = progress.completedLevels
 }
 
+/**
+ * Classified database error categories for user-facing guidance.
+ * Preserves the original exception for logging and debugging.
+ */
+sealed interface DbError {
+    /** User-facing title for the error card. */
+    val title: String
+    /** User-facing guidance message. */
+    val message: String
+    /** Whether the error is likely transient and a retry may succeed. */
+    val isTransient: Boolean
+
+    data class Corruption(
+        override val title: String = "Saved data could not be read",
+        override val message: String = "The app could not safely open your saved games. Your data has been preserved. Please avoid uninstalling the app and contact support if this persists.",
+        override val isTransient: Boolean = false,
+        val cause: Throwable
+    ) : DbError
+
+    data class Locked(
+        override val title: String = "Database temporarily unavailable",
+        override val message: String = "Another process is accessing your game data. Please wait a moment and try again.",
+        override val isTransient: Boolean = true,
+        val cause: Throwable
+    ) : DbError
+
+    data class Storage(
+        override val title: String = "Storage issue",
+        override val message: String = "Your device may be low on storage space. Please free up some space and try again.",
+        override val isTransient: Boolean = true,
+        val cause: Throwable
+    ) : DbError
+
+    data class Migration(
+        override val title: String = "Data upgrade failed",
+        override val message: String = "The app could not complete a data upgrade. Your saved games are preserved. Please contact support if this persists.",
+        override val isTransient: Boolean = false,
+        val cause: Throwable
+    ) : DbError
+
+    data class Unknown(
+        override val title: String = "Could not prepare today's puzzle",
+        override val message: String = "An unexpected problem occurred. Please try again, or contact support if this continues.",
+        override val isTransient: Boolean = true,
+        val cause: Throwable
+    ) : DbError
+
+    companion object {
+        /** Classifies a database-related exception into a [DbError]. */
+        fun fromException(exception: Exception): DbError {
+            // Unwrap common wrapper exceptions
+            val cause = exception.cause ?: exception
+            val message = cause.message?.lowercase() ?: ""
+
+            return when {
+                cause is SQLiteDatabaseCorruptException ->
+                    Corruption(cause = cause)
+
+                cause is SQLiteDiskIOException ->
+                    // Disk I/O errors often indicate corruption or failing storage
+                    if (message.contains("malformed") || message.contains("corrupt")) {
+                        Corruption(cause = cause)
+                    } else {
+                        Unknown(cause = cause)
+                    }
+
+                cause is SQLiteFullException ->
+                    Storage(cause = cause)
+
+                cause is SQLiteException -> when {
+                    // "database is locked" or "database table is locked"
+                    message.contains("locked") -> Locked(cause = cause)
+                    // Migration-related errors often mention version or migration
+                    message.contains("migration") || message.contains("version") ||
+                        message.contains("no such table") || message.contains("no such column") ->
+                        Migration(cause = cause)
+                    // "malformed" or "corrupt" in message
+                    message.contains("malformed") || message.contains("corrupt") ->
+                        Corruption(cause = cause)
+                    // I/O errors
+                    message.contains("i/o") || message.contains("io error") ||
+                        message.contains("disk") || message.contains("no space") ->
+                        Storage(cause = cause)
+                    else -> Unknown(cause = cause)
+                }
+
+                // Room throws IllegalStateException for schema mismatches
+                cause is IllegalStateException -> when {
+                    message.contains("migration") || message.contains("version") ||
+                        message.contains("schema") || message.contains("identity") ->
+                        Migration(cause = cause)
+                    else -> Unknown(cause = cause)
+                }
+
+                else -> Unknown(cause = cause)
+            }
+        }
+    }
+}
+
 data class HomeUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val error: String? = null,
+    /** Classified database error for tailored guidance. Null if no error or non-database error. */
+    val dbError: DbError? = null,
     val date: LocalDate = LocalDate.now(),
     val daily: DailyUi? = null,
     val levels: Map<Difficulty, LevelUi> = emptyMap(),
@@ -54,7 +160,8 @@ data class HomeUiState(
     val activeGames: Map<Difficulty, ContinueInfo> = emptyMap(),
     val currentStreak: Int = 0,
     val longestStreak: Int = 0,
-    val showDailyPrompt: Boolean = false
+    val showDailyPrompt: Boolean = false,
+    val showInterruptionNotice: Boolean = false
 )
 
 class HomeViewModel(
@@ -77,6 +184,13 @@ class HomeViewModel(
      */
     private var dailyPromptActive = false
 
+    /**
+     * Per-run flag so the interruption notice is shown at most once. Once the
+     * user dismisses it, it stays hidden for the rest of this app session even
+     * if the marker is still set; a fresh launch re-evaluates it.
+     */
+    private var interruptionNoticeDismissed = false
+
     init {
         refresh(force = true)
         viewModelScope.launch { evaluateDailyPrompt() }
@@ -98,7 +212,8 @@ class HomeViewModel(
                 it.copy(
                     isLoading = it.daily == null && it.levels.isEmpty(),
                     isRefreshing = it.daily != null,
-                    error = null
+                    error = null,
+                    dbError = null
                 )
             }
             try {
@@ -120,10 +235,12 @@ class HomeViewModel(
                 if (daily.completed) {
                     dailyPromptActive = false
                 }
+                val showInterruptionNotice = evaluateInterruptionNotice(activeGames)
                 _state.value = HomeUiState(
                     isLoading = false,
                     isRefreshing = false,
                     error = null,
+                    dbError = null,
                     date = today,
                     daily = daily,
                     levels = levels,
@@ -131,14 +248,17 @@ class HomeViewModel(
                     activeGames = activeGames,
                     currentStreak = streak,
                     longestStreak = longest,
-                    showDailyPrompt = dailyPromptActive
+                    showDailyPrompt = dailyPromptActive,
+                    showInterruptionNotice = showInterruptionNotice
                 )
             } catch (error: Exception) {
+                val dbError = DbError.fromException(error)
                 _state.update {
                     it.copy(
                         isLoading = false,
                         isRefreshing = false,
-                        error = error.message ?: "Could not prepare today's puzzle."
+                        error = dbError.message,
+                        dbError = dbError
                     )
                 }
             }
@@ -174,6 +294,30 @@ class HomeViewModel(
     fun dismissDailyPrompt() {
         dailyPromptActive = false
         _state.update { it.copy(showDailyPrompt = false) }
+    }
+
+    /**
+     * Computes whether the interruption notice should be shown: the last run
+     * left at least one classic session active without a confirmed normal
+     * exit, and that session is still a live, continuable (IN_PROGRESS) game.
+     * Completed, failed and quarantined sessions never match, so they are
+     * excluded by the intersection with [activeGames]. The notice is not shown
+     * after the user has dismissed it within this app run.
+     */
+    private suspend fun evaluateInterruptionNotice(
+        activeGames: Map<Difficulty, ContinueInfo>
+    ): Boolean {
+        if (interruptionNoticeDismissed) return false
+        val markerKeys = settingsRepository.activeInterruptions.first()
+        if (markerKeys.isEmpty()) return false
+        val liveKeys = activeGames.values.map { it.sessionKey }.toSet()
+        return markerKeys.any { it in liveKeys }
+    }
+
+    /** Dismisses the interruption notice for this app run; it will not reappear until the next launch. */
+    fun dismissInterruptionNotice() {
+        interruptionNoticeDismissed = true
+        _state.update { it.copy(showInterruptionNotice = false) }
     }
 
     private fun buildDailyUi(

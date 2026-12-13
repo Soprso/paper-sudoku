@@ -34,26 +34,35 @@ class SequentialPairHintTest {
 
         val first = HintTestSupport.elimination(engine.findHint(board))
         assertEquals(HintTechnique.NAKED_PAIR, first.technique)
-        assertEquals(2, first.focusUnits.single().index)
+        assertEquals(0, first.focusUnits.single().index)
+        assertEquals(setOf(0, 2), first.patternIndices)
         assertTrue(state.eliminatedCandidates.isEmpty())
 
         val applied = EliminationHintApplier.apply(board, state, first)
         assertNotNull(applied)
         requireNotNull(applied)
-        assertEquals(setOf(2, 3), applied.eliminatedCandidates[19])
+        assertEquals(
+            mapOf(
+                3 to setOf(5),
+                5 to setOf(5),
+                6 to setOf(4, 5),
+                7 to setOf(4)
+            ),
+            applied.eliminatedCandidates
+        )
 
         // The next hint sees the updated candidate set...
         val analyzer = SudokuCandidateAnalyzer(board, applied.eliminatedCandidates)
-        assertFalse(2 in analyzer.candidates(19))
-        assertFalse(3 in analyzer.candidates(19))
+        assertFalse(4 in analyzer.candidates(6))
+        assertFalse(5 in analyzer.candidates(6))
 
         // ...and moves on instead of suggesting the same pair again.
         val second = HintTestSupport.elimination(
             engine.findHint(board, applied.eliminatedCandidates)
         )
         assertEquals(HintTechnique.NAKED_PAIR, second.technique)
-        assertEquals(7, second.focusUnits.single().index)
-        assertEquals(setOf(63, 68), second.patternIndices)
+        assertEquals(3, second.focusUnits.single().index)
+        assertEquals(setOf(28, 31), second.patternIndices)
         assertFalse(second.patternIndices == first.patternIndices)
         assertFalse(second.focusUnits == first.focusUnits)
 
@@ -78,10 +87,10 @@ class SequentialPairHintTest {
     @Test
     fun appliedEliminationsCanEventuallyExposeANakedSingle() {
         val board = HintTestSupport.board(HintTestSupport.NAKED_PAIR_ROW)
-        // Cell 25 has candidates {6, 9} and its solution digit is 6. Removing
-        // the other candidate must expose a verified Naked Single.
+        // Cell 25 has candidates {3, 6, 7} and its solution digit is 6.
+        // Removing the other two candidates must expose a verified Naked Single.
         val state = TemporaryHintState.start(identity, board.values)
-            .withElimination(25, setOf(9))
+            .withElimination(25, setOf(3, 7))
 
         val result = engine.findHint(board, state.eliminatedCandidates, preferredCell = 25)
         val hint = HintTestSupport.placement(result)

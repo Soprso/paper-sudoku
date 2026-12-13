@@ -57,7 +57,7 @@ interface GameSessionDao {
     @Query(
         """
         SELECT * FROM game_sessions
-        WHERE status = 'IN_PROGRESS' AND mode != 'DAILY'
+        WHERE status = 'IN_PROGRESS' AND mode != 'DAILY' AND mode != 'SHOP'
         ORDER BY updatedAt DESC LIMIT 1
         """
     )
@@ -66,7 +66,8 @@ interface GameSessionDao {
     @Query(
         """
         SELECT * FROM game_sessions
-        WHERE status = 'IN_PROGRESS' AND mode != 'DAILY' AND difficulty = :difficulty
+        WHERE status = 'IN_PROGRESS' AND mode != 'DAILY' AND mode != 'SHOP'
+        AND difficulty = :difficulty
         ORDER BY updatedAt DESC LIMIT 1
         """
     )
@@ -142,6 +143,14 @@ interface CompletedGameDao {
 
     @Query("SELECT COUNT(*) FROM completed_games WHERE isDaily = 0")
     suspend fun levelCompletionCount(): Int
+
+    /**
+     * Permanent completion records for curated Puzzle Shop challenges. Shop
+     * sessions use a `shop:` key prefix, so this never returns Daily, level or
+     * replay rows.
+     */
+    @Query("SELECT sessionKey FROM completed_games WHERE sessionKey LIKE 'shop:%'")
+    suspend fun completedShopSessionKeys(): List<String>
 
     @Query("SELECT MAX(completedAt) FROM completed_games WHERE isDaily = 1")
     suspend fun latestDailyCompletedAt(): Long?

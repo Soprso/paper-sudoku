@@ -187,6 +187,261 @@ object SudokuHintVerification {
         )
     }
 
+    /**
+     * A Pointing Pair needs exactly two candidate positions for a digit within
+     * a box, both confined to the same row or same column. Eliminations must
+     * target that digit in other cells of that row/column outside the box.
+     *
+     * [boxUnit] is the source 3×3 box. [lineUnit] is the row or column where
+     * eliminations occur. [digit] is the pointing digit. [patternIndices] are
+     * the two cells in the box. [eliminations] are the cells outside the box
+     * in [lineUnit] where [digit] is removed.
+     */
+    fun verifyPointingPair(
+        board: HintBoard,
+        analyzer: SudokuCandidateAnalyzer,
+        boxUnit: HintUnit,
+        lineUnit: HintUnit,
+        digit: Int,
+        patternIndices: Set<Int>,
+        eliminations: List<CellElimination>
+    ): Boolean {
+        if (!isValidDigit(digit)) return false
+        if (boxUnit.type != HintUnitType.BOX) return false
+        if (lineUnit.type != HintUnitType.ROW && lineUnit.type != HintUnitType.COLUMN) return false
+        if (patternIndices.size != 2) return false
+        if (!boxUnit.cells.toSet().containsAll(patternIndices)) return false
+        if (!patternIndices.all { !board.isFilled(it) }) return false
+        if (!patternIndices.all { digit in analyzer.candidates(it) }) return false
+
+        // Both pattern cells must be in the same row or same column
+        val rows = patternIndices.map { it / 9 }.toSet()
+        val cols = patternIndices.map { it % 9 }.toSet()
+        val sameRow = rows.size == 1
+        val sameCol = cols.size == 1
+        if (!sameRow && !sameCol) return false
+
+        // Verify lineUnit matches the confined line
+        if (sameRow && (lineUnit.type != HintUnitType.ROW || lineUnit.index != rows.single())) return false
+        if (sameCol && (lineUnit.type != HintUnitType.COLUMN || lineUnit.index != cols.single())) return false
+
+        // Expected eliminations: digit in lineUnit cells outside the box
+        val boxCells = boxUnit.cells.toSet()
+        val expected = buildMap {
+            for (cell in analyzer.unitEmptyCells(lineUnit)) {
+                if (cell in boxCells) continue
+                if (digit in analyzer.candidates(cell)) put(cell, setOf(digit))
+            }
+        }
+        if (expected.isEmpty()) return false
+        if (!matchesExpectedEliminations(eliminations, expected)) return false
+
+        return verifyElimination(
+            board = board,
+            analyzer = analyzer,
+            eliminations = eliminations,
+            patternIndices = patternIndices,
+            patternIsValid = true
+        )
+    }
+
+    /**
+     * A Pointing Triple needs exactly three candidate positions for a digit
+     * within a box, all confined to the same row or same column. Eliminations
+     * must target that digit in other cells of that line outside the box.
+     */
+    fun verifyPointingTriple(
+        board: HintBoard,
+        analyzer: SudokuCandidateAnalyzer,
+        boxUnit: HintUnit,
+        lineUnit: HintUnit,
+        digit: Int,
+        patternIndices: Set<Int>,
+        eliminations: List<CellElimination>
+    ): Boolean {
+        if (!isValidDigit(digit)) return false
+        if (boxUnit.type != HintUnitType.BOX) return false
+        if (lineUnit.type != HintUnitType.ROW && lineUnit.type != HintUnitType.COLUMN) return false
+        if (patternIndices.size != 3) return false
+        if (!boxUnit.cells.toSet().containsAll(patternIndices)) return false
+        if (!verifyPatternCells(board, patternIndices)) return false
+        if (analyzer.positions(boxUnit, digit).toSet() != patternIndices) return false
+        if (!patternIndices.all { digit in analyzer.candidates(it) }) return false
+
+        val rows = patternIndices.map { it / 9 }.toSet()
+        val cols = patternIndices.map { it % 9 }.toSet()
+        val sameRow = rows.size == 1
+        val sameCol = cols.size == 1
+        if (!sameRow && !sameCol) return false
+        if (sameRow && (lineUnit.type != HintUnitType.ROW || lineUnit.index != rows.single())) {
+            return false
+        }
+        if (sameCol && (lineUnit.type != HintUnitType.COLUMN || lineUnit.index != cols.single())) {
+            return false
+        }
+
+        val boxCells = boxUnit.cells.toSet()
+        val expected = buildMap {
+            for (cell in analyzer.unitEmptyCells(lineUnit)) {
+                if (cell in boxCells) continue
+                if (digit in analyzer.candidates(cell)) put(cell, setOf(digit))
+            }
+        }
+        if (expected.isEmpty()) return false
+        if (!matchesExpectedEliminations(eliminations, expected)) return false
+
+        return verifyElimination(
+            board = board,
+            analyzer = analyzer,
+            eliminations = eliminations,
+            patternIndices = patternIndices,
+            patternIsValid = true
+        )
+    }
+
+    /**
+     * Box-Line Reduction (Claiming) needs all candidate positions of a digit in
+     * a row or column to sit inside one 3×3 box. Eliminations must target that
+     * digit in the rest of the box, outside the source line.
+     */
+    fun verifyBoxLineReduction(
+        board: HintBoard,
+        analyzer: SudokuCandidateAnalyzer,
+        lineUnit: HintUnit,
+        boxUnit: HintUnit,
+        digit: Int,
+        patternIndices: Set<Int>,
+        eliminations: List<CellElimination>
+    ): Boolean {
+        if (!isValidDigit(digit)) return false
+        if (lineUnit.type != HintUnitType.ROW && lineUnit.type != HintUnitType.COLUMN) return false
+        if (boxUnit.type != HintUnitType.BOX) return false
+        if (patternIndices.size !in 2..3) return false
+        if (!lineUnit.cells.toSet().containsAll(patternIndices)) return false
+        if (!verifyPatternCells(board, patternIndices)) return false
+        if (analyzer.positions(lineUnit, digit).toSet() != patternIndices) return false
+        if (!patternIndices.all { HintUnit.boxOf(it) == boxUnit.index }) return false
+
+        val lineCells = lineUnit.cells.toSet()
+        val expected = buildMap {
+            for (cell in analyzer.unitEmptyCells(boxUnit)) {
+                if (cell in lineCells) continue
+                if (digit in analyzer.candidates(cell)) put(cell, setOf(digit))
+            }
+        }
+        if (expected.isEmpty()) return false
+        if (!matchesExpectedEliminations(eliminations, expected)) return false
+
+        return verifyElimination(
+            board = board,
+            analyzer = analyzer,
+            eliminations = eliminations,
+            patternIndices = patternIndices,
+            patternIsValid = true
+        )
+    }
+
+    /**
+     * A Naked Triple needs three unit cells with two or three candidates each
+     * whose combined candidates are exactly three digits. Eliminations must
+     * remove those digits from every other empty cell of the unit that still
+     * has them.
+     */
+    fun verifyNakedTriple(
+        board: HintBoard,
+        analyzer: SudokuCandidateAnalyzer,
+        unit: HintUnit,
+        patternIndices: Set<Int>,
+        tripleDigits: Set<Int>,
+        eliminations: List<CellElimination>
+    ): Boolean {
+        if (tripleDigits.size != 3) return false
+        if (patternIndices.size != 3) return false
+        if (!unit.cells.toSet().containsAll(patternIndices)) return false
+        if (!verifyPatternCells(board, patternIndices)) return false
+
+        val patternCandidates = patternIndices.map { analyzer.candidates(it) }
+        if (patternCandidates.any { it.size !in 2..3 }) return false
+        if (patternCandidates.any { !tripleDigits.containsAll(it) }) return false
+        if (patternCandidates.flatten().toSet() != tripleDigits) return false
+        // A pair of identical cells is better explained as a Naked Pair.
+        if (hasIdenticalCandidatePair(patternCandidates)) return false
+
+        val expected = buildMap {
+            for (cell in analyzer.unitEmptyCells(unit)) {
+                if (cell in patternIndices) continue
+                val removable = analyzer.candidates(cell) intersect tripleDigits
+                if (removable.isNotEmpty()) put(cell, removable)
+            }
+        }
+        if (expected.isEmpty()) return false
+        if (!matchesExpectedEliminations(eliminations, expected)) return false
+
+        return verifyElimination(
+            board = board,
+            analyzer = analyzer,
+            eliminations = eliminations,
+            patternIndices = patternIndices,
+            patternIsValid = true
+        )
+    }
+
+    /**
+     * A Hidden Triple needs three digits whose combined candidate positions in
+     * a unit are exactly three cells. Eliminations must remove every candidate
+     * outside those three digits from exactly those cells.
+     */
+    fun verifyHiddenTriple(
+        board: HintBoard,
+        analyzer: SudokuCandidateAnalyzer,
+        unit: HintUnit,
+        patternIndices: Set<Int>,
+        tripleDigits: Set<Int>,
+        eliminations: List<CellElimination>
+    ): Boolean {
+        if (tripleDigits.size != 3) return false
+        if (patternIndices.size != 3) return false
+        if (!unit.cells.toSet().containsAll(patternIndices)) return false
+        if (!verifyPatternCells(board, patternIndices)) return false
+
+        val positions = tripleDigits.associateWith { analyzer.positions(unit, it).toSet() }
+        if (positions.values.any { it.size !in 2..3 }) return false
+        if (positions.values.flatten().toSet() != patternIndices) return false
+        // Two digits sharing exactly two cells is better explained as a Hidden Pair.
+        if (hasHiddenPairSubset(positions.values.toList())) return false
+
+        val expected = buildMap {
+            for (cell in patternIndices) {
+                val extras = analyzer.candidates(cell) - tripleDigits
+                if (extras.isNotEmpty()) put(cell, extras)
+            }
+        }
+        if (expected.isEmpty()) return false
+        if (!matchesExpectedEliminations(eliminations, expected)) return false
+
+        return verifyElimination(
+            board = board,
+            analyzer = analyzer,
+            eliminations = eliminations,
+            patternIndices = patternIndices,
+            patternIsValid = true
+        )
+    }
+
+    private fun hasIdenticalCandidatePair(candidates: List<Set<Int>>): Boolean =
+        candidates.indices.any { first ->
+            (first + 1 until candidates.size).any { second ->
+                candidates[first] == candidates[second]
+            }
+        }
+
+    private fun hasHiddenPairSubset(positionSets: List<Set<Int>>): Boolean =
+        positionSets.indices.any { first ->
+            (first + 1 until positionSets.size).any { second ->
+                positionSets[first] == positionSets[second] && positionSets[first].size == 2
+            }
+        }
+
     private fun matchesExpectedEliminations(
         eliminations: List<CellElimination>,
         expected: Map<Int, Set<Int>>

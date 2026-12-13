@@ -20,15 +20,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.Image
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -64,10 +66,14 @@ import com.paper.sudoku.presentation.game.GameViewModel
 import com.paper.sudoku.presentation.home.HomeScreen
 import com.paper.sudoku.presentation.home.HomeViewModel
 import com.paper.sudoku.presentation.navigation.Routes
+import com.paper.sudoku.presentation.profile.ProfileScreen
+import com.paper.sudoku.presentation.profile.ProfileViewModel
+import com.paper.sudoku.presentation.settings.HowToPlayScreen
 import com.paper.sudoku.presentation.settings.SettingsScreen
 import com.paper.sudoku.presentation.settings.SettingsViewModel
-import com.paper.sudoku.presentation.statistics.StatisticsScreen
-import com.paper.sudoku.presentation.statistics.StatisticsViewModel
+import com.paper.sudoku.presentation.shop.PuzzleCollectionScreen
+import com.paper.sudoku.presentation.shop.PuzzleShopScreen
+import com.paper.sudoku.presentation.shop.PuzzleShopViewModel
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.presentation.theme.PaperTypography
 import com.paper.sudoku.util.rememberFeedbackController
@@ -80,8 +86,21 @@ fun SudokuApp(app: SudokuApplication) {
     val colors = LocalSudokuColors.current
     val settings by app.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
     val showBottomBar = currentRoute == Routes.HOME ||
-        currentRoute == Routes.STATISTICS ||
+        currentRoute == Routes.PUZZLE_SHOP ||
+        currentRoute == Routes.PUZZLE_COLLECTION ||
+        currentRoute == Routes.PROFILE ||
         currentRoute == Routes.SETTINGS
+
+    val puzzleShopViewModel: PuzzleShopViewModel =
+        viewModel(factory = PuzzleShopViewModel.factory(app))
+    val puzzleShopState by puzzleShopViewModel.state.collectAsStateWithLifecycle()
+    // Reload permanent Shop progress whenever the Shop or collection is opened
+    // (including returning from a completed challenge).
+    LaunchedEffect(currentRoute) {
+        if (currentRoute == Routes.PUZZLE_SHOP || currentRoute == Routes.PUZZLE_COLLECTION) {
+            puzzleShopViewModel.refresh()
+        }
+    }
 
     val backgroundPainter = painterResource(id = R.drawable.background)
 
@@ -123,7 +142,11 @@ fun SudokuApp(app: SudokuApplication) {
                 composable(Routes.HOME) {
                     val viewModel: HomeViewModel = viewModel(factory = HomeViewModel.factory(app))
                     val state by viewModel.state.collectAsStateWithLifecycle()
-                    RefreshOnResume { viewModel.refresh() }
+                    // Stop auto-refresh when a database error is present; user must manually retry.
+                    RefreshOnResume(
+                        allowAutoRefresh = state.dbError == null,
+                        onResume = { viewModel.refresh() }
+                    )
                     HomeScreen(
                         modifier = Modifier.padding(innerPadding),
                         state = state,
@@ -164,18 +187,22 @@ fun SudokuApp(app: SudokuApplication) {
                         },
                         onRetry = { viewModel.refresh(force = true) },
                         onRefresh = { viewModel.refresh(force = true) },
-                        onDismissDailyPrompt = { viewModel.dismissDailyPrompt() }
+                        onDismissDailyPrompt = { viewModel.dismissDailyPrompt() },
+                        onDismissInterruptionNotice = { viewModel.dismissInterruptionNotice() }
                     )
                 }
 
-                composable(Routes.STATISTICS) {
-                    val viewModel: StatisticsViewModel = viewModel(factory = StatisticsViewModel.factory(app))
+                composable(Routes.PROFILE) {
+                    val viewModel: ProfileViewModel = viewModel(factory = ProfileViewModel.factory(app))
                     val state by viewModel.state.collectAsStateWithLifecycle()
-                    RefreshOnResume(viewModel::refresh)
-                    StatisticsScreen(
+                    RefreshOnResume(allowAutoRefresh = true, onResume = viewModel::refresh)
+                    ProfileScreen(
                         modifier = Modifier.padding(innerPadding),
                         state = state,
-                        onRetry = viewModel::refresh
+                        onRetry = viewModel::refresh,
+                        onUpdateName = viewModel::updateName,
+                        onUpdateAvatar = viewModel::updateAvatar,
+                        onDismissAchievement = viewModel::dismissAchievementNotification
                     )
                 }
 
@@ -190,7 +217,49 @@ fun SudokuApp(app: SudokuApplication) {
                             { navController.popBackStack() }
                         } else {
                             null
+                        },
+                        navController = navController
+                    )
+                }
+
+                composable(Routes.PUZZLE_SHOP) {
+                    PuzzleShopScreen(
+                        modifier = Modifier.padding(innerPadding),
+                        settings = settings,
+                        state = puzzleShopState,
+                        onOpenCollection = {
+                            navController.navigate(Routes.PUZZLE_COLLECTION) {
+                                launchSingleTop = true
+                            }
                         }
+                    )
+                }
+
+                composable(Routes.PUZZLE_COLLECTION) {
+                    PuzzleCollectionScreen(
+                        modifier = Modifier.padding(innerPadding),
+                        settings = settings,
+                        state = puzzleShopState,
+                        onBack = { navController.popBackStack() },
+                        onOpenPuzzle = { puzzle, replay ->
+                            navController.navigate(
+                                Routes.game(
+                                    mode = GameMode.SHOP,
+                                    difficulty = puzzle.difficulty,
+                                    replay = replay,
+                                    shopId = puzzle.id
+                                )
+                            ) {
+                                launchSingleTop = true
+                            }
+                        }
+                    )
+                }
+
+                composable(Routes.HOW_TO_PLAY) {
+                    HowToPlayScreen(
+                        modifier = Modifier.padding(innerPadding),
+                        onBack = { navController.popBackStack() }
                     )
                 }
 
@@ -216,6 +285,10 @@ fun SudokuApp(app: SudokuApplication) {
                         navArgument("replay") {
                             type = NavType.BoolType
                             defaultValue = false
+                        },
+                        navArgument("shop") {
+                            type = NavType.StringType
+                            defaultValue = ""
                         }
                     )
                 ) { entry ->
@@ -227,6 +300,7 @@ fun SudokuApp(app: SudokuApplication) {
                                 puzzleRepository = app.puzzleRepository,
                                 gameRepository = app.gameRepository,
                                 statisticsRepository = app.statisticsRepository,
+                                achievementsRepository = app.achievementsRepository,
                                 settingsRepository = app.settingsRepository,
                                 savedStateHandle = savedStateHandle,
                                 applicationScope = app.applicationScope
@@ -268,11 +342,20 @@ fun SudokuApp(app: SudokuApplication) {
     }
 }
 
+/**
+ * Triggers a callback on [ON_RESUME] only while [allowAutoRefresh] is true.
+ * This prevents repeated automatic retries when the database is in a failed state.
+ * A successful refresh should reset the condition (e.g., by clearing the error).
+ */
 @Composable
-private fun RefreshOnResume(onResume: () -> Unit) {
+private fun RefreshOnResume(
+    allowAutoRefresh: Boolean,
+    onResume: () -> Unit
+) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val callback = remember(onResume) { onResume }
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, allowAutoRefresh) {
+        if (!allowAutoRefresh) return@DisposableEffect onDispose { }
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) callback()
         }
@@ -318,10 +401,18 @@ private fun PaperBottomBar(
                     modifier = Modifier.weight(1f)
                 )
                 BottomBarItem(
-                    icon = Icons.Outlined.BarChart,
-                    label = "Statistics",
-                    selected = currentRoute == Routes.STATISTICS,
-                    onClick = { navigateWithSound(Routes.STATISTICS) },
+                    icon = Icons.Outlined.Storefront,
+                    label = "Shop",
+                    selected = currentRoute == Routes.PUZZLE_SHOP ||
+                        currentRoute == Routes.PUZZLE_COLLECTION,
+                    onClick = { navigateWithSound(Routes.PUZZLE_SHOP) },
+                    modifier = Modifier.weight(1f)
+                )
+                BottomBarItem(
+                    icon = Icons.Outlined.Person,
+                    label = "Profile",
+                    selected = currentRoute == Routes.PROFILE,
+                    onClick = { navigateWithSound(Routes.PROFILE) },
                     modifier = Modifier.weight(1f)
                 )
                 BottomBarItem(
@@ -372,7 +463,7 @@ private fun BottomBarItem(
         Text(
             text = label,
             style = PaperTypography.labelSmall.copy(
-                fontSize = 9.sp,
+                fontSize = 10.sp,
                 letterSpacing = 0.4.sp
             ),
             color = if (selected) colors.accent else colors.inkSecondary,

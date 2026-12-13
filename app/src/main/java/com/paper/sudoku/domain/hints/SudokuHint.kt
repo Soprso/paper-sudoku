@@ -13,8 +13,13 @@ enum class HintTechnique(val displayName: String) {
     LAST_REMAINING_CELL("Last Remaining Cell"),
     NAKED_SINGLE("Naked Single"),
     HIDDEN_SINGLE("Hidden Single"),
+    POINTING_PAIR("Pointing Pair"),
     NAKED_PAIR("Naked Pair"),
-    HIDDEN_PAIR("Hidden Pair")
+    HIDDEN_PAIR("Hidden Pair"),
+    POINTING_TRIPLE("Pointing Triple"),
+    BOX_LINE_REDUCTION("Box-Line Reduction"),
+    NAKED_TRIPLE("Naked Triple"),
+    HIDDEN_TRIPLE("Hidden Triple")
 }
 
 /** The kind of Sudoku unit a deduction refers to. */
@@ -218,10 +223,7 @@ sealed interface SudokuHint {
 
         /** Beginner-friendly per-cell list of the candidates being removed. */
         val eliminationSummary: String
-            get() = eliminations.joinToString("; ") { elimination ->
-                "remove " + formatDigitList(elimination.digits.sorted()) +
-                    " from " + cellDisplayName(elimination.index)
-            }
+            get() = eliminationSentence(eliminations)
     }
 }
 
@@ -232,6 +234,28 @@ fun formatDigitList(digits: List<Int>): String = when (digits.size) {
     2 -> "${digits[0]} and ${digits[1]}"
     else -> digits.dropLast(1).joinToString(", ") + " and " + digits.last()
 }
+
+/** "candidate 5" or "candidates 4 and 5" — keeps placement and candidate wording distinct. */
+fun candidateLabel(digits: Collection<Int>): String {
+    val ordered = digits.distinct().sorted()
+    return when (ordered.size) {
+        0 -> "no candidates"
+        1 -> "candidate ${ordered.first()}"
+        else -> "candidates ${formatDigitList(ordered)}"
+    }
+}
+
+/**
+ * One exact clause per affected cell, for example:
+ * "Remove candidate 5 from Row 1, Column 4; remove candidates 4 and 5 from Row 1, Column 7."
+ *
+ * A clause only ever mentions digits that are actually candidates in that cell.
+ */
+fun eliminationSentence(eliminations: List<CellElimination>): String =
+    eliminations.joinToString("; ") { elimination ->
+        "Remove ${candidateLabel(elimination.digits)} from " +
+            cellDisplayName(elimination.index)
+    } + "."
 
 /** Why a hint could not be produced. Each state is distinct and honest. */
 enum class HintUnavailableReason {

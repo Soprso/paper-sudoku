@@ -4,7 +4,10 @@ import androidx.room.withTransaction
 import com.paper.sudoku.data.database.AppDatabase
 import com.paper.sudoku.data.entity.CompletedGameEntity
 import com.paper.sudoku.domain.model.Difficulty
+import com.paper.sudoku.domain.model.DifficultyStatistics
 import com.paper.sudoku.domain.model.LevelProgress
+import com.paper.sudoku.domain.model.ModeStatistics
+import com.paper.sudoku.domain.model.ProfileStatistics
 import com.paper.sudoku.domain.model.StatisticsOverview
 import com.paper.sudoku.domain.model.ScoreAggregate
 import java.time.Instant
@@ -73,6 +76,30 @@ class StatisticsRepository(
             },
             dailyScore = buildScoreAggregate(games.filter { it.isDaily }),
             normalScore = buildScoreAggregate(games.filterNot { it.isDaily })
+        )
+    }
+
+    /**
+     * Classic, Daily and Shop statistics for the Profile page.
+     *
+     * Reads the same [CompletedGameEntity] rows as [overview] and partitions
+     * them by [CompletedGameEntity.isDaily] and the isolated `shop:` session
+     * key. No scores are recalculated: the per-mode lifetime totals are plain
+     * sums of the stored `score` column, so
+     * [ProfileStatistics.combinedLifetimeScore] matches
+     * [StatisticsOverview.totalScore] exactly.
+     */
+    suspend fun profileStatistics(): ProfileStatistics {
+        val games = completedDao.getAll()
+        val shopGames = games.filter { GameRepository.isShopSession(it.sessionKey) }
+        val dailyGames = games.filter { it.isDaily }
+        val classicGames = games.filter {
+            !it.isDaily && !GameRepository.isShopSession(it.sessionKey)
+        }
+        return ProfileStatistics(
+            classic = buildModeStatistics(classicGames),
+            daily = buildModeStatistics(dailyGames),
+            shop = buildModeStatistics(shopGames)
         )
     }
 
@@ -152,6 +179,48 @@ class StatisticsRepository(
             if (run > best) best = run
         }
         return best
+    }
+
+    private fun buildModeStatistics(games: List<CompletedGameEntity>): ModeStatistics {
+        if (games.isEmpty()) {
+            return ModeStatistics(
+                scoreByDifficulty = Difficulty.entries.associateWith { ScoreAggregate() },
+                difficultyStats = Difficulty.entries.associateWith { DifficultyStatistics() }
+            )
+        }
+        val timed = games.mapNotNull { game -> game.durationMillis.takeIf { it > 0L } }
+        return ModeStatistics(
+            totalPuzzles = games.size,
+            lifetimeScore = games.sumOf { it.score },
+            highestScore = games.maxOfOrNull { it.score } ?: 0,
+            averageScore = games.sumOf { it.score } / games.size,
+            perfectWins = games.count { it.wasPerfect },
+            bestTimeMillis = timed.minOrNull(),
+            scoreByDifficulty = Difficulty.entries.associateWith { difficulty ->
+                val matching = games.filter { it.difficulty == difficulty.name }
+                ScoreAggregate(
+                    score = matching.sumOf { it.score },
+                    puzzles = matching.size,
+                    averageScore = if (matching.isEmpty()) 0 else matching.sumOf { it.score } / matching.size,
+                    highestScore = matching.maxOfOrNull { it.score } ?: 0,
+                    mostRecentCompletedAt = matching.maxOfOrNull { it.completedAt } ?: 0L
+                )
+            },
+            difficultyStats = Difficulty.entries.associateWith { difficulty ->
+                val matching = games.filter { it.difficulty == difficulty.name }
+                val matchingTimed = matching.mapNotNull { game ->
+                    game.durationMillis.takeIf { it > 0L }
+                }
+                DifficultyStatistics(
+                    puzzles = matching.size,
+                    totalScore = matching.sumOf { it.score },
+                    averageScore = if (matching.isEmpty()) 0 else matching.sumOf { it.score } / matching.size,
+                    highestScore = matching.maxOfOrNull { it.score } ?: 0,
+                    bestTimeMillis = matchingTimed.minOrNull(),
+                    perfectWins = matching.count { it.wasPerfect }
+                )
+            }
+        )
     }
 
     private fun buildScoreAggregate(games: List<CompletedGameEntity>): ScoreAggregate {

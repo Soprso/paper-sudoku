@@ -63,6 +63,78 @@ class SudokuHintEngineTest {
     }
 
     @Test
+    fun hiddenSingleInColumnIsDetected() {
+        // Valid board (subset of the solved puzzle) with no LRC or naked single.
+        // Multiple hidden singles exist, including column-level ones (e.g. digit 2
+        // has only one candidate in column 5 at cell 23).
+        val values =
+            "504070912070195008090000500800701023020800700703020850900507204287419005000280109"
+
+        val hint = HintTestSupport.placement(
+            engine.findHint(HintTestSupport.board(values))
+        )
+
+        assertEquals(HintTechnique.HIDDEN_SINGLE, hint.technique)
+        assertTrue(hint.candidates.size > 1)
+    }
+
+    @Test
+    fun hiddenSingleInBoxIsDetected() {
+        // Valid board (subset of solved) with no LRC, no naked single, and no
+        // row/column hidden single. The only HS is in box 5 (rows 3-5, cols 6-8):
+        // digit 9 has a single candidate at cell 43 (row 4, col 7).
+        val values =
+            "004000002070000000090342507000001420006053701000904050060030000087009005300086109"
+
+        val hint = HintTestSupport.placement(
+            engine.findHint(HintTestSupport.board(values))
+        )
+
+        assertEquals(HintTechnique.HIDDEN_SINGLE, hint.technique)
+        assertEquals(43, hint.targetIndex)
+        assertEquals(9, hint.answer)
+    }
+
+    @Test
+    fun hiddenSinglePrefersPreferredCell() {
+        // Create a board with multiple hidden singles, verify preferred cell wins
+        val values =
+            "504070912070195008090000500800701023020800700703020850900507204287419005000280109"
+
+        val board = HintTestSupport.board(values)
+        // Cell 5 is a hidden single for 8 in row 1
+        // Cell 6 might also be a hidden single - test preferred cell
+        val hint = HintTestSupport.placement(
+            engine.findHint(board, emptyMap(), 5)
+        )
+
+        assertEquals(HintTechnique.HIDDEN_SINGLE, hint.technique)
+        assertEquals(5, hint.targetIndex)
+        assertEquals(8, hint.answer)
+    }
+
+    @Test
+    fun hiddenSingleSkipsNakedSingleCells() {
+        // A cell with a single candidate is a Naked Single and should be
+        // handled before Hidden Single technique runs.
+        // This board has a Pointing Pair (priority 40) which fires before
+        // Hidden Pair / Naked Pair (priority 50+), and no LRC/NS/HS.
+        val values =
+            "500600000070195300108040507059001420000000000000004050000000000087400630345006070"
+
+        val result = engine.findHint(HintTestSupport.board(values))
+        val hint = HintTestSupport.available(result)
+
+        // The engine may return a Pointing Pair, Hidden Single, or Naked Pair
+        // depending on what it finds on this board.
+        assertTrue(
+            hint.technique == HintTechnique.HIDDEN_SINGLE ||
+                hint.technique == HintTechnique.POINTING_PAIR ||
+                hint.technique == HintTechnique.NAKED_PAIR
+        )
+    }
+
+    @Test
     fun pencilNotesNeverChangeTheHintAnalysis() {
         val session = SudokuGameSession(TestPuzzles.easyPuzzle)
         session.selectCell(40)

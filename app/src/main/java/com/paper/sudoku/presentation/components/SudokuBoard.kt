@@ -638,15 +638,29 @@ fun FloatingScorePopup(
             .padding(horizontal = 12.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = "+${event.amount}",
-            color = colors.ink,
-            fontFamily = HandwrittenFamily,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 28.sp,
-            lineHeight = 30.sp,
-            maxLines = 1
-        )
+        if (event.type == ScoreEventType.PUZZLE_COMPLETION) {
+            // The +200 completion reward keeps its original ink styling.
+            Text(
+                text = "+${event.amount}",
+                color = colors.ink,
+                fontFamily = HandwrittenFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 28.sp,
+                lineHeight = 30.sp,
+                maxLines = 1
+            )
+        } else {
+            // +10 / +50 pop-ups: the theme's blue accent as a single filled text.
+            Text(
+                text = "+${event.amount}",
+                color = colors.accent,
+                fontFamily = HandwrittenFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 22.sp,
+                lineHeight = 24.sp,
+                maxLines = 1
+            )
+        }
     }
 }
 

@@ -21,14 +21,22 @@ data class StoredGame(
     val snapshot: GameSnapshot,
     val elapsedMillis: Long,
     /** True when this session row was just created; false when an existing session was restored. */
-    val isNew: Boolean = false
+    val isNew: Boolean = false,
+    /**
+     * True when an existing session for this puzzle could not be restored and
+     * its row was instead preserved under a reserved quarantine key/status.
+     * The presentation layer surfaces a one-time notice for this event.
+     */
+    val quarantinedPrevious: Boolean = false
 )
 
 /**
  * Persists games and completes them transactionally.
  *
- * Every read is defensive: a corrupted session is reset to a clean board for the
- * same puzzle instead of crashing the game screen.
+ * Every read is defensive: a session whose saved progress cannot be restored
+ * is preserved under a reserved quarantine key/status (never silently wiped)
+ * and a fresh, valid session is started in its place instead of crashing the
+ * game screen.
  */
 class GameRepository(
     private val database: AppDatabase,
@@ -45,6 +53,20 @@ class GameRepository(
 
     suspend fun getActiveSessionByDifficulty(difficulty: Difficulty): GameSessionEntity? =
         sessionDao.getActiveSessionByDifficulty(difficulty.name)
+
+    /**
+     * The givens of every curated Shop challenge that has at least one
+     * permanent completion record.
+     *
+     * This is derived from `completed_games`, not from the mutable session
+     * rows, so a solved puzzle stays solved after its active attempt is cleared
+     * for replay or the app is restarted.
+     */
+    suspend fun completedShopGrids(): Set<String> =
+        completedDao.completedShopSessionKeys()
+            .mapNotNullTo(LinkedHashSet()) { key ->
+                key.removePrefix(SHOP_SESSION_PREFIX).takeIf { it.length == 81 }
+            }
 
     /**
      * Repairs completions recorded before scoring was wired into the gameplay
@@ -116,13 +138,21 @@ class GameRepository(
 
             GameMode.LEVEL -> levelSessionKey(puzzle.difficulty, requireNotNull(puzzle.level))
             GameMode.REPLAY -> replayKey(puzzle)
+            GameMode.SHOP -> shopSessionKey(puzzle)
         }
 
         val existing = sessionDao.getByKey(key)
         var isNew = false
+        var quarantined = false
         if (existing != null) {
             val restored = restore(existing)
             if (restored != null && samePuzzle(restored.puzzle, puzzle)) {
+                // A Shop replay always clears the existing attempt and starts
+                // again from the original givens. The permanent completion row
+                // lives in `completed_games` and is deliberately untouched.
+                if (mode == GameMode.SHOP && replay) {
+                    return reset(existing, puzzle).copy(isNew = false)
+                }
                 val shouldStartFresh = mode == GameMode.REPLAY && restored.snapshot.status == GameStatus.COMPLETED
                 if (shouldStartFresh) {
                     // Fall through below to create a brand-new session row.
@@ -132,7 +162,12 @@ class GameRepository(
                     return restored.copy(isNew = false)
                 }
             } else {
-                return reset(existing, puzzle).copy(isNew = false)
+                // The stored progress is unreadable (or no longer belongs to this
+                // puzzle). Preserve the row as-is under a reserved quarantine
+                // key/status instead of silently wiping it, then fall through and
+                // hand the original key to a fresh, valid session.
+                quarantined = true
+                quarantineRow(existing)
             }
         }
 
@@ -142,8 +177,12 @@ class GameRepository(
                 val restored = restore(activeReplay)
                 if (restored != null && samePuzzle(restored.puzzle, puzzle)) {
                     // Resume the active replay attempt rather than duplicating it.
-                    return restored.copy(isNew = false)
+                    return restored.copy(isNew = false, quarantinedPrevious = quarantined)
                 }
+                // The active attempt is unreadable: keep it quarantined so Home's
+                // active queries can't surface it, and start a clean attempt below.
+                quarantined = true
+                quarantineRow(activeReplay)
             }
         }
 
@@ -156,7 +195,8 @@ class GameRepository(
             entity.copy(id = inserted)
         }
         val restored = restore(storedEntity)
-        return restored?.copy(isNew = true) ?: reset(storedEntity, puzzle).copy(isNew = true)
+        return restored?.copy(isNew = true, quarantinedPrevious = quarantined)
+            ?: reset(storedEntity, puzzle).copy(isNew = true, quarantinedPrevious = quarantined)
     }
 
     suspend fun saveProgress(
@@ -478,11 +518,56 @@ class GameRepository(
         return "replay:$base:${clock()}"
     }
 
+    /**
+     * Preserves a session row whose saved progress cannot be restored.
+     *
+     * The row is renamed to a reserved key that no normal lookup or active-
+     * session query can find, marked with a reserved status, and every
+     * progress column is preserved as-is for future inspection or recovery.
+     * This frees the original key so a valid replacement session can take
+     * its place. Renaming (rather than overwriting) the row guarantees the
+     * player's data is never silently destroyed.
+     */
+    private suspend fun quarantineRow(existing: GameSessionEntity) {
+        sessionDao.update(
+            existing.copy(
+                sessionKey = "$QUARANTINE_KEY_PREFIX${existing.sessionKey}:${existing.id}",
+                status = QUARANTINED_STATUS,
+                updatedAt = clock()
+            )
+        )
+    }
+
     companion object {
+        /** Reserved status for preserved session rows that could not be restored. */
+        private const val QUARANTINED_STATUS = "QUARANTINED"
+        /** Key prefix for quarantined rows. The row's primary key id is appended
+         * so repeated quarantines of replacement sessions never collide. */
+        private const val QUARANTINE_KEY_PREFIX = "quarantine:"
+
         fun dailySessionKey(date: LocalDate): String = "daily:$date"
 
         fun levelSessionKey(difficulty: Difficulty, level: Int): String =
             "level:${difficulty.name}:$level"
+
+        /** Prefix that keeps curated Shop sessions and completions isolated. */
+        const val SHOP_SESSION_PREFIX = "shop:"
+
+        /** True when [sessionKey] belongs to a curated Puzzle Shop challenge. */
+        fun isShopSession(sessionKey: String): Boolean =
+            sessionKey.startsWith(SHOP_SESSION_PREFIX)
+
+        /**
+         * A stable, isolated key for a curated Puzzle Shop challenge.
+         *
+         * The key is derived from the puzzle's own givens, so it can never
+         * collide with a daily or level session and a shop puzzle always
+         * resumes the exact board it was started from. Shop sessions are
+         * deliberately excluded from the active-game queries, so they never
+         * appear as "Continue" on Home or overwrite normal progress.
+         */
+        fun shopSessionKey(puzzle: SudokuPuzzle): String =
+            "$SHOP_SESSION_PREFIX${puzzle.initial.toGridString()}"
 
         fun encodeNotes(notes: Map<Int, Set<Int>>): String =
             (0 until SudokuBoard.CELL_COUNT).joinToString(";") { index ->

@@ -117,7 +117,7 @@ fun SectionLabel(
         style = PaperTypography.labelSmall.copy(
             letterSpacing = 1.8.sp,
             fontWeight = FontWeight.Bold,
-            fontSize = 10.sp
+            fontSize = 11.sp
         ),
         color = color,
         maxLines = 1,

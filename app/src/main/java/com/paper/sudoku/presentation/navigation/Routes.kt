@@ -6,23 +6,29 @@ import java.time.LocalDate
 
 object Routes {
     const val HOME = "home"
-    const val STATISTICS = "statistics"
+    const val PROFILE = "profile"
     const val SETTINGS = "settings"
+    const val HOW_TO_PLAY = "how_to_play"
+
+    const val PUZZLE_SHOP = "puzzle_shop"
+    const val PUZZLE_COLLECTION = "puzzle_collection"
 
     const val GAME_PATTERN =
-        "game?mode={mode}&difficulty={difficulty}&level={level}&date={date}&replay={replay}"
+        "game?mode={mode}&difficulty={difficulty}&level={level}&date={date}&replay={replay}&shop={shop}"
 
     fun game(
         mode: GameMode,
         difficulty: Difficulty,
         level: Int? = null,
         date: LocalDate? = null,
-        replay: Boolean = false
+        replay: Boolean = false,
+        shopId: String? = null
     ): String = buildString {
         append("game?mode=${mode.name}")
         append("&difficulty=${difficulty.name}")
         append("&level=${level ?: 0}")
         append("&date=${date?.toString().orEmpty()}")
         append("&replay=$replay")
+        append("&shop=${shopId.orEmpty()}")
     }
 }
