@@ -14,6 +14,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.paper.sudoku.data.cloud.PendingResetStore
 import com.paper.sudoku.data.cloud.SyncableProfile
 import com.paper.sudoku.data.cloud.SyncableSettings
+import com.paper.sudoku.data.partition.GUEST_CLAIM_VERSION
+import com.paper.sudoku.data.partition.GuestClaim
 import com.paper.sudoku.data.partition.PartitionIds
 import com.paper.sudoku.data.partition.PartitionState
 import com.paper.sudoku.domain.model.AppSettings
@@ -539,6 +541,7 @@ class SettingsRepository(
             entries.forEach { (key, _) ->
                 val name = key.name
                 if (name.startsWith(PartitionIds.DATA_PREFIX) ||
+                    name.startsWith("guest_claim_") ||
                     name == LEGACY_MIGRATION_DONE.name ||
                     name == LEGACY_MIGRATION_OWNER.name
                 ) {
@@ -623,6 +626,116 @@ class SettingsRepository(
     /** Records the guest import decision in the account's own partition. */
     suspend fun markGuestImportResolved(uid: String) = editPartition(uid) { prefs ->
         prefs[Keys.guestImportResolved(uid)] = true
+    }
+
+    // --- Guest partition ownership claim ---------------------------------
+
+    /**
+     * Current owner of the device's guest partition, or null when it has never
+     * been imported into an account. The claim is device-wide, not scoped to
+     * the active account.
+     */
+    suspend fun guestClaim(): GuestClaim? = readGuestClaim(preferences().first())
+
+    /**
+     * Reserves the guest partition for [uid] before copying any data.
+     *
+     * Returns the existing claim when [uid] already owns (or is resuming) it,
+     * or null when a different account owns it. A new reservation has
+     * `claimedAt == null`; it only becomes a successful claim through
+     * [completeGuestClaim] after the copy commits.
+     */
+    suspend fun beginGuestClaim(uid: String): GuestClaim? {
+        var result: GuestClaim? = null
+        dataStore.edit { prefs ->
+            val existing = readGuestClaim(prefs)
+            if (existing != null) {
+                if (existing.ownerUid != uid) return@edit
+                result = existing
+                return@edit
+            }
+            val reservation = GuestClaim(
+                ownerUid = uid,
+                claimedAt = null,
+                claimVersion = GUEST_CLAIM_VERSION,
+                lastImportedAt = null,
+                importedRecordCount = 0,
+                pending = true
+            )
+            writeGuestClaim(prefs, reservation)
+            result = reservation
+        }
+        return result
+    }
+
+    /**
+     * Finalizes an import after both stores committed.
+     *
+     * Returns null when the reservation belongs to another account. Repeating
+     * this call is safe: it keeps the original [GuestClaim.claimedAt] and only
+     * advances the import checkpoint.
+     */
+    suspend fun completeGuestClaim(
+        uid: String,
+        importedRecords: Int,
+        at: Long
+    ): GuestClaim? {
+        var result: GuestClaim? = null
+        dataStore.edit { prefs ->
+            val existing = readGuestClaim(prefs)
+            if (existing != null && existing.ownerUid != uid) return@edit
+            val claim = GuestClaim(
+                ownerUid = uid,
+                claimedAt = existing?.claimedAt ?: at,
+                claimVersion = GUEST_CLAIM_VERSION,
+                lastImportedAt = at,
+                importedRecordCount =
+                    (existing?.importedRecordCount ?: 0) + importedRecords,
+                pending = false
+            )
+            writeGuestClaim(prefs, claim)
+            result = claim
+        }
+        return result
+    }
+
+    /**
+     * Guest-owner UID announced to [uid], or null when it has not been shown.
+     * Stored inside the account partition so notices cannot cross accounts.
+     */
+    suspend fun guestClaimNoticeOwner(uid: String): String? =
+        preferences().first()[Keys.guestClaimNoticeOwner(uid)]
+
+    /** Remembers that [uid] was told the guest partition belongs to [claimOwner]. */
+    suspend fun markGuestClaimNoticeSeen(uid: String, claimOwner: String) =
+        editPartition(uid) { prefs ->
+            prefs[Keys.guestClaimNoticeOwner(uid)] = claimOwner
+        }
+
+    private fun readGuestClaim(prefs: Preferences): GuestClaim? {
+        val owner = prefs[GUEST_CLAIM_OWNER]?.takeIf { it.isNotBlank() } ?: return null
+        return GuestClaim(
+            ownerUid = owner,
+            claimedAt = prefs[GUEST_CLAIM_CLAIMED_AT],
+            claimVersion = prefs[GUEST_CLAIM_VERSION_KEY] ?: GUEST_CLAIM_VERSION,
+            lastImportedAt = prefs[GUEST_CLAIM_LAST_IMPORT],
+            importedRecordCount = prefs[GUEST_CLAIM_IMPORTED_RECORDS] ?: 0,
+            pending = prefs[GUEST_CLAIM_PENDING] ?: false
+        )
+    }
+
+    private fun writeGuestClaim(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        claim: GuestClaim
+    ) {
+        prefs[GUEST_CLAIM_OWNER] = claim.ownerUid
+        prefs[GUEST_CLAIM_VERSION_KEY] = claim.claimVersion
+        prefs[GUEST_CLAIM_PENDING] = claim.pending
+        prefs[GUEST_CLAIM_IMPORTED_RECORDS] = claim.importedRecordCount
+        claim.claimedAt?.let { prefs[GUEST_CLAIM_CLAIMED_AT] = it }
+            ?: prefs.remove(GUEST_CLAIM_CLAIMED_AT)
+        claim.lastImportedAt?.let { prefs[GUEST_CLAIM_LAST_IMPORT] = it }
+            ?: prefs.remove(GUEST_CLAIM_LAST_IMPORT)
     }
 
     /** Applies one settings change and stamps only that field for cloud merge. */
@@ -725,6 +838,8 @@ class SettingsRepository(
             stringPreferencesKey(name("pending_cloud_reset_uid", owner))
         fun guestImportResolved(owner: String) =
             booleanPreferencesKey(name("guest_import_resolved", owner))
+        fun guestClaimNoticeOwner(owner: String) =
+            stringPreferencesKey(name("guest_claim_notice_owner", owner))
     }
 
     private fun encodeTimestampMap(values: Map<String, Long>): String =
@@ -751,6 +866,15 @@ class SettingsRepository(
             booleanPreferencesKey("partition_room_adoption_v1_pending")
         val LEGACY_GOOGLE_UID = stringPreferencesKey("google_uid")
 
+        // Device-wide guest partition ownership. These keys are intentionally
+        // not partition-prefixed: the guest partition is shared device state.
+        val GUEST_CLAIM_OWNER = stringPreferencesKey("guest_claim_owner_uid")
+        val GUEST_CLAIM_CLAIMED_AT = longPreferencesKey("guest_claim_claimed_at")
+        val GUEST_CLAIM_VERSION_KEY = intPreferencesKey("guest_claim_version")
+        val GUEST_CLAIM_LAST_IMPORT = longPreferencesKey("guest_claim_last_imported_at")
+        val GUEST_CLAIM_IMPORTED_RECORDS = intPreferencesKey("guest_claim_imported_records")
+        val GUEST_CLAIM_PENDING = booleanPreferencesKey("guest_claim_pending")
+
         /**
          * Keys that must never be copied by the guest import:
          * - identity/customization belongs to the signed-in account;
@@ -767,6 +891,7 @@ class SettingsRepository(
             "avatar_customized",
             "profile_updated_at",
             "guest_import_resolved",
+            "guest_claim_notice_owner",
             "interrupted_sessions",
             "daily_prompt_shown_date",
             "pending_achievement_notifications",

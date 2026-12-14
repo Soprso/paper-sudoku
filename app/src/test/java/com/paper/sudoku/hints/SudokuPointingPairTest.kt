@@ -67,7 +67,8 @@ class SudokuPointingPairTest {
 
     @Test
     fun pointingPairIsFoundThroughEngine() {
-        val board = HintTestSupport.board(HintTestSupport.POINTING_PAIR_ROW)
+        // Remove the 2 in row seven so the earlier Naked Pair no longer applies.
+        val board = HintTestSupport.board(HintTestSupport.POINTING_PAIR_ROW.replaceRange(60, 61, "0"))
         val hint = HintTestSupport.elimination(engine.findHint(board))
 
         assertEquals(HintTechnique.POINTING_PAIR, hint.technique)
@@ -127,7 +128,7 @@ class SudokuPointingPairTest {
 
     @Test
     fun pointingPairExplanationDescribesTheBoxAndLine() {
-        val board = HintTestSupport.board(HintTestSupport.POINTING_PAIR_ROW)
+        val board = HintTestSupport.board(HintTestSupport.POINTING_PAIR_ROW.replaceRange(60, 61, "0"))
         val hint = HintTestSupport.elimination(engine.findHint(board))
         val presentation = hint.presentation
 

@@ -74,15 +74,21 @@ data class CompletionSummary(
  * 2 = technique, 3 = reasoning, 4 = answer. A placement fills its cell through
  * the existing hint mechanism; an elimination only becomes part of the temporary
  * logical state when the player explicitly applies it, which is recorded by
- * [eliminationApplied]. [fingerprint] captures the board at the time the hint was
+ * [eliminationApplied]. [board] captures the board at the time the hint was
  * computed so a changed board can never receive a stale deduction.
  */
 data class HintDialogState(
     val level: Int = 0,
     val result: HintResult,
-    val fingerprint: Int,
+    val board: HintBoard,
     val eliminationApplied: Boolean = false
-)
+) {
+    /** Reopening may explain more, but never reveal/apply a move without confirmation. */
+    fun reopen(current: HintBoard): HintDialogState? {
+        if (board != current || level == 0 || eliminationApplied) return null
+        return if (level < 3) copy(level = level + 1) else this
+    }
+}
 
 /**
  * The opted-in rewarded-hint offer shown once the three free hints are spent.
@@ -266,6 +272,7 @@ class GameViewModel(
      * dropped whenever the puzzle, board, or session changes.
      */
     private var temporaryHintState: TemporaryHintState? = null
+    private var dismissedHint: HintDialogState? = null
     private var baseElapsed = 0L
     private var running = false
     private var runStartedAt = 0L
@@ -364,6 +371,7 @@ class GameViewModel(
                     autoRemoveConflictingNotes = settingsFlow.value.autoRemoveConflictingNotes
                 )
                 session = gameSession
+                dismissedHint = null
                 completionStarted = false
                 temporaryHintState = null
                 rewardedHintAllowance.reset()
@@ -558,7 +566,10 @@ class GameViewModel(
     fun onHint() {
         val current = _state.value
         if (current.paused || current.isLoading || current.status != GameStatus.IN_PROGRESS) return
-        if (current.hintDialog != null) return
+        if (current.hintDialog != null) {
+            if (current.hintDialog.level in 1..2) advanceHint()
+            return
+        }
         if (rewardedHintAllowance.requiresReward(current.hintsUsed)) {
             _state.update { it.copy(rewardedHintOffer = RewardedHintOfferState()) }
             _feedback.tryEmit(FeedbackEvent.SOFT)
@@ -570,14 +581,16 @@ class GameViewModel(
     /** Opens the existing four-step hint conversation for the current board. */
     private fun openHintConversation() {
         val board = currentHintBoard() ?: return
-        val result = findHintFor(board)
-        val level = if (result is HintResult.HintAvailable) 1 else 0
+        val resumed = dismissedHint?.reopen(board)
+        dismissedHint = null
+        val result = resumed?.result ?: findHintFor(board)
+        val level = resumed?.level ?: if (result is HintResult.HintAvailable) 1 else 0
         _state.update {
             it.copy(
                 hintDialog = HintDialogState(
                     level = level,
                     result = result,
-                    fingerprint = board.values.hashCode()
+                    board = board
                 ),
                 hintHighlight = highlightFor(result, level),
                 rewardedHintOffer = null
@@ -668,19 +681,8 @@ class GameViewModel(
         val dialog = _state.value.hintDialog ?: return
         val available = dialog.result as? HintResult.HintAvailable ?: return
         val board = currentHintBoard() ?: return
-        if (board.values.hashCode() != dialog.fingerprint) {
-            val fresh = findHintFor(board)
-            val level = if (fresh is HintResult.HintAvailable) 1 else 0
-            _state.update {
-                it.copy(
-                    hintDialog = HintDialogState(
-                        level = level,
-                        result = fresh,
-                        fingerprint = board.values.hashCode()
-                    ),
-                    hintHighlight = highlightFor(fresh, level)
-                )
-            }
+        if (board != dialog.board) {
+            replaceWithFreshHint(board)
             return
         }
         if (dialog.level >= 4) return
@@ -694,18 +696,7 @@ class GameViewModel(
                     val filled = applyHintFill(hint)
                     if (!filled) {
                         // The target stopped being a valid placement; recompute honestly.
-                        val fresh = findHintFor(board)
-                        val level = if (fresh is HintResult.HintAvailable) 1 else 0
-                        _state.update {
-                            it.copy(
-                                hintDialog = HintDialogState(
-                                    level = level,
-                                    result = fresh,
-                                    fingerprint = board.values.hashCode()
-                                ),
-                                hintHighlight = highlightFor(fresh, level)
-                            )
-                        }
+                        replaceWithFreshHint(board)
                         return
                     }
                     // Completing the puzzle takes over the screen; don't leave the
@@ -759,7 +750,7 @@ class GameViewModel(
         val available = dialog.result as? HintResult.HintAvailable ?: return
         val hint = available.hint as? SudokuHint.Elimination ?: return
         val board = currentHintBoard() ?: return
-        if (board.values.hashCode() != dialog.fingerprint) {
+        if (board != dialog.board) {
             replaceWithFreshHint(board)
             return
         }
@@ -792,6 +783,7 @@ class GameViewModel(
     /** Closes the hint conversation and clears its board highlight. */
     fun dismissHint() {
         if (_state.value.hintDialog == null && _state.value.hintHighlight == null) return
+        dismissedHint = _state.value.hintDialog
         _state.update { it.copy(hintDialog = null, hintHighlight = null) }
     }
 
@@ -807,7 +799,7 @@ class GameViewModel(
                 hintDialog = HintDialogState(
                     level = level,
                     result = fresh,
-                    fingerprint = board.values.hashCode()
+                    board = board
                 ),
                 hintHighlight = highlightFor(fresh, level)
             )
@@ -873,7 +865,7 @@ class GameViewModel(
         val game = session ?: return false
         val before = game.snapshot().grid
         if (before[hint.targetIndex] != 0) return false
-        val outcome = game.useHint(preferredIndex = hint.targetIndex)
+        val outcome = game.useHint(hint)
         if (!outcome.changed) return false
 
         // The answer was revealed, so this hint is consumed. A banked bonus is
@@ -881,9 +873,10 @@ class GameViewModel(
         rewardedHintAllowance.consumeBonusHint()
         val snapshot = game.snapshot()
         if (snapshot.grid[hint.targetIndex] != hint.answer) return false
-        // The board values changed, so every deduction that depended on the old
-        // candidates is no longer valid for the next hint request.
-        temporaryHintState = null
+        // A proven placement preserves earlier eliminations on other cells.
+        temporaryHintState = hintIdentity()?.let { identity ->
+            currentHintBoard()?.let { temporaryHintState?.afterPlacement(identity, it, hint) }
+        }
         val selected = game.selectedIndex
         val value = selected?.let { snapshot.grid[it] } ?: 0
         _state.update {
@@ -899,8 +892,8 @@ class GameViewModel(
 
     /**
      * Level 1 and 2 highlight the relevant unit without singling out a cell;
-     * level 3 and 4 additionally highlight the placement target. Elimination
-     * highlights are wired through the same contract for the next phase.
+     * levels 3 and 4 additionally highlight the placement target. For eliminations,
+     * show the pattern, then candidate evidence, then the exact removals.
      */
     private fun highlightFor(result: HintResult, level: Int): HintHighlight? {
         val hint = (result as? HintResult.HintAvailable)?.hint ?: return null
@@ -914,9 +907,9 @@ class GameViewModel(
             is SudokuHint.Elimination -> HintHighlight(
                 focusIndices = hint.focusIndices,
                 patternIndices = if (level >= 2) hint.patternIndices else emptySet(),
-                eliminationIndices = if (level >= 3) hint.eliminationIndices else emptySet(),
+                eliminationIndices = if (level >= 4) hint.eliminationIndices else emptySet(),
                 candidateOverlay = if (level >= 3) hint.candidateEvidence else emptyMap(),
-                eliminatedCandidates = if (level >= 3) {
+                eliminatedCandidates = if (level >= 4) {
                     hint.eliminations.associate { it.index to it.digits }
                 } else {
                     emptyMap()
@@ -1032,6 +1025,7 @@ class GameViewModel(
                     autoRemoveConflictingNotes = settingsFlow.value.autoRemoveConflictingNotes
                 )
                 session = gameSession
+                dismissedHint = null
                 completionStarted = false
                 temporaryHintState = null
                 rewardedHintAllowance.reset()
@@ -1091,6 +1085,14 @@ class GameViewModel(
         hintAction: Boolean = false
     ) {
         syncBoard()
+        if (!hintAction && temporaryHintState != null) {
+            val grid = session?.snapshot()?.grid
+            if (temporaryHintState?.boardValues != grid) {
+                temporaryHintState = null
+                dismissedHint = null
+                _state.update { it.copy(hintDialog = null, hintHighlight = null) }
+            }
+        }
         if (outcome.completed) {
             temporaryHintState = null
             _feedback.tryEmit(FeedbackEvent.SUCCESS)

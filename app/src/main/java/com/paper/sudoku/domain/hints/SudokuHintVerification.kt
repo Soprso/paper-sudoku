@@ -211,6 +211,7 @@ object SudokuHintVerification {
         if (lineUnit.type != HintUnitType.ROW && lineUnit.type != HintUnitType.COLUMN) return false
         if (patternIndices.size != 2) return false
         if (!boxUnit.cells.toSet().containsAll(patternIndices)) return false
+        if (analyzer.positions(boxUnit, digit).toSet() != patternIndices) return false
         if (!patternIndices.all { !board.isFilled(it) }) return false
         if (!patternIndices.all { digit in analyzer.candidates(it) }) return false
 
@@ -431,7 +432,7 @@ object SudokuHintVerification {
     private fun hasIdenticalCandidatePair(candidates: List<Set<Int>>): Boolean =
         candidates.indices.any { first ->
             (first + 1 until candidates.size).any { second ->
-                candidates[first] == candidates[second]
+                candidates[first].size == 2 && candidates[first] == candidates[second]
             }
         }
 

@@ -6,7 +6,7 @@ package com.paper.sudoku.domain.hints
  * empty cell of the unit.
  *
  * Each participating cell has two or three candidates. A degenerate pattern
- * where two cells are identical is left to [NakedPairDetector].
+ * with an identical two-digit subset is left to [NakedPairDetector].
  */
 class NakedTripleDetector : HintTechniqueDetector {
     override val id = "naked_triple"
@@ -99,7 +99,7 @@ class NakedTripleDetector : HintTechniqueDetector {
     private fun hasIdenticalCandidatePair(candidates: List<Set<Int>>): Boolean =
         candidates.indices.any { first ->
             (first + 1 until candidates.size).any { second ->
-                candidates[first] == candidates[second]
+                candidates[first].size == 2 && candidates[first] == candidates[second]
             }
         }
 }

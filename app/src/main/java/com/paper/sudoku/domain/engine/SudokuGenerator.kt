@@ -41,7 +41,7 @@ class SudokuGenerator(
         repeat(attempts) { attempt ->
             // Each attempt gets its own derived seed, so a classification
             // mismatch is retried with a genuinely different random stream.
-            val random = Random(seed + attempt * ATTEMPT_SEED_STRIDE)
+            val random = Random(PuzzleSeeds.attempt(difficulty, seed, attempt))
             val solution = generateSolvedGrid(random)
             val range = CLUE_RANGES.getValue(difficulty)
             // Carve toward the more demanding end of each tier: clue-dense
@@ -181,7 +181,6 @@ class SudokuGenerator(
 
     companion object {
         private const val ALL_DIGITS = 0x3FE
-        private const val ATTEMPT_SEED_STRIDE = 1_000_003L
         val CLUE_RANGES: Map<Difficulty, IntRange> = mapOf(
             Difficulty.EASY to 38..42,
             Difficulty.MEDIUM to 27..36,

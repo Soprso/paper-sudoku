@@ -14,7 +14,7 @@ import kotlin.math.abs
 class PointingPairDetector : HintTechniqueDetector {
     override val id = "pointing_pair"
     override val displayName = "Pointing Pair"
-    override val priority = 40
+    override val priority = 65
 
     override fun findHint(
         board: HintBoard,
@@ -58,11 +58,6 @@ class PointingPairDetector : HintTechniqueDetector {
 
             val pos1 = positionsInBox[0]
             val pos2 = positionsInBox[1]
-
-            // Skip if these cells form a naked pair (both have same two candidates)
-            val c1 = analyzer.candidates(pos1)
-            val c2 = analyzer.candidates(pos2)
-            if (c1.size == 2 && c1 == c2) continue
 
             val row1 = pos1 / 9
             val col1 = pos1 % 9

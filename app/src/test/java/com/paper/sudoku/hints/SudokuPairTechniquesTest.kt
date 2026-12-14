@@ -4,7 +4,7 @@ import com.paper.sudoku.domain.hints.HiddenPairDetector
 import com.paper.sudoku.domain.hints.HintTechnique
 import com.paper.sudoku.domain.hints.HintUnit
 import com.paper.sudoku.domain.hints.HintUnitType
-import com.paper.sudoku.domain.hints.PairTechniques
+import com.paper.sudoku.domain.hints.NakedPairDetector
 import com.paper.sudoku.domain.hints.SudokuCandidateAnalyzer
 import com.paper.sudoku.domain.hints.SudokuHintEngine
 import org.junit.Assert.assertEquals
@@ -190,7 +190,7 @@ class SudokuPairTechniquesTest {
         assertEquals(setOf(3, 4, 9), analyzer.candidates(1))
         assertEquals(setOf(3, 4, 9), analyzer.candidates(2))
         assertEquals(setOf(3, 4, 9), analyzer.candidates(6))
-        assertNull(PairTechniques.nakedPairInUnit(board, analyzer, row))
+        assertNull(NakedPairDetector().findInUnit(board, analyzer, row))
     }
 
     @Test
@@ -202,7 +202,7 @@ class SudokuPairTechniquesTest {
         assertEquals(setOf(0, 3, 6), analyzer.unitEmptyCells(row).toSet())
         assertEquals(setOf(5, 6), analyzer.candidates(0))
         assertEquals(setOf(5, 9), analyzer.candidates(6))
-        assertNull(PairTechniques.nakedPairInUnit(board, analyzer, row))
+        assertNull(NakedPairDetector().findInUnit(board, analyzer, row))
     }
 
     @Test
@@ -214,7 +214,7 @@ class SudokuPairTechniquesTest {
         assertEquals(setOf(60, 62), analyzer.unitEmptyCells(row).toSet())
         assertEquals(setOf(2, 4), analyzer.candidates(60))
         assertEquals(setOf(2, 4), analyzer.candidates(62))
-        assertNull(PairTechniques.nakedPairInUnit(board, analyzer, row))
+        assertNull(NakedPairDetector().findInUnit(board, analyzer, row))
     }
 
     @Test

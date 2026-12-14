@@ -113,7 +113,8 @@ fun ProfileScreen(
     onSignOut: (android.content.Context) -> Unit,
     onRetrySync: () -> Unit,
     onImportGuestProgress: () -> Unit,
-    onKeepGuestSeparate: () -> Unit
+    onKeepGuestSeparate: () -> Unit,
+    onDismissGuestClaimNotice: () -> Unit
 ) {
     val colors = LocalSudokuColors.current
     val context = LocalContext.current
@@ -185,6 +186,10 @@ fun ProfileScreen(
                 onImport = onImportGuestProgress,
                 onKeepSeparate = onKeepGuestSeparate
             )
+        }
+
+        state.guestClaimNotice?.let {
+            GuestClaimOwnedDialog(onDismiss = onDismissGuestClaimNotice)
         }
     }
 }
@@ -1075,6 +1080,36 @@ private fun GuestImportDialog(
                 QuietActionButton(
                     text = "Keep guest progress separate",
                     onClick = onKeepSeparate,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuestClaimOwnedDialog(onDismiss: () -> Unit) {
+    val colors = LocalSudokuColors.current
+    Dialog(onDismissRequest = onDismiss) {
+        PaperCard(Modifier.fillMaxWidth()) {
+            Column {
+                Text(
+                    text = "Guest progress is already linked",
+                    style = PaperTypography.headlineSmall,
+                    color = colors.ink
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "The guest progress on this device belongs to another " +
+                        "Google account, so it can't be imported here. This account " +
+                        "keeps its own progress and cloud backup.",
+                    style = PaperTypography.bodySmall,
+                    color = colors.inkSecondary
+                )
+                Spacer(Modifier.height(16.dp))
+                PrimaryActionButton(
+                    text = "Got it",
+                    onClick = onDismiss,
                     modifier = Modifier.fillMaxWidth()
                 )
             }

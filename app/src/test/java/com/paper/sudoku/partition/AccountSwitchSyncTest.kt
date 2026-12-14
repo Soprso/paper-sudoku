@@ -14,6 +14,7 @@ import com.paper.sudoku.data.cloud.StaleSyncException
 import com.paper.sudoku.data.cloud.SyncOutcome
 import com.paper.sudoku.data.database.AppDatabase
 import com.paper.sudoku.data.entity.CompletedGameEntity
+import com.paper.sudoku.data.partition.GuestImportResult
 import com.paper.sudoku.data.partition.LocalPartitionController
 import com.paper.sudoku.data.partition.PartitionIds
 import com.paper.sudoku.data.partition.PartitionState
@@ -149,6 +150,60 @@ class AccountSwitchSyncTest {
     }
 
     @Test
+    fun `the guest owner imports new progress without another prompt`() = runTest {
+        val auth = FakeAuth()
+        val partitions = FakePartitions(hasGuestData = true, claimOwner = "uid-a")
+        val engine = RecordingEngine()
+        val coordinator = coordinator(auth, engine, partitions)
+        coordinator.start()
+        runCurrent()
+
+        auth.setAccount(account("uid-a"))
+        advanceUntilIdle()
+
+        assertNull(coordinator.guestImportPrompt.value)
+        assertNull(coordinator.guestClaimNotice.value)
+        assertEquals(listOf("uid-a"), partitions.imported)
+        assertEquals(listOf("uid-a"), engine.completedUids)
+
+        // New guest progress earned after the claim is imported only for A.
+        partitions.hasGuestData = true
+        auth.signOut(ApplicationProvider.getApplicationContext())
+        advanceUntilIdle()
+        auth.setAccount(account("uid-a"))
+        advanceUntilIdle()
+
+        assertEquals(listOf("uid-a", "uid-a"), partitions.imported)
+        assertEquals("uid-a", partitions.claimOwner)
+    }
+
+    @Test
+    fun `a different account is told the guest partition is already owned`() = runTest {
+        val auth = FakeAuth()
+        val partitions = FakePartitions(hasGuestData = true, claimOwner = "uid-a")
+        val engine = RecordingEngine()
+        val coordinator = coordinator(auth, engine, partitions)
+        coordinator.start()
+        runCurrent()
+
+        auth.setAccount(account("uid-b"))
+        advanceUntilIdle()
+
+        assertNull(coordinator.guestImportPrompt.value)
+        assertEquals("uid-b", coordinator.guestClaimNotice.value?.uid)
+        assertEquals("uid-a", partitions.claimOwner)
+        assertEquals(listOf("uid-b"), engine.completedUids)
+
+        // The notice is only recorded once the player acknowledges it.
+        assertFalse(partitions.notices.contains("uid-b"))
+        coordinator.dismissGuestClaimNotice()
+        advanceUntilIdle()
+        assertNull(coordinator.guestClaimNotice.value)
+        assertTrue(partitions.notices.contains("uid-b"))
+        assertTrue(partitions.imported.isEmpty())
+    }
+
+    @Test
     fun `an in flight A sync cannot complete after switching to B`() = runTest {
         val auth = FakeAuth()
         val partitions = FakePartitions(hasGuestData = false)
@@ -250,11 +305,13 @@ class AccountSwitchSyncTest {
     )
 
     private class FakePartitions(
-        var hasGuestData: Boolean
+        var hasGuestData: Boolean,
+        var claimOwner: String? = null
     ) : LocalPartitionController {
         private val state = PartitionState(PartitionIds.GUEST, initiallyReady = true)
         val resolved = mutableSetOf<String>()
         val imported = mutableListOf<String>()
+        val notices = mutableSetOf<String>()
 
         override val active: StateFlow<String> = state.active
 
@@ -264,13 +321,26 @@ class AccountSwitchSyncTest {
 
         override suspend fun guestDataAvailable(): Boolean = hasGuestData
 
-        override suspend fun shouldOfferGuestImport(uid: String): Boolean =
-            hasGuestData && uid !in resolved
+        override suspend fun guestClaimOwner(): String? = claimOwner
 
-        override suspend fun importGuestInto(uid: String) {
+        override suspend fun shouldOfferGuestImport(uid: String): Boolean =
+            claimOwner == null && hasGuestData && uid !in resolved
+
+        override suspend fun shouldShowGuestClaimNotice(uid: String): Boolean =
+            claimOwner != null && claimOwner != uid && hasGuestData && uid !in notices
+
+        override suspend fun markGuestClaimNoticeSeen(uid: String) {
+            notices += uid
+        }
+
+        override suspend fun importGuestInto(uid: String): GuestImportResult {
+            val owner = claimOwner
+            if (owner != null && owner != uid) return GuestImportResult.CLAIMED_BY_OTHER
+            claimOwner = uid
             imported += uid
             resolved += uid
             hasGuestData = false
+            return GuestImportResult.IMPORTED
         }
 
         override suspend fun markGuestImportResolved(uid: String) {

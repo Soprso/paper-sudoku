@@ -2353,6 +2353,7 @@ private fun HintPanel(
                         available?.hint is SudokuHint.Elimination && dialog.level >= 4 ->
                             "Elimination revealed"
                         available != null && dialog.level >= 4 -> "Answer revealed"
+                        available != null && dialog.level == 1 -> "Where to look"
                         available != null -> available.hint.technique.displayName
                         else -> "No supported step right now"
                     }
@@ -2416,12 +2417,7 @@ private fun HintPanel(
                         Spacer(Modifier.height(4.dp))
                     }
                     Text(
-                        text = when (dialog.level) {
-                            1 -> presentation.gentle
-                            2 -> presentation.technique
-                            3 -> presentation.reasoning
-                            else -> presentation.answer
-                        },
+                        text = presentation.textAt(dialog.level),
                         style = if (dialog.level >= 4) answerStyle else explanationStyle,
                         color = colors.ink
                     )

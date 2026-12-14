@@ -195,7 +195,7 @@ class ShopPuzzleCatalogTest {
 
     /**
      * Runs the real hint engine greedily, mirroring GameViewModel: a placement
-     * fills the cell and clears temporary eliminations; an elimination extends
+     * fills the cell while retaining other proven eliminations; an elimination extends
      * the temporary candidate state and never touches the board.
      */
     private fun solveWithEngine(puzzle: ShopPuzzle): EngineRun {
@@ -231,7 +231,7 @@ class ShopPuzzleCatalogTest {
                         "${puzzle.id}: placement targeted a filled cell"
                     }
                     values[hint.targetIndex] = hint.answer
-                    eliminated.clear()
+                    eliminated.remove(hint.targetIndex)
                 }
 
                 is SudokuHint.Elimination -> {

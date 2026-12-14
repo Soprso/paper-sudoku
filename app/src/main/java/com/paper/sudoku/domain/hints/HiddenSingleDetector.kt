@@ -35,9 +35,7 @@ class HiddenSingleDetector : HintTechniqueDetector {
             val unitValues = analyzer.unitValues(unit)
             for (digit in 1..9) {
                 if (digit in unitValues) continue
-                val positions = analyzer.positions(unit, digit)
-                if (positions.size != 1) continue
-                val target = positions.single()
+                val target = analyzer.logical.hidden(unit, digit) ?: continue
                 val candidates = analyzer.candidatesMap()[target].orEmpty()
                 // A cell with a single candidate is a Naked Single and is handled
                 // (and better explained) before this technique.

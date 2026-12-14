@@ -3,11 +3,14 @@ package com.paper.sudoku.hints
 import com.paper.sudoku.TestPuzzles
 import com.paper.sudoku.domain.game.SudokuGameSession
 import com.paper.sudoku.domain.hints.HintBoard
+import com.paper.sudoku.domain.hints.HiddenSingleDetector
+import com.paper.sudoku.domain.hints.SudokuCandidateAnalyzer
 import com.paper.sudoku.domain.hints.HintTechnique
 import com.paper.sudoku.domain.hints.SudokuHint
 import com.paper.sudoku.domain.hints.SudokuHintEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -115,23 +118,11 @@ class SudokuHintEngineTest {
 
     @Test
     fun hiddenSingleSkipsNakedSingleCells() {
-        // A cell with a single candidate is a Naked Single and should be
-        // handled before Hidden Single technique runs.
-        // This board has a Pointing Pair (priority 40) which fires before
-        // Hidden Pair / Naked Pair (priority 50+), and no LRC/NS/HS.
-        val values =
-            "500600000070195300108040507059001420000000000000004050000000000087400630345006070"
-
-        val result = engine.findHint(HintTestSupport.board(values))
-        val hint = HintTestSupport.available(result)
-
-        // The engine may return a Pointing Pair, Hidden Single, or Naked Pair
-        // depending on what it finds on this board.
-        assertTrue(
-            hint.technique == HintTechnique.HIDDEN_SINGLE ||
-                hint.technique == HintTechnique.POINTING_PAIR ||
-                hint.technique == HintTechnique.NAKED_PAIR
-        )
+        val board = HintTestSupport.board(HintTestSupport.solvedWithEmpty(0, 1, 9, 10))
+        val analyzer = SudokuCandidateAnalyzer(board)
+        assertEquals(setOf(5), analyzer.candidates(0))
+        assertNull(HiddenSingleDetector().findHint(board, analyzer, 0))
+        assertEquals(HintTechnique.NAKED_SINGLE, HintTestSupport.placement(engine.findHint(board)).technique)
     }
 
     @Test

@@ -15,10 +15,13 @@ package com.paper.sudoku.domain.hints
  * verified solution digit is always kept as a candidate, so a malformed
  * temporary elimination can never erase the true answer.
  */
-class SudokuCandidateAnalyzer(
+class SudokuCandidateAnalyzer internal constructor(
     private val board: HintBoard,
-    private val temporaryEliminations: Map<Int, Set<Int>> = emptyMap()
+    private val temporaryEliminations: Map<Int, Set<Int>>,
+    workingSet: LogicalCandidates?
 ) {
+    constructor(board: HintBoard, temporaryEliminations: Map<Int, Set<Int>> = emptyMap()) :
+        this(board, temporaryEliminations, null)
 
     /** The digit each cell contributes to candidate elimination, or 0. */
     private val trustedValues: IntArray = IntArray(81) { index ->
@@ -58,23 +61,20 @@ class SudokuCandidateAnalyzer(
      * Filled cells are deliberately absent: they can never be elimination or
      * placement targets.
      */
+    internal val logical = workingSet ?: LogicalCandidates(trustedValues).apply {
+        for (cell in board.emptyIndices) {
+            for (digit in eliminatedCandidates(cell)) if (digit in 1..9) remove(cell, digit)
+        }
+    }
+
     private val candidateMap: Map<Int, Set<Int>> by lazy {
-        board.emptyIndices.associateWith { candidates(it) }
+        board.emptyIndices.associateWith { computeCandidates(it) }
     }
 
     /** All mathematically valid candidates for an empty cell. */
-    fun candidates(index: Int): Set<Int> {
-        if (index !in 0 until 81 || board.isFilled(index)) return emptySet()
-        val used = rowDigits[index / 9] +
-            columnDigits[index % 9] +
-            boxDigits[HintUnit.boxOf(index)]
-        val eliminated = eliminatedCandidates(index)
-        return buildSet {
-            for (digit in 1..9) {
-                if (digit !in used && digit !in eliminated) add(digit)
-            }
-        }
-    }
+    fun candidates(index: Int): Set<Int> = candidateMap[index].orEmpty()
+
+    private fun computeCandidates(index: Int): Set<Int> = logical.digits(index)
 
     /**
      * Temporarily eliminated digits for [index].
@@ -101,9 +101,12 @@ class SudokuCandidateAnalyzer(
         unit.cells.filter { !board.isFilled(it) }
 
     /** Empty cells in [unit] where [digit] is still a valid candidate. */
+    private val positions = arrayOfNulls<List<Int>>(27 * 9)
+
     fun positions(unit: HintUnit, digit: Int): List<Int> {
         require(digit in 1..9) { "A candidate digit must be between 1 and 9." }
-        return unitEmptyCells(unit).filter { digit in candidateMap[it].orEmpty() }
+        val key = (unit.type.ordinal * 9 + unit.index) * 9 + digit - 1
+        return positions[key] ?: unit.cells.filter { digit in candidates(it) }.also { positions[key] = it }
     }
 
     /** Trusted digits already present in a row (a wrong entry is not included). */

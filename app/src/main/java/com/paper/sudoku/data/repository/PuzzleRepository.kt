@@ -6,6 +6,7 @@ import com.paper.sudoku.data.entity.DailyPuzzleEntity
 import com.paper.sudoku.data.entity.PuzzleEntity
 import com.paper.sudoku.data.partition.PartitionState
 import com.paper.sudoku.domain.engine.PuzzleGenerationException
+import com.paper.sudoku.domain.engine.PuzzleSeeds
 import com.paper.sudoku.domain.engine.PuzzleSource
 import com.paper.sudoku.domain.engine.SudokuSolver
 import com.paper.sudoku.domain.engine.SudokuValidator
@@ -50,25 +51,18 @@ class PuzzleRepository(
 
             val difficulty = Difficulty.forDailyDate(date.toEpochDay())
             val seed = dailySeed(date, difficulty)
-            val generated = generateValidated(difficulty, seed)
-
-            val entity = DailyPuzzleEntity(
-                date = key,
-                ownerUid = owner,
-                puzzle = generated.initial.toGridString(),
-                solution = generated.solution.toGridString(),
-                difficulty = difficulty.name,
-                seed = seed,
-                generatedAt = clock()
-            )
-            val inserted = dailyPuzzleDao.insertIfAbsent(entity)
-            val stored = if (inserted == -1L) {
-                dailyPuzzleDao.getByDateForOwner(key, owner)
-                    ?: error("Daily puzzle row disappeared after insert.")
-            } else {
-                entity
+            generateValidated(difficulty, seed) { generated ->
+                val entity = DailyPuzzleEntity(
+                    date = key,
+                    ownerUid = owner,
+                    puzzle = generated.initial.toGridString(),
+                    solution = generated.solution.toGridString(),
+                    difficulty = difficulty.name,
+                    seed = seed,
+                    generatedAt = clock()
+                )
+                dailyPuzzleDao.storeDistinct(entity)?.toPuzzle()
             }
-            stored.toPuzzle()
         }
     }
 
@@ -84,38 +78,19 @@ class PuzzleRepository(
             puzzleDao.getLevelPuzzle(difficulty.name, level)?.let { return@withLock it.toPuzzle() }
 
             val seed = levelSeed(difficulty, level)
-            val generated = generateValidated(difficulty, seed)
-            requireStorableLevelPuzzle(
-                requestedDifficulty = difficulty,
-                requestedLevel = level,
-                requestedSeed = seed,
-                generated = generated
-            )
-            val entity = PuzzleEntity(
-                puzzle = generated.initial.toGridString(),
-                solution = generated.solution.toGridString(),
-                difficulty = difficulty.name,
-                level = level,
-                seed = seed,
-                classifiedDifficulty = generated.classifiedDifficulty?.name,
-                createdAt = clock()
-            )
-            val inserted = puzzleDao.insertIfAbsent(entity)
-            val stored = if (inserted == -1L) {
-                puzzleDao.getLevelPuzzle(difficulty.name, level)
-                    ?: error("Level puzzle row disappeared after insert.")
-            } else {
-                entity.copy(id = inserted)
+            generateValidated(difficulty, seed) { generated ->
+                requireStorableLevelPuzzle(difficulty, level, seed, generated)
+                val entity = PuzzleEntity(
+                    puzzle = generated.initial.toGridString(),
+                    solution = generated.solution.toGridString(),
+                    difficulty = difficulty.name,
+                    level = level,
+                    seed = seed,
+                    classifiedDifficulty = generated.classifiedDifficulty?.name,
+                    createdAt = clock()
+                )
+                puzzleDao.storeDistinct(entity)?.toPuzzle()
             }
-            check(
-                stored.difficulty == difficulty.name &&
-                    stored.level == level &&
-                    stored.seed == seed
-            ) {
-                "Stored level puzzle metadata does not match the requested " +
-                    "difficulty, level and seed."
-            }
-            stored.toPuzzle()
         }
     }
 
@@ -131,12 +106,12 @@ class PuzzleRepository(
      */
     private suspend fun generateValidated(
         difficulty: Difficulty,
-        seed: Long
-    ): GeneratedPuzzle = withContext(Dispatchers.Default) {
-        var attemptSeed = seed
+        seed: Long,
+        storeDistinct: suspend (GeneratedPuzzle) -> SudokuPuzzle?
+    ): SudokuPuzzle = withContext(Dispatchers.Default) {
         repeat(MAX_SEED_ATTEMPTS) { attempt ->
             val generated = try {
-                source.generate(difficulty, attemptSeed)
+                source.generate(difficulty, PuzzleSeeds.candidate(difficulty, seed, attempt))
             } catch (_: PuzzleGenerationException) {
                 null
             }
@@ -149,13 +124,12 @@ class PuzzleRepository(
                     generated.initial.cluesMatch(generated.solution) &&
                     SudokuValidator.isStructurallyValid(generated.initial)
                 if (structurallySound && SudokuSolver.hasUniqueSolution(generated.initial)) {
-                    return@withContext generated
+                    storeDistinct(generated)?.let { return@withContext it }
                 }
             }
-            attemptSeed += SEED_RETRY_STRIDE + attempt
         }
         throw PuzzleGenerationException(
-            "Could not generate a valid $difficulty puzzle after " +
+            "Could not generate a distinct, valid $difficulty puzzle after " +
                 "$MAX_SEED_ATTEMPTS seeds. Nothing was stored."
         )
     }
@@ -209,14 +183,10 @@ class PuzzleRepository(
 
     companion object {
         private const val MAX_SEED_ATTEMPTS = 4
-        private const val SEED_RETRY_STRIDE = 104_729L
-
-        fun levelSeed(difficulty: Difficulty, level: Int): Long {
-            val base = 0x5DEECE66DL + difficulty.ordinal * 7_919L
-            return base + level * 1_000_003L
-        }
+        fun levelSeed(difficulty: Difficulty, level: Int): Long =
+            PuzzleSeeds.level(difficulty, level)
 
         fun dailySeed(date: LocalDate, difficulty: Difficulty): Long =
-            date.toEpochDay() * 1_000_003L + difficulty.ordinal * 7_919L + 104_729L
+            PuzzleSeeds.daily(difficulty, date.toEpochDay())
     }
 }

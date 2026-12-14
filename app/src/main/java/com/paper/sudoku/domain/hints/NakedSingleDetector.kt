@@ -16,8 +16,8 @@ class NakedSingleDetector : HintTechniqueDetector {
         // If a preferred cell is given and it's a naked single, return it first
         if (preferredCell != null && preferredCell in board.emptyIndices) {
             val candidates = analyzer.candidatesMap()[preferredCell].orEmpty()
-            if (candidates.size == 1) {
-                val answer = candidates.single()
+            val answer = analyzer.logical.naked(preferredCell)
+            if (answer != null) {
                 val row = preferredCell / 9
                 val column = preferredCell % 9
                 val box = HintUnit.boxOf(preferredCell)
@@ -50,8 +50,7 @@ class NakedSingleDetector : HintTechniqueDetector {
         // Otherwise scan all empty cells in order
         for (index in board.emptyIndices) {
             val candidates = analyzer.candidatesMap()[index].orEmpty()
-            if (candidates.size != 1) continue
-            val answer = candidates.single()
+            val answer = analyzer.logical.naked(index) ?: continue
             val row = index / 9
             val column = index % 9
             val box = HintUnit.boxOf(index)

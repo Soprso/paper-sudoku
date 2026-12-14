@@ -68,6 +68,19 @@ class TemporaryHintState private constructor(
     fun matches(identity: HintSessionIdentity, boardValues: List<Int>): Boolean =
         this.identity == identity && this.boardValues == boardValues
 
+    /** A proven placement only narrows the solution space. Keep earlier proofs
+     * for other cells, but discard everything on an edit, undo or puzzle switch. */
+    fun afterPlacement(
+        identity: HintSessionIdentity, board: HintBoard, placement: SudokuHint.Placement
+    ): TemporaryHintState? {
+        val target = placement.targetIndex
+        if (this.identity != identity || target !in 0..80 || boardValues[target] != 0 ||
+            board.values[target] != placement.answer || !board.isTrusted(target) ||
+            boardValues.indices.any { it != target && boardValues[it] != board.values[it] }
+        ) return null
+        return TemporaryHintState(identity, board.values, eliminatedCandidates - target)
+    }
+
     /**
      * Returns a new state with [digits] added to [index]'s temporary
      * eliminations. The receiver is unchanged.
@@ -116,22 +129,17 @@ object EliminationHintApplier {
     ): TemporaryHintState? {
         if (!state.matches(state.identity, board.values)) return null
 
-        var updated = state
-        var changed = false
-        for (elimination in hint.eliminations) {
-            if (elimination.index !in 0 until 81) continue
-            if (board.isFilled(elimination.index)) continue
-            val solutionDigit = board.solution[elimination.index]
-            val analyzer = SudokuCandidateAnalyzer(board, updated.eliminatedCandidates)
-            val removable = elimination.digits
-                .filter { it != solutionDigit }
-                .filter { it in analyzer.candidates(elimination.index) }
-                .toSet()
-            if (removable.isNotEmpty()) {
-                updated = updated.withElimination(elimination.index, removable)
-                changed = true
+        // Validate against one immutable candidate snapshot. Never apply just part
+        // of an old deduction after another step has changed its premises.
+        val analyzer = SudokuCandidateAnalyzer(board, state.eliminatedCandidates)
+        if (!SudokuHintVerification.verifyEliminationStructure(board, analyzer, hint.eliminations) ||
+            !SudokuHintVerification.verifyEliminationSolution(board, hint.eliminations) ||
+            (hint.patternIndices + hint.eliminationIndices).any {
+                analyzer.candidates(it) != hint.candidateEvidence[it]
             }
+        ) return null
+        return hint.eliminations.fold(state) { updated, removal ->
+            updated.withElimination(removal.index, removal.digits)
         }
-        return if (changed) updated else null
     }
 }

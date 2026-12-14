@@ -12,8 +12,7 @@ class HintTechniqueRegistry private constructor(
 ) {
 
     /** Returns detectors sorted by priority (ascending), then by id for stability. */
-    val orderedDetectors: List<HintTechniqueDetector>
-        get() = detectors.sortedWith(compareBy({ it.priority }, { it.id }))
+    val orderedDetectors = detectors.sortedWith(compareBy({ it.priority }, { it.id }))
 
     /** Finds the first valid deduction across all registered detectors. */
     fun findHint(
@@ -22,8 +21,20 @@ class HintTechniqueRegistry private constructor(
         preferredCell: Int?
     ): Deduction? {
         for (detector in orderedDetectors) {
-            val deduction = detector.findHint(board, analyzer, preferredCell)
-            if (deduction != null) return deduction
+            val deduction = detector.findHint(board, analyzer, preferredCell) ?: continue
+            // In a six-space unit the complementary triple can prove the exact
+            // same removals. Preserve the familiar hidden-triple explanation
+            // when the naked pattern repeats a three-candidate set.
+            if (deduction is EliminationDeduction && deduction.technique == HintTechnique.NAKED_TRIPLE &&
+                deduction.patternIndices.count { analyzer.candidates(it).size == 3 } >= 2
+            ) {
+                val hidden = orderedDetectors.filterIsInstance<HiddenTripleDetector>().firstOrNull()
+                    ?.findInUnit(board, analyzer, deduction.unit)
+                if (hidden != null && hidden.eliminations.toSet() == deduction.eliminations.toSet()) {
+                    return hidden
+                }
+            }
+            return deduction
         }
         return null
     }
@@ -39,16 +50,19 @@ class HintTechniqueRegistry private constructor(
                 register(HiddenSingleDetector())
 
                 // Stage 2: Elimination techniques
-                register(PointingPairDetector())
                 register(NakedPairDetector())
                 register(HiddenPairDetector())
 
                 // Stage 3: Box/line and triple techniques. These run after the
                 // pair techniques so existing pair hints keep their priority.
+                register(PointingPairDetector())
                 register(PointingTripleDetector())
                 register(BoxLineReductionDetector())
                 register(NakedTripleDetector())
                 register(HiddenTripleDetector())
+                register(FishDetector(2))
+                register(FishDetector(3))
+                register(XYWingDetector())
             }.build()
         }
 

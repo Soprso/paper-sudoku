@@ -503,7 +503,7 @@ class SudokuTripleTechniquesTest {
         assertEquals(10, byId.getValue("last_remaining_cell").priority)
         assertEquals(20, byId.getValue("naked_single").priority)
         assertEquals(30, byId.getValue("hidden_single").priority)
-        assertEquals(40, byId.getValue("pointing_pair").priority)
+        assertEquals(65, byId.getValue("pointing_pair").priority)
         assertEquals(50, byId.getValue("naked_pair").priority)
         assertEquals(60, byId.getValue("hidden_pair").priority)
 
@@ -517,20 +517,23 @@ class SudokuTripleTechniquesTest {
                 "last_remaining_cell",
                 "naked_single",
                 "hidden_single",
-                "pointing_pair",
                 "naked_pair",
                 "hidden_pair",
+                "pointing_pair",
                 "pointing_triple",
                 "box_line_reduction",
                 "naked_triple",
-                "hidden_triple"
+                "hidden_triple",
+                "x_wing",
+                "swordfish",
+                "xy_wing"
             ),
             detectors.map { it.id }
         )
     }
 
     @Test
-    fun standardEngineReachesClaimingAndHiddenTripleWhenEasierTechniquesAreAbsent() {
+    fun standardEngineReachesClaimingAndRecognizesComplementaryTriples() {
         val claiming = HintTestSupport.elimination(
             standardEngine.findHint(
                 HintTestSupport.board(HintTestSupport.BOX_LINE_REDUCTION_COLUMN)
@@ -548,11 +551,13 @@ class SudokuTripleTechniquesTest {
             claiming.eliminations.associate { it.index to it.digits }
         )
 
-        val hidden = HintTestSupport.elimination(
-            standardEngine.findHint(
-                HintTestSupport.board(HintTestSupport.HIDDEN_TRIPLE_ROW)
-            )
-        )
+        val board = HintTestSupport.board(HintTestSupport.HIDDEN_TRIPLE_ROW)
+        // Two cells with identical THREE-digit sets do not constitute a naked pair.
+        val naked = HintTestSupport.elimination(engineFor(NakedTripleDetector()).findHint(board))
+        assertEquals(HintTechnique.NAKED_TRIPLE, naked.technique)
+        assertEquals(setOf(24, 25, 26), naked.patternIndices)
+        val hidden = HintTestSupport.elimination(standardEngine.findHint(board))
+        assertEquals(naked.eliminations.toSet(), hidden.eliminations.toSet())
         assertEquals(HintTechnique.HIDDEN_TRIPLE, hidden.technique)
         assertEquals(setOf(20, 22, 23), hidden.patternIndices)
         assertEquals(
@@ -672,7 +677,9 @@ class SudokuTripleTechniquesTest {
 
     @Test
     fun phase4EliminationFeedsTheNextHintWithoutTouchingTheBoard() {
-        val board = HintTestSupport.board(HintTestSupport.NAKED_TRIPLE_COLUMN)
+        // Supply the 1 at index 7 to remove a second valid triple in row three.
+        val grid = HintTestSupport.NAKED_TRIPLE_COLUMN.replaceRange(7, 8, "1")
+        val board = HintTestSupport.board(grid)
         val engine = engineFor(NakedTripleDetector())
         val identity = HintTestSupport.identity("phase4-session")
         val state = TemporaryHintState.start(identity, board.values)
@@ -693,7 +700,7 @@ class SudokuTripleTechniquesTest {
         assertNull(EliminationHintApplier.apply(board, applied, first))
 
         // The player's board is untouched: only the in-memory hint state changed.
-        assertEquals(board.values, HintTestSupport.board(HintTestSupport.NAKED_TRIPLE_COLUMN).values)
+        assertEquals(board.values, HintTestSupport.board(grid).values)
         assertNotNull(applied)
     }
 }

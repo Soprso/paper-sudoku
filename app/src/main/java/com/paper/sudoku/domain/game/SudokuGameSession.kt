@@ -1,6 +1,7 @@
 package com.paper.sudoku.domain.game
 
 import com.paper.sudoku.domain.engine.SudokuValidator
+import com.paper.sudoku.domain.hints.SudokuHint
 import com.paper.sudoku.domain.model.GameMove
 import com.paper.sudoku.domain.model.GameSnapshot
 import com.paper.sudoku.domain.model.GameStatus
@@ -359,11 +360,13 @@ class SudokuGameSession(
         return MoveOutcome(changed = true)
     }
 
-    fun useHint(preferredIndex: Int? = selectedIndex): MoveOutcome {
+    fun useHint(hint: SudokuHint.Placement): MoveOutcome {
         if (status != GameStatus.IN_PROGRESS) return MoveOutcome()
-        val target = chooseHintCell(preferredIndex) ?: return MoveOutcome()
-        val digit = puzzle.solution[target]
-        if (digit !in 1..9) return MoveOutcome()
+        val target = hint.targetIndex
+        val digit = hint.answer
+        if (target !in 0..80 || values[target] != 0 || puzzle.isGiven(target) ||
+            digit !in hint.candidates || digit != puzzle.solution[target]
+        ) return MoveOutcome()
 
         values[target] = digit
         notes.remove(target)
@@ -377,29 +380,14 @@ class SudokuGameSession(
             }
         }
 
-        // A hint never awards entry points, but a hinted cell can still be the
-        // one that finishes a row, column, subgrid, or the whole puzzle. Those
-        // bonuses belong to the unit, not to the way the last cell was filled.
+        // Mark finished units for feedback, excluding every unit containing a hint
+        // from manual bonuses. The separate puzzle completion award still applies.
         var scoreEarned = 0
         val scoreEvents = mutableListOf<ScoreEvent>()
         val (rows, columns, subgrids) = checkNewlyCompleted(target)
         completedRows.addAll(rows)
         completedColumns.addAll(columns)
         completedSubgrids.addAll(subgrids)
-        val eligibleRows = rows.filterNot(::rowContainsHint)
-        val eligibleColumns = columns.filterNot(::columnContainsHint)
-        val eligibleBoxes = subgrids.filterNot(::subgridContainsHint)
-        scoreEarned += eligibleRows.size * ScoringConfig.ROW_COMPLETION
-        scoreEarned += eligibleColumns.size * ScoringConfig.COLUMN_COMPLETION
-        scoreEarned += eligibleBoxes.size * ScoringConfig.SUBGRID_COMPLETION
-        scoreBreakdown = scoreBreakdown.copy(
-            rowBonusPoints = scoreBreakdown.rowBonusPoints + eligibleRows.size * ScoringConfig.ROW_COMPLETION,
-            columnBonusPoints = scoreBreakdown.columnBonusPoints + eligibleColumns.size * ScoringConfig.COLUMN_COMPLETION,
-            boxBonusPoints = scoreBreakdown.boxBonusPoints + eligibleBoxes.size * ScoringConfig.SUBGRID_COMPLETION
-        )
-        eligibleRows.forEach { scoreEvents += scoreEvent(ScoringConfig.ROW_COMPLETION, ScoreEventType.ROW_COMPLETION, structure = it) }
-        eligibleColumns.forEach { scoreEvents += scoreEvent(ScoringConfig.COLUMN_COMPLETION, ScoreEventType.COLUMN_COMPLETION, structure = it) }
-        eligibleBoxes.forEach { scoreEvents += scoreEvent(ScoringConfig.SUBGRID_COMPLETION, ScoreEventType.SUBGRID_COMPLETION, structure = it) }
 
         val completedNow = checkForCompletion()
         if (completedNow) {
@@ -460,22 +448,6 @@ class SudokuGameSession(
         score = score,
         scoreBreakdown = scoreBreakdown
     )
-
-    private fun chooseHintCell(preferredIndex: Int?): Int? {
-        val preferred = preferredIndex?.takeIf { index ->
-            index in 0 until 81 &&
-                !puzzle.isGiven(index) &&
-                index !in hinted &&
-                values[index] != puzzle.solution[index]
-        }
-        if (preferred != null) return preferred
-
-        return (0 until SudokuBoard.CELL_COUNT).firstOrNull { index ->
-            !puzzle.isGiven(index) &&
-                index !in hinted &&
-                values[index] != puzzle.solution[index]
-        }
-    }
 
     private fun scoreEvent(
         amount: Int,

@@ -1,6 +1,7 @@
 package com.paper.sudoku.data.cloud
 
 import com.paper.sudoku.data.partition.EphemeralPartitionController
+import com.paper.sudoku.data.partition.GuestImportResult
 import com.paper.sudoku.data.partition.LocalPartitionController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -25,6 +26,15 @@ import kotlinx.coroutines.sync.withLock
 data class GuestImportPrompt(
     val uid: String,
     val displayName: String?
+)
+
+/**
+ * Informational notice shown to an account that is *not* the owner of the
+ * device's guest partition. It carries no import action: the guest progress
+ * belongs to another Google account and is never merged into this one.
+ */
+data class GuestClaimNotice(
+    val uid: String
 )
 
 /**
@@ -62,6 +72,12 @@ class CloudSyncCoordinator(
     private val _guestImportPrompt = MutableStateFlow<GuestImportPrompt?>(null)
     val guestImportPrompt: StateFlow<GuestImportPrompt?> = _guestImportPrompt.asStateFlow()
 
+    private val _guestClaimNotice = MutableStateFlow<GuestClaimNotice?>(null)
+    val guestClaimNotice: StateFlow<GuestClaimNotice?> = _guestClaimNotice.asStateFlow()
+
+    /** The currently active local partition owner (guest or Google UID). */
+    val activePartition: StateFlow<String> = partitions.active
+
     private val requests = Channel<Unit>(capacity = Channel.CONFLATED)
     private val mutex = Mutex()
 
@@ -84,6 +100,7 @@ class CloudSyncCoordinator(
                     lastUid = null
                     pending = false
                     _guestImportPrompt.value = null
+                    _guestClaimNotice.value = null
                     _state.value = CloudSyncState.SignedOut
                     return@collect
                 }
@@ -93,6 +110,7 @@ class CloudSyncCoordinator(
                 partitions.activate(account.uid)
                 lastUid = account.uid
                 if (newAccount) lastSyncAt = 0L
+                if (newAccount) _guestClaimNotice.value = null
                 // Adopt the Google name/photo only for a never-customized local
                 // profile; an edited name is preserved forever.
                 runCatching { onAccountSignedIn(account) }
@@ -109,6 +127,34 @@ class CloudSyncCoordinator(
                         _state.value = CloudSyncState.Synchronizing
                     }
                     return@collect
+                }
+
+                if (newAccount) {
+                    if (runCatching {
+                            partitions.shouldShowGuestClaimNotice(account.uid)
+                        }.getOrDefault(false)
+                    ) {
+                        _guestClaimNotice.value = GuestClaimNotice(account.uid)
+                    }
+
+                    if (runCatching { partitions.guestClaimOwner() }.getOrNull() ==
+                        account.uid
+                    ) {
+                        // The original import already supplied consent. Copying
+                        // new guest progress (or resuming an interrupted import)
+                        // before the merge keeps the cloud consistent and never
+                        // asks the owner again.
+                        val result = runCatching {
+                            mutex.withLock { partitions.importGuestInto(account.uid) }
+                        }
+                        if (result.getOrNull() == GuestImportResult.CLAIMED_BY_OTHER &&
+                            runCatching {
+                                partitions.shouldShowGuestClaimNotice(account.uid)
+                            }.getOrDefault(false)
+                        ) {
+                            _guestClaimNotice.value = GuestClaimNotice(account.uid)
+                        }
+                    }
                 }
 
                 if (newAccount && _state.value !is CloudSyncState.SigningIn) {
@@ -175,10 +221,34 @@ class CloudSyncCoordinator(
         val prompt = _guestImportPrompt.value ?: return null
         _guestImportPrompt.value = null
         return scope.launch {
-            runCatching { partitions.importGuestInto(prompt.uid) }
+            val result = runCatching {
+                // Share the merge mutex: no cloud run can observe a
+                // half-copied guest import, and an account switch cannot
+                // interleave a second importer.
+                mutex.withLock { partitions.importGuestInto(prompt.uid) }
+            }.getOrNull()
+            if (result == GuestImportResult.CLAIMED_BY_OTHER &&
+                runCatching { partitions.shouldShowGuestClaimNotice(prompt.uid) }
+                    .getOrDefault(false)
+            ) {
+                _guestClaimNotice.value = GuestClaimNotice(prompt.uid)
+            }
             if (authSession.currentAccount.value?.uid == prompt.uid) {
                 requestSync(force = true)
             }
+        }
+    }
+
+    /**
+     * Dismisses the informational "guest progress belongs to another account"
+     * dialog. The notice is only recorded as seen when the player closes it, so
+     * a process death while it is open shows it again instead of hiding it.
+     */
+    fun dismissGuestClaimNotice() {
+        val notice = _guestClaimNotice.value ?: return
+        _guestClaimNotice.value = null
+        scope.launch {
+            runCatching { partitions.markGuestClaimNoticeSeen(notice.uid) }
         }
     }
 

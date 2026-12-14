@@ -70,5 +70,8 @@ data class EliminationDeduction(
     /** The technique's key digits: one pointing digit, or the pair/triple digits. */
     val pairDigits: Set<Int>,
     val eliminations: List<CellElimination>,
-    val candidateEvidence: Map<Int, Set<Int>>
+    val candidateEvidence: Map<Int, Set<Int>>,
+    /** Base lines followed by cover lines for fish; linking units for a wing. */
+    val patternUnits: List<HintUnit> = listOf(unit),
+    val pivot: Int? = null
 ) : Deduction

@@ -123,11 +123,27 @@ interface LocalPartitionController {
     /** True when the signed-out/guest partition holds progress or settings. */
     suspend fun guestDataAvailable(): Boolean = false
 
+    /** UID that currently owns the guest partition, if it has been claimed. */
+    suspend fun guestClaimOwner(): String? = null
+
     /** True when the one-time import choice has not yet been answered. */
     suspend fun shouldOfferGuestImport(uid: String): Boolean = false
 
-    /** Copies (never moves) guest progress and preferences into [uid]. */
-    suspend fun importGuestInto(uid: String) = Unit
+    /**
+     * True when [uid] should be told that the guest partition belongs to a
+     * different account. Never true for the owner itself.
+     */
+    suspend fun shouldShowGuestClaimNotice(uid: String): Boolean = false
+
+    /** Records that the informational claim notice was shown to [uid]. */
+    suspend fun markGuestClaimNoticeSeen(uid: String) = Unit
+
+    /**
+     * Copies eligible guest progress and preferences into [uid], never moving
+     * or deleting the guest partition. Replaying this call is idempotent.
+     */
+    suspend fun importGuestInto(uid: String): GuestImportResult =
+        GuestImportResult.NOTHING_NEW
 
     suspend fun markGuestImportResolved(uid: String) = Unit
 }
@@ -161,10 +177,18 @@ class EphemeralPartitionController(
 class PartitionManager(
     private val database: AppDatabase,
     private val settingsRepository: SettingsRepository,
-    private val partitionState: PartitionState
+    private val partitionState: PartitionState,
+    private val clock: () -> Long = System::currentTimeMillis
 ) : LocalPartitionController {
 
     private val initialization = Mutex()
+
+    /**
+     * Serializes claim reservation, row copying and claim completion. Rapid
+     * sign-ins or a UI import racing the auth coordinator can therefore never
+     * interleave two accounts into the guest partition.
+     */
+    private val guestImport = Mutex()
 
     @Volatile
     private var initialized = false
@@ -192,6 +216,7 @@ class PartitionManager(
                     adoptLegacyRows(LegacyPartitionMigration(legacyOwner))
                     settingsRepository.clearLegacyRoomAdoptionPending()
                 }
+                inferLegacyGuestClaim()
                 partitionState.adoptInitialOwner(initialUid)
             } finally {
                 partitionState.markReady()
@@ -210,28 +235,123 @@ class PartitionManager(
         }
     }
 
+    /**
+     * Attributes guests imported by the pre-claim build.
+     *
+     * The old implementation only stored a per-account "prompt answered" flag,
+     * which cannot distinguish "imported" from "kept separate". Exact copies of
+     * guest completions are reliable evidence instead. One owner becomes the
+     * claim owner; several owners produce the conservative multi-account block.
+     * No copy is deleted and no account partition is modified.
+     */
+    private suspend fun inferLegacyGuestClaim() {
+        if (settingsRepository.guestClaim() != null) return
+        val guestRows = database.completedGameDao().countForOwner(PartitionIds.GUEST) +
+            database.gameSessionDao().countForOwner(PartitionIds.GUEST) +
+            database.dailyPuzzleDao().countForOwner(PartitionIds.GUEST)
+        if (guestRows == 0) return
+
+        val owners = database.completedGameDao().ownersWithCopiedGuestCompletions()
+        when {
+            owners.size == 1 -> settingsRepository.completeGuestClaim(
+                uid = owners.single(),
+                importedRecords = 0,
+                at = clock()
+            )
+
+            owners.size > 1 -> settingsRepository.completeGuestClaim(
+                uid = LEGACY_MULTI_CLAIM_OWNER,
+                importedRecords = 0,
+                at = clock()
+            )
+        }
+    }
+
     override suspend fun guestDataAvailable(): Boolean {
         partitionState.awaitReady()
+        return guestDataAvailableLocked()
+    }
+
+    private suspend fun guestDataAvailableLocked(): Boolean {
         val hasRows = database.completedGameDao().countForOwner(PartitionIds.GUEST) > 0 ||
-            database.gameSessionDao().countForOwner(PartitionIds.GUEST) > 0
+            database.gameSessionDao().countForOwner(PartitionIds.GUEST) > 0 ||
+            database.dailyPuzzleDao().countForOwner(PartitionIds.GUEST) > 0
         return hasRows || settingsRepository.partitionHasData(PartitionIds.GUEST)
+    }
+
+    override suspend fun guestClaimOwner(): String? {
+        partitionState.awaitReady()
+        return settingsRepository.guestClaim()?.ownerUid
     }
 
     override suspend fun shouldOfferGuestImport(uid: String): Boolean {
         partitionState.awaitReady()
-        return !settingsRepository.guestImportResolved(uid) && guestDataAvailable()
+        // An existing claim always suppresses the consent dialog, even for the
+        // owner: owner sign-ins import new guest progress silently because the
+        // original import already supplied consent.
+        if (settingsRepository.guestClaim() != null) return false
+        return !settingsRepository.guestImportResolved(uid) && guestDataAvailableLocked()
     }
 
-    override suspend fun importGuestInto(uid: String) {
+    override suspend fun shouldShowGuestClaimNotice(uid: String): Boolean {
         partitionState.awaitReady()
-        database.withTransaction {
-            database.completedGameDao().copyPartition(PartitionIds.GUEST, uid)
-            database.gameSessionDao().copyPartition(PartitionIds.GUEST, uid)
-            database.dailyPuzzleDao().copyPartition(PartitionIds.GUEST, uid)
-        }
-        settingsRepository.copyPartition(PartitionIds.GUEST, uid)
-        settingsRepository.markGuestImportResolved(uid)
+        val claim = settingsRepository.guestClaim() ?: return false
+        if (claim.ownerUid == uid) return false
+        if (!guestDataAvailableLocked()) return false
+        return settingsRepository.guestClaimNoticeOwner(uid) != claim.ownerUid
     }
+
+    override suspend fun markGuestClaimNoticeSeen(uid: String) {
+        partitionState.awaitReady()
+        val claim = settingsRepository.guestClaim() ?: return
+        settingsRepository.markGuestClaimNoticeSeen(uid, claim.ownerUid)
+    }
+
+    override suspend fun importGuestInto(uid: String): GuestImportResult {
+        partitionState.awaitReady()
+        return guestImport.withLock {
+            val existing = settingsRepository.guestClaim()
+            if (existing != null && existing.ownerUid != uid) {
+                return@withLock GuestImportResult.CLAIMED_BY_OTHER
+            }
+            if (existing == null && !guestDataAvailableLocked()) {
+                return@withLock GuestImportResult.NOTHING_NEW
+            }
+
+            // A pending reservation is written first. It is not a successful
+            // claim: claimedAt stays null until every copy below commits.
+            val reservation = existing ?: settingsRepository.beginGuestClaim(uid)
+            if (reservation == null || reservation.ownerUid != uid) {
+                return@withLock GuestImportResult.CLAIMED_BY_OTHER
+            }
+
+            val imported = database.withTransaction {
+                val before = localRecordCount(uid)
+                database.completedGameDao().copyPartition(PartitionIds.GUEST, uid)
+                database.gameSessionDao().copyPartition(PartitionIds.GUEST, uid)
+                database.dailyPuzzleDao().copyPartition(PartitionIds.GUEST, uid)
+                (localRecordCount(uid) - before).coerceAtLeast(0)
+            }
+            settingsRepository.copyPartition(PartitionIds.GUEST, uid)
+            settingsRepository.completeGuestClaim(
+                uid = uid,
+                importedRecords = imported,
+                at = clock()
+            ) ?: return@withLock GuestImportResult.CLAIMED_BY_OTHER
+            settingsRepository.markGuestImportResolved(uid)
+
+            if (existing == null || imported > 0) {
+                GuestImportResult.IMPORTED
+            } else {
+                GuestImportResult.NOTHING_NEW
+            }
+        }
+    }
+
+    private suspend fun localRecordCount(owner: String): Int =
+        database.completedGameDao().countForOwner(owner) +
+            database.gameSessionDao().countForOwner(owner) +
+            database.dailyPuzzleDao().countForOwner(owner)
 
     override suspend fun markGuestImportResolved(uid: String) {
         settingsRepository.markGuestImportResolved(uid)

@@ -5,12 +5,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.paper.sudoku.SudokuApplication
-import com.paper.sudoku.data.auth.GoogleAuthRepository
 import com.paper.sudoku.data.auth.SignInCancelledException
+import com.paper.sudoku.data.cloud.AuthSession
 import com.paper.sudoku.data.cloud.CloudAccount
 import com.paper.sudoku.data.cloud.CloudSyncCoordinator
 import com.paper.sudoku.data.cloud.CloudSyncState
+import com.paper.sudoku.data.cloud.GuestClaimNotice
 import com.paper.sudoku.data.cloud.GuestImportPrompt
+import com.paper.sudoku.data.partition.PartitionIds
 import com.paper.sudoku.data.preferences.SettingsRepository
 import com.paper.sudoku.data.repository.AchievementsRepository
 import com.paper.sudoku.data.repository.StatisticsRepository
@@ -38,6 +40,8 @@ data class ProfileUiState(
     val syncState: CloudSyncState = CloudSyncState.SignedOut,
     /** A one-time consent request to copy guest progress into the account. */
     val guestImportPrompt: GuestImportPrompt? = null,
+    /** Informational notice for accounts that do not own the guest partition. */
+    val guestClaimNotice: GuestClaimNotice? = null,
     /** Sign-in specific message; sync status is shown separately. */
     val authError: String? = null
 )
@@ -54,7 +58,7 @@ class ProfileViewModel(
     private val statisticsRepository: StatisticsRepository,
     private val settingsRepository: SettingsRepository,
     private val achievementsRepository: AchievementsRepository,
-    private val authRepository: GoogleAuthRepository,
+    private val authRepository: AuthSession,
     private val cloudSync: CloudSyncCoordinator
 ) : ViewModel() {
 
@@ -73,9 +77,17 @@ class ProfileViewModel(
             authRepository.currentAccount.collect { account ->
                 val previousUid = _state.value.account?.uid
                 _state.update { it.copy(account = account) }
-                if (previousUid != account?.uid) {
-                    // Signing in or out selects a different local partition;
-                    // never leave the previous account's statistics visible.
+                // Account display updated; partition reload is driven by activePartition flow.
+            }
+        }
+        viewModelScope.launch {
+            cloudSync.activePartition.collect { activeOwner ->
+                // Reload only when the active partition owner actually changes.
+                // This runs after PartitionManager has switched the partition,
+                // avoiding the race where auth state fires before partition activation.
+                val previousUid = _state.value.account?.uid
+                val expectedUid = if (activeOwner == PartitionIds.GUEST) null else activeOwner
+                if (previousUid != expectedUid) {
                     reloadForActivePartition()
                 }
             }
@@ -88,6 +100,11 @@ class ProfileViewModel(
         viewModelScope.launch {
             cloudSync.guestImportPrompt.collect { prompt ->
                 _state.update { it.copy(guestImportPrompt = prompt) }
+            }
+        }
+        viewModelScope.launch {
+            cloudSync.guestClaimNotice.collect { notice ->
+                _state.update { it.copy(guestClaimNotice = notice) }
             }
         }
         refresh()
@@ -157,9 +174,8 @@ class ProfileViewModel(
         viewModelScope.launch {
             authRepository.signOut(context)
             _state.update { it.copy(authError = null) }
-            // The profile and statistics now belong to the guest partition;
-            // reload so no signed-in account data remains on screen.
-            reloadForActivePartition()
+            // Partition reload is driven by the activePartition flow observer,
+            // which fires after PartitionManager switches to the guest partition.
         }
     }
 
@@ -179,6 +195,11 @@ class ProfileViewModel(
     /** Keeps guest progress separate from the newly signed-in account. */
     fun keepGuestSeparate() {
         cloudSync.keepGuestSeparate()
+    }
+
+    /** Dismisses the informational guest-ownership notice. */
+    fun dismissGuestClaimNotice() {
+        cloudSync.dismissGuestClaimNotice()
     }
 
     private fun reloadForActivePartition() {

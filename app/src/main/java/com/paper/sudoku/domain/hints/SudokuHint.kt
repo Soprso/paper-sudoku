@@ -1,5 +1,7 @@
 package com.paper.sudoku.domain.hints
 
+import com.paper.sudoku.domain.model.Difficulty
+
 /**
  * Pure, UI-independent models for the educational hint system.
  *
@@ -19,7 +21,19 @@ enum class HintTechnique(val displayName: String) {
     POINTING_TRIPLE("Pointing Triple"),
     BOX_LINE_REDUCTION("Box-Line Reduction"),
     NAKED_TRIPLE("Naked Triple"),
-    HIDDEN_TRIPLE("Hidden Triple")
+    HIDDEN_TRIPLE("Hidden Triple"),
+    X_WING("X-Wing"),
+    SWORDFISH("Swordfish"),
+    XY_WING("XY-Wing");
+
+    val difficulty: Difficulty
+        get() = when (this) {
+            LAST_REMAINING_CELL, NAKED_SINGLE, HIDDEN_SINGLE -> Difficulty.EASY
+            NAKED_PAIR, HIDDEN_PAIR -> Difficulty.MEDIUM
+            POINTING_PAIR, POINTING_TRIPLE, BOX_LINE_REDUCTION, NAKED_TRIPLE,
+            HIDDEN_TRIPLE -> Difficulty.HARD
+            X_WING, SWORDFISH, XY_WING -> Difficulty.DIABOLICAL
+        }
 }
 
 /** The kind of Sudoku unit a deduction refers to. */
@@ -58,8 +72,7 @@ data class HintUnit(
         }
 
     /** The nine cell indices that make up this unit. */
-    val cells: List<Int>
-        get() = when (type) {
+    val cells: List<Int> = when (type) {
             HintUnitType.ROW -> (0 until 9).map { index * 9 + it }
             HintUnitType.COLUMN -> (0 until 9).map { it * 9 + index }
             HintUnitType.BOX -> {
@@ -77,7 +90,8 @@ data class HintUnit(
 
     companion object {
         /** All 27 units in a stable order: rows, then columns, then boxes. */
-        fun all(): List<HintUnit> = buildList(27) {
+        fun all(): List<HintUnit> = units
+        private val units = buildList(27) {
             for (row in 0..8) add(HintUnit(HintUnitType.ROW, row))
             for (column in 0..8) add(HintUnit(HintUnitType.COLUMN, column))
             for (box in 0..8) add(HintUnit(HintUnitType.BOX, box))
@@ -101,7 +115,15 @@ data class HintPresentation(
     val reasoning: String,
     /** Level 4: states the answer. */
     val answer: String
-)
+) {
+    fun textAt(level: Int): String = when (level) {
+        1 -> gentle
+        2 -> technique
+        3 -> reasoning
+        4 -> answer
+        else -> error("Invalid hint step $level")
+    }
+}
 
 /**
  * Beginner-friendly display name for a cell index.
@@ -210,7 +232,9 @@ sealed interface SudokuHint {
         override val presentation: HintPresentation,
         override val targetLabel: String = cellDisplayNames(
             eliminations.map { it.index }
-        )
+        ),
+        val patternDigits: Set<Int> = emptySet(),
+        val pivot: Int? = null
     ) : SudokuHint {
         init {
             require(eliminations.isNotEmpty()) {
@@ -265,6 +289,7 @@ enum class HintUnavailableReason {
     BOARD_FULL_WITH_ERRORS,
     /** A row, column or box contains duplicate numbers. */
     CONFLICTING_ENTRIES,
+    INCORRECT_ENTRY,
     /** The board is valid and unfinished, but no supported technique applies. */
     NO_DEDUCTION
 }

@@ -4,8 +4,9 @@ package com.paper.sudoku.domain.hints
  * Deterministic, offline Sudoku hint engine.
  *
  * Stage 1: Last Remaining Cell, Naked Single, Hidden Single
- * Stage 2: Pointing Pair, Naked Pair, Hidden Pair
- * Stage 3: Pointing Triple, Box-Line Reduction, Naked Triple, Hidden Triple
+ * Stage 2: Naked Pair, Hidden Pair
+ * Stage 3: Pointing Pair/Triple, Box-Line Reduction, Naked Triple, Hidden Triple
+ * Stage 4: X-Wing, Swordfish, XY-Wing
  *
  * Every hint is derived from candidate analysis on the player's current board.
  * When no supported technique applies, the engine says so instead of guessing.
@@ -22,7 +23,7 @@ class SudokuHintEngine(
         preferredCell: Int? = null
     ): HintResult {
         if (board.isFull) {
-            return if (board.isSolved()) {
+            return if (board.isSolved() && !hasConflicts(board.values)) {
                 HintResult.Unavailable(
                     HintUnavailableReason.BOARD_COMPLETED,
                     "This page is already complete. Nothing left to solve."
@@ -42,6 +43,21 @@ class SudokuHintEngine(
             )
         }
 
+        if (board.incorrectIndices.isNotEmpty()) {
+            return HintResult.Unavailable(
+                HintUnavailableReason.INCORRECT_ENTRY,
+                "Check ${cellDisplayName(board.incorrectIndices.first())}. Erase the incorrect entry before looking for a logical step."
+            )
+        }
+        if (board.solution.any { it !in 1..9 } || hasConflicts(board.solution) ||
+            eliminatedCandidates.any { (cell, digits) ->
+                cell !in 0..80 || board.isFilled(cell) || board.solution[cell] in digits ||
+                    digits.any { it !in 1..9 }
+            }
+        ) return HintResult.Unavailable(
+            HintUnavailableReason.CONFLICTING_ENTRIES,
+            "The board and its candidate information are inconsistent. I can't verify a step."
+        )
         val analyzer = SudokuCandidateAnalyzer(board, eliminatedCandidates)
 
         val deduction = registry.findHint(board, analyzer, preferredCell)
@@ -54,15 +70,8 @@ class SudokuHintEngine(
                 is EliminationDeduction -> HintResult.HintAvailable(toEliminationHint(ded))
             }
         } ?: run {
-            val incorrect = board.incorrectIndices
-            val message = buildString {
-                append("I can't find a supported hint technique on this board. ")
-                if (incorrect.isNotEmpty()) {
-                    append("There are also incorrect entries on the board; correcting them may reveal a simpler step. ")
-                }
-                append("A more advanced technique may be needed, and I won't guess.")
-            }
-            HintResult.Unavailable(HintUnavailableReason.NO_DEDUCTION, message)
+            HintResult.Unavailable(HintUnavailableReason.NO_DEDUCTION,
+                "I can't find a supported logical step on this board. I won't guess.")
         }
     }
 
@@ -72,8 +81,7 @@ class SudokuHintEngine(
 
     /**
      * The deduction must agree with the puzzle's unique solution. This is a
-     * guard against ever presenting a fabricated or contradictory answer; if it
-     * ever failed we would silently fall through to the next technique.
+     * guard against presenting a contradictory answer.
      */
     private fun isVerified(deduction: PlacementDeduction, board: HintBoard): Boolean =
         SudokuHintVerification.verifyPlacement(
@@ -111,7 +119,7 @@ class SudokuHintEngine(
                     technique = "This is a Last Remaining Cell. ${unit.title} has only one empty " +
                         "cell, so only one number is missing.",
                     reasoning = "Look at $cellName. ${unit.title} already contains $values. " +
-                        "The only number missing from ${unit.title} is $answer, so $cellName must be $answer.",
+                        "Which digit from 1 to 9 is missing?",
                     answer = "I've placed $answer in $cellName. ${unit.title} is now complete."
                 )
             }
@@ -122,14 +130,16 @@ class SudokuHintEngine(
                         deduction.columnValues +
                         deduction.boxValues
                     ).sorted()
+                val earlier = (1..9).filter { it !in ruledOut && it != answer }
                 HintPresentation(
                     gentle = "Take a closer look at ${focusUnit?.title ?: "the board"}. " +
                         "One cell there has only one possible number left.",
-                    technique = "This is a Naked Single. That cell's row, column and 3×3 box " +
-                        "already rule out eight numbers, so only one candidate remains.",
-                    reasoning = "Look at $cellName. Its row, column and 3×3 box together contain " +
-                        "${formatDigits(ruledOut)}. That rules out every other number, so $answer " +
-                        "is the only candidate left.",
+                    technique = "This is a Naked Single. Count the candidates left after applying " +
+                        "the row, column, box and any earlier eliminations.",
+                    reasoning = "Look at $cellName. Its row, column and box together contain " +
+                        "${formatDigits(ruledOut)}. " +
+                        (if (earlier.isEmpty()) "" else "Earlier steps ruled out ${formatDigits(earlier)}. ") +
+                        "Only one digit remains.",
                     answer = "I've placed $answer in $cellName."
                 )
             }
@@ -140,10 +150,12 @@ class SudokuHintEngine(
                 // answer, so the explanation stays complete without repeating a
                 // near-identical sentence for every cell.
                 val blockedByUnit = LinkedHashMap<HintUnit, MutableList<Int>>()
+                val earlier = mutableListOf<Int>()
                 for (other in analyzer.unitEmptyCells(unit)) {
                     if (other == target) continue
-                    val reason = analyzer.exclusionReason(other, answer) ?: continue
-                    blockedByUnit.getOrPut(reason) { mutableListOf() }.add(other)
+                    val reason = analyzer.exclusionReason(other, answer)
+                    if (reason == null) earlier.add(other)
+                    else blockedByUnit.getOrPut(reason) { mutableListOf() }.add(other)
                 }
                 val evidence = if (blockedByUnit.isEmpty()) {
                     "Every other empty cell in ${unit.title} is already blocked for $answer."
@@ -155,10 +167,10 @@ class SudokuHintEngine(
                 }
                 HintPresentation(
                     gentle = "Take a closer look at ${unit.title}. One number has only one possible place left.",
-                    technique = "This is a Hidden Single. In ${unit.title}, every empty cell except one " +
-                        "is already blocked for $answer, so $answer can go in only one cell.",
+                    technique = "This is a Hidden Single. In ${unit.title}, check where each missing digit can go.",
                     reasoning = "Look at $cellName. In ${unit.title}, $answer has only one possible cell. " +
-                        "$evidence So $cellName must be $answer.",
+                        evidence + if (earlier.isEmpty()) "" else
+                        " Earlier eliminations rule it out at ${cellDisplayNames(earlier)}.",
                     answer = "I've placed $answer in $cellName."
                 )
             }
@@ -240,15 +252,15 @@ class SudokuHintEngine(
             HintTechnique.HIDDEN_TRIPLE -> HintPresentation(
                 gentle = "Three numbers in ${unit.title} have only three possible cells between " +
                     "them. Take a closer look.",
-                technique = "This is a Hidden Triple. In ${unit.title}, $digitPhrase can each go in " +
-                    "only the same three cells: $patternNames. Those cells may also contain other " +
+                technique = "This is a Hidden Triple. In ${unit.title}, the only possible positions " +
+                    "for $digitPhrase together are $patternNames. Those cells may also contain other " +
                     "candidates, but $digitPhrase must end up in them, so the other candidates there " +
                     "can be removed.",
                 reasoning = "In ${unit.title}, $digitPhrase can appear only in $patternNames. " +
                     "That means those three cells must hold $digitPhrase, so every other candidate " +
                     "in them can be removed.",
-                answer = "$removalSentence Keep $digitPhrase in $patternNames. We don't yet know " +
-                    "which cell gets which number."
+                answer = "$removalSentence Keep $digitPhrase as the only possibilities across " +
+                    "those three cells. Don't add any new candidates."
             )
 
             HintTechnique.POINTING_PAIR -> {
@@ -309,10 +321,40 @@ class SudokuHintEngine(
                 )
             }
 
+            HintTechnique.X_WING, HintTechnique.SWORDFISH -> {
+                val size = deduction.patternUnits.size / 2
+                val bases = deduction.patternUnits.take(size).joinToString(" and ") { it.title }
+                val covers = deduction.patternUnits.drop(size).joinToString(" and ") { it.title }
+                HintPresentation(
+                    gentle = "Compare the candidate positions along $bases.",
+                    technique = "${deduction.technique.displayName}: look for $candidate in the highlighted cells.",
+                    reasoning = "In $bases, $digitPhrase can only appear where they cross $covers. " +
+                        "Each of the $size lines needs one $digitPhrase, and no two can use the same crossing line. " +
+                        "That reserves all $size crossing lines for the pattern.",
+                    answer = removalSentence
+                )
+            }
+            HintTechnique.XY_WING -> {
+                val pivot = requireNotNull(deduction.pivot)
+                val wings = deduction.patternIndices - pivot
+                val xy = deduction.candidateEvidence.getValue(pivot)
+                val cases = wings.joinToString(" ") { wing ->
+                    val link = (deduction.candidateEvidence.getValue(wing) intersect xy).single()
+                    "If the pivot is $link, ${cellDisplayName(wing)} must be $digitPhrase."
+                }
+                HintPresentation(
+                    gentle = "Look for three linked cells with two candidates each in the highlighted area.",
+                    technique = "This is an XY-Wing. The pivot at ${cellDisplayName(pivot)} sees both wing cells.",
+                    reasoning = "The pivot can only be ${xy.sorted().joinToString(" or ")}. $cases " +
+                        "Any cell that sees both wings therefore cannot be $digitPhrase.",
+                    answer = removalSentence
+                )
+            }
             else -> error("EliminationDeduction cannot carry ${deduction.technique}.")
         }
 
         val targetLabel = when (deduction.technique) {
+            HintTechnique.X_WING, HintTechnique.SWORDFISH, HintTechnique.XY_WING,
             HintTechnique.NAKED_PAIR, HintTechnique.NAKED_TRIPLE ->
                 "Remove candidates from ${cellCount(deduction.eliminations.size)}"
             HintTechnique.HIDDEN_PAIR, HintTechnique.HIDDEN_TRIPLE ->
@@ -328,7 +370,7 @@ class SudokuHintEngine(
             // Show both the source line and the box that loses candidates.
             listOf(unit, requireNotNull(boxUnit))
         } else {
-            listOf(unit)
+            deduction.patternUnits
         }
 
         return SudokuHint.Elimination(
@@ -339,7 +381,9 @@ class SudokuHintEngine(
             focusIndices = focusUnits.flatMap { it.cells }.toSet(),
             patternIndices = deduction.patternIndices,
             presentation = presentation,
-            targetLabel = targetLabel
+            targetLabel = targetLabel,
+            patternDigits = deduction.pairDigits,
+            pivot = deduction.pivot
         )
     }
 

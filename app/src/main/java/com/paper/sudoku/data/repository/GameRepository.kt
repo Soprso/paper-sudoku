@@ -6,6 +6,7 @@ import com.paper.sudoku.data.entity.CompletedGameEntity
 import com.paper.sudoku.data.entity.GameSessionEntity
 import com.paper.sudoku.data.partition.PartitionIds
 import com.paper.sudoku.data.partition.PartitionState
+import com.paper.sudoku.domain.engine.SudokuSolver
 import com.paper.sudoku.domain.engine.SudokuValidator
 import com.paper.sudoku.domain.game.ScoringConfig
 import com.paper.sudoku.domain.model.CompletionResult
@@ -15,6 +16,8 @@ import com.paper.sudoku.domain.model.GameSnapshot
 import com.paper.sudoku.domain.model.GameStatus
 import com.paper.sudoku.domain.model.SudokuBoard
 import com.paper.sudoku.domain.model.SudokuPuzzle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
 data class StoredGame(
@@ -171,6 +174,18 @@ class GameRepository(
         var quarantined = false
         if (existing != null) {
             val restored = restore(existing)
+            // Cloud restore can supply an older generator's session without its puzzle
+            // table row. Resume its own verified grid, never transplant moves onto v2.
+            if (restored != null && restored.puzzle.initial != puzzle.initial &&
+                (mode == GameMode.LEVEL || mode == GameMode.DAILY) &&
+                existing.mode == mode.name && existing.difficulty == puzzle.difficulty.name &&
+                existing.level == puzzle.level && restored.puzzle.dailyDate == puzzle.dailyDate &&
+                (existing.status == GameStatus.IN_PROGRESS.name ||
+                    existing.status == GameStatus.COMPLETED.name) &&
+                withContext(Dispatchers.Default) { SudokuSolver.hasUniqueSolution(restored.puzzle.initial) }
+            ) {
+                return restored
+            }
             if (restored != null && samePuzzle(restored.puzzle, puzzle)) {
                 // A Shop replay always clears the existing attempt and starts
                 // again from the original givens. The permanent completion row

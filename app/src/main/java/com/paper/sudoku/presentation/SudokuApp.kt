@@ -207,7 +207,8 @@ fun SudokuApp(app: SudokuApplication) {
                         onSignOut = viewModel::signOut,
                         onRetrySync = viewModel::retrySync,
                         onImportGuestProgress = viewModel::importGuestProgress,
-                        onKeepGuestSeparate = viewModel::keepGuestSeparate
+                        onKeepGuestSeparate = viewModel::keepGuestSeparate,
+                        onDismissGuestClaimNotice = viewModel::dismissGuestClaimNotice
                     )
                 }
 

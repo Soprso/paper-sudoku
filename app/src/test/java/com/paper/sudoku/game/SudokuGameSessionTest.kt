@@ -8,6 +8,10 @@ import org.junit.Test
 import com.paper.sudoku.TestPuzzles
 import com.paper.sudoku.domain.game.SudokuGameSession
 import com.paper.sudoku.domain.game.ScoreEventType
+import com.paper.sudoku.domain.hints.HintBoard
+import com.paper.sudoku.domain.hints.HintResult
+import com.paper.sudoku.domain.hints.SudokuHint
+import com.paper.sudoku.domain.hints.SudokuHintEngine
 
 class SudokuGameSessionTest {
     @Test
@@ -34,7 +38,10 @@ class SudokuGameSessionTest {
         assertTrue(notes.togglePencilNote(4).scoreEvents.isEmpty())
 
         val hint = SudokuGameSession(TestPuzzles.easyPuzzle)
-        val hinted = hint.useHint(2)
+        val board = HintBoard(hint.snapshot().grid, TestPuzzles.solvedBoard.values)
+        val result = SudokuHintEngine().findHint(board) as HintResult.HintAvailable
+        val hinted = hint.useHint(result.hint as SudokuHint.Placement)
+        assertTrue(hinted.changed)
         assertTrue(hinted.scoreEvents.none { it.type == ScoreEventType.CORRECT_ENTRY })
     }
 
