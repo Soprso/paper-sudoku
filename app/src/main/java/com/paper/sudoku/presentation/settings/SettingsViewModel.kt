@@ -3,6 +3,7 @@ package com.paper.sudoku.presentation.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.paper.sudoku.SudokuApplication
+import com.paper.sudoku.data.cloud.CloudSyncCoordinator
 import com.paper.sudoku.data.preferences.SettingsRepository
 import com.paper.sudoku.data.repository.StatisticsRepository
 import com.paper.sudoku.domain.model.AppSettings
@@ -16,7 +17,8 @@ import kotlinx.coroutines.launch
 
 class SettingsViewModel(
     private val settingsRepository: SettingsRepository,
-    private val statisticsRepository: StatisticsRepository
+    private val statisticsRepository: StatisticsRepository,
+    private val cloudSync: CloudSyncCoordinator
 ) : ViewModel() {
 
     val settings: StateFlow<AppSettings> = settingsRepository.settings.stateIn(
@@ -57,6 +59,9 @@ class SettingsViewModel(
             _isResetting.value = true
             try {
                 statisticsRepository.clearStatistics()
+                // A deliberate reset must also apply to the optional cloud
+                // backup, otherwise the next merge would restore the rows.
+                runCatching { cloudSync.clearCloudProgress() }
                 _message.value = "Statistics have been reset."
             } catch (error: Exception) {
                 _message.value = error.message ?: "Statistics could not be reset."
@@ -72,9 +77,11 @@ class SettingsViewModel(
 
     private fun request(block: suspend () -> Unit) {
         viewModelScope.launch {
-            runCatching { block() }.onFailure {
-                _message.value = it.message ?: "This setting could not be saved."
-            }
+            runCatching { block() }
+                .onSuccess { cloudSync.requestSync() }
+                .onFailure {
+                    _message.value = it.message ?: "This setting could not be saved."
+                }
         }
     }
 
@@ -82,7 +89,11 @@ class SettingsViewModel(
         fun factory(app: SudokuApplication): androidx.lifecycle.ViewModelProvider.Factory = object : androidx.lifecycle.ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return SettingsViewModel(app.settingsRepository, app.statisticsRepository) as T
+                return SettingsViewModel(
+                    app.settingsRepository,
+                    app.statisticsRepository,
+                    app.cloudSync
+                ) as T
             }
         }
     }

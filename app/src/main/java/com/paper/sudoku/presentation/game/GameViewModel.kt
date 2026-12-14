@@ -222,7 +222,12 @@ class GameViewModel(
     private val achievementsRepository: AchievementsRepository,
     private val settingsRepository: SettingsRepository,
     private val savedStateHandle: SavedStateHandle,
-    private val applicationScope: CoroutineScope
+    private val applicationScope: CoroutineScope,
+    /**
+     * Optional hook used to request a background cloud merge after a local
+     * save. It is ignored when signed out and never blocks gameplay.
+     */
+    private val onCloudSyncRequested: (Boolean) -> Unit = {}
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(GameUiState())
@@ -1188,6 +1193,9 @@ class GameViewModel(
                 if (unlocked != null) {
                     _state.update { it.copy(achievementUnlock = unlocked) }
                 }
+                // A completed puzzle changes scores, levels, streaks and
+                // achievements, so back it up promptly when signed in.
+                onCloudSyncRequested(true)
             } catch (error: Exception) {
                 completionStarted = false
                 _state.update {
@@ -1249,6 +1257,9 @@ class GameViewModel(
                 val entity = gameRepository.saveProgress(stored, snapshot, elapsed)
                 storedGame = stored.copy(entity = entity, snapshot = snapshot, elapsedMillis = elapsed)
                 noteSaveSuccess()
+                // Unfinished progress is backed up in the background. The merge
+                // is coalesced, so periodic autosaves never flood Firestore.
+                onCloudSyncRequested(false)
             } catch (_: Exception) {
                 // A transient save failure should never interrupt play. The next
                 // save/stop will retry with the latest board; consecutive failures

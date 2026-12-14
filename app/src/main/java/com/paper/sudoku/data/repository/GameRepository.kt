@@ -4,6 +4,8 @@ import androidx.room.withTransaction
 import com.paper.sudoku.data.database.AppDatabase
 import com.paper.sudoku.data.entity.CompletedGameEntity
 import com.paper.sudoku.data.entity.GameSessionEntity
+import com.paper.sudoku.data.partition.PartitionIds
+import com.paper.sudoku.data.partition.PartitionState
 import com.paper.sudoku.domain.engine.SudokuValidator
 import com.paper.sudoku.domain.game.ScoringConfig
 import com.paper.sudoku.domain.model.CompletionResult
@@ -40,19 +42,39 @@ data class StoredGame(
  */
 class GameRepository(
     private val database: AppDatabase,
-    private val clock: () -> Long = System::currentTimeMillis
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val partitionState: PartitionState = PartitionState.readyGuest()
 ) {
     private val sessionDao = database.gameSessionDao()
     private val completedDao = database.completedGameDao()
     private val dailyDao = database.dailyPuzzleDao()
 
-    suspend fun getSessionByKey(key: String): GameSessionEntity? = sessionDao.getByKey(key)
+    /**
+     * The partition that should receive this operation. It is captured once per
+     * call so a sign-out mid-write cannot redirect an already-started action.
+     */
+    private suspend fun owner(): String {
+        partitionState.awaitReady()
+        return partitionState.current
+    }
+
+    suspend fun getSessionByKey(key: String): GameSessionEntity? =
+        sessionDao.getByKeyForOwner(key, owner())
+
+    /**
+     * The permanent completion record for a puzzle identity, if any.
+     *
+     * Completion history is authoritative for "solved" state: a restored
+     * device may have the completion row before (or without) a session row.
+     */
+    suspend fun getCompletion(sessionKey: String): CompletedGameEntity? =
+        completedDao.getBySessionKeyForOwner(sessionKey, owner())
 
     suspend fun getLatestActiveNonDaily(): GameSessionEntity? =
-        sessionDao.getLatestActiveNonDaily()
+        sessionDao.getLatestActiveNonDailyForOwner(owner())
 
     suspend fun getActiveSessionByDifficulty(difficulty: Difficulty): GameSessionEntity? =
-        sessionDao.getActiveSessionByDifficulty(difficulty.name)
+        sessionDao.getActiveSessionByDifficultyForOwner(difficulty.name, owner())
 
     /**
      * The givens of every curated Shop challenge that has at least one
@@ -63,7 +85,7 @@ class GameRepository(
      * for replay or the app is restarted.
      */
     suspend fun completedShopGrids(): Set<String> =
-        completedDao.completedShopSessionKeys()
+        completedDao.completedShopSessionKeysForOwner(owner())
             .mapNotNullTo(LinkedHashSet()) { key ->
                 key.removePrefix(SHOP_SESSION_PREFIX).takeIf { it.length == 81 }
             }
@@ -76,51 +98,53 @@ class GameRepository(
      */
     suspend fun backfillLegacyScores(): Int = database.withTransaction {
         var repaired = 0
-        for (game in completedDao.getAll()) {
-            if (game.score != 0 && game.finalScore != 0) continue
-            val initialGrid = game.originalGrid ?: continue
-            val completedGrid = game.completedGrid ?: continue
-            if (initialGrid.length != 81 || completedGrid.length != 81) continue
-            val baseScore = ScoringConfig.scoreFullyCompletedGame(initialGrid, game.hintsUsed)
-            if (baseScore <= 0) continue
-            val difficulty = Difficulty.fromStorage(game.difficulty)
-            val multiplier = ScoringConfig.multiplierFor(difficulty)
-            val adjustedScore = ScoringConfig.finalBoardScore(baseScore, difficulty)
-            val manualEntryPoints =
-                (initialGrid.count { it == '0' } - game.hintsUsed.coerceAtLeast(0))
-                    .coerceAtLeast(0) * ScoringConfig.CORRECT_ENTRY
-            val rowPoints = 9 * ScoringConfig.ROW_COMPLETION
-            val columnPoints = 9 * ScoringConfig.COLUMN_COMPLETION
-            val boxPoints = 9 * ScoringConfig.SUBGRID_COMPLETION
-            val puzzlePoints = ScoringConfig.PUZZLE_COMPLETION
+        for (owner in completedDao.distinctOwners()) {
+            for (game in completedDao.getAllForOwner(owner)) {
+                if (game.score != 0 && game.finalScore != 0) continue
+                val initialGrid = game.originalGrid ?: continue
+                val completedGrid = game.completedGrid ?: continue
+                if (initialGrid.length != 81 || completedGrid.length != 81) continue
+                val baseScore = ScoringConfig.scoreFullyCompletedGame(initialGrid, game.hintsUsed)
+                if (baseScore <= 0) continue
+                val difficulty = Difficulty.fromStorage(game.difficulty)
+                val multiplier = ScoringConfig.multiplierFor(difficulty)
+                val adjustedScore = ScoringConfig.finalBoardScore(baseScore, difficulty)
+                val manualEntryPoints =
+                    (initialGrid.count { it == '0' } - game.hintsUsed.coerceAtLeast(0))
+                        .coerceAtLeast(0) * ScoringConfig.CORRECT_ENTRY
+                val rowPoints = 9 * ScoringConfig.ROW_COMPLETION
+                val columnPoints = 9 * ScoringConfig.COLUMN_COMPLETION
+                val boxPoints = 9 * ScoringConfig.SUBGRID_COMPLETION
+                val puzzlePoints = ScoringConfig.PUZZLE_COMPLETION
 
-            completedDao.update(
-                game.copy(
-                    score = adjustedScore,
-                    manualEntryPoints = manualEntryPoints,
-                    rowBonusPoints = rowPoints,
-                    columnBonusPoints = columnPoints,
-                    boxBonusPoints = boxPoints,
-                    puzzleCompletionBonus = puzzlePoints,
-                    difficultyMultiplier = multiplier,
-                    finalScore = adjustedScore
-                )
-            )
-            sessionDao.getByKey(game.sessionKey)?.let { session ->
-                if (session.score == 0) {
-                    sessionDao.update(
-                        session.copy(
-                            score = adjustedScore,
-                            manualEntryPoints = manualEntryPoints,
-                            rowBonusPoints = rowPoints,
-                            columnBonusPoints = columnPoints,
-                            boxBonusPoints = boxPoints,
-                            puzzleCompletionBonus = puzzlePoints
-                        )
+                completedDao.update(
+                    game.copy(
+                        score = adjustedScore,
+                        manualEntryPoints = manualEntryPoints,
+                        rowBonusPoints = rowPoints,
+                        columnBonusPoints = columnPoints,
+                        boxBonusPoints = boxPoints,
+                        puzzleCompletionBonus = puzzlePoints,
+                        difficultyMultiplier = multiplier,
+                        finalScore = adjustedScore
                     )
+                )
+                sessionDao.getByKeyForOwner(game.sessionKey, owner)?.let { session ->
+                    if (session.score == 0) {
+                        sessionDao.update(
+                            session.copy(
+                                score = adjustedScore,
+                                manualEntryPoints = manualEntryPoints,
+                                rowBonusPoints = rowPoints,
+                                columnBonusPoints = columnPoints,
+                                boxBonusPoints = boxPoints,
+                                puzzleCompletionBonus = puzzlePoints
+                            )
+                        )
+                    }
                 }
+                repaired++
             }
-            repaired++
         }
         repaired
     }
@@ -130,6 +154,7 @@ class GameRepository(
         mode: GameMode,
         replay: Boolean = false
     ): StoredGame {
+        val owner = owner()
         val key = when (mode) {
             GameMode.DAILY -> {
                 val date = requireNotNull(puzzle.dailyDate) { "Daily puzzle is missing its date." }
@@ -141,7 +166,7 @@ class GameRepository(
             GameMode.SHOP -> shopSessionKey(puzzle)
         }
 
-        val existing = sessionDao.getByKey(key)
+        val existing = sessionDao.getByKeyForOwner(key, owner)
         var isNew = false
         var quarantined = false
         if (existing != null) {
@@ -172,7 +197,7 @@ class GameRepository(
         }
 
         if (mode == GameMode.REPLAY && puzzle.sourceId > 0) {
-            val activeReplay = sessionDao.getActiveReplay(puzzle.sourceId)
+            val activeReplay = sessionDao.getActiveReplayForOwner(puzzle.sourceId, owner)
             if (activeReplay != null) {
                 val restored = restore(activeReplay)
                 if (restored != null && samePuzzle(restored.puzzle, puzzle)) {
@@ -186,10 +211,11 @@ class GameRepository(
             }
         }
 
-        val entity = newSessionEntity(key, puzzle, mode)
+        val entity = newSessionEntity(owner, key, puzzle, mode)
         val inserted = sessionDao.insertIfAbsent(entity)
         val storedEntity = if (inserted == -1L) {
-            sessionDao.getByKey(key) ?: error("Session row disappeared after insert.")
+            sessionDao.getByKeyForOwner(key, owner)
+                ?: error("Session row disappeared after insert.")
         } else {
             isNew = true
             entity.copy(id = inserted)
@@ -204,6 +230,10 @@ class GameRepository(
         snapshot: GameSnapshot,
         elapsedMillis: Long
     ): GameSessionEntity {
+        val partition = owner()
+        // A sign-out/account switch invalidates an already-open game. Never
+        // write that attempt into the newly active account's partition.
+        if (stored.entity.ownerUid != partition) return stored.entity
         val now = clock()
         val entity = stored.entity.copy(
             playerGrid = snapshot.grid.joinToString(""),
@@ -237,20 +267,26 @@ class GameRepository(
         elapsedMillis: Long,
         finalScore: Int = snapshot.score
     ): CompletionResult {
+        val partition = owner()
+        check(stored.entity.ownerUid == partition) {
+            "This attempt belongs to a different local account partition."
+        }
         val completedAt = clock()
         val baseScore = finalScore
         val multiplier = ScoringConfig.multiplierFor(stored.puzzle.difficulty)
         val adjustedScore = ScoringConfig.finalBoardScore(baseScore, stored.puzzle.difficulty)
         return database.withTransaction {
-            val fresh = sessionDao.getByKey(stored.entity.sessionKey) ?: stored.entity
-            val previousBest = completedDao.getAll()
+            val fresh = sessionDao.getByKeyForOwner(stored.entity.sessionKey, partition)
+                ?: stored.entity
+            val previousBest = completedDao.getAllForOwner(partition)
                 .filter {
                     it.difficulty == stored.puzzle.difficulty.name &&
                         it.sessionKey != fresh.sessionKey
                 }
                 .minOfOrNull { it.durationMillis }
 
-            val alreadyCompleted = completedDao.getBySessionKey(fresh.sessionKey)
+            val alreadyCompleted =
+                completedDao.getBySessionKeyForOwner(fresh.sessionKey, partition)
             if (alreadyCompleted != null) {
                 if (alreadyCompleted.score == 0 && adjustedScore > 0) {
                     completedDao.update(
@@ -309,6 +345,7 @@ class GameRepository(
             val completedGridString = snapshot.grid.joinToString("")
             completedDao.insertIfAbsent(
                 CompletedGameEntity(
+                    ownerUid = partition,
                     sessionKey = fresh.sessionKey,
                     puzzleId = fresh.puzzleId,
                     difficulty = fresh.difficulty,
@@ -334,7 +371,12 @@ class GameRepository(
             )
 
             fresh.dailyDate?.let { date ->
-                dailyDao.markCompleted(date, completedAt, elapsedMillis.coerceAtLeast(0))
+                dailyDao.markCompletedForOwner(
+                    date,
+                    partition,
+                    completedAt,
+                    elapsedMillis.coerceAtLeast(0)
+                )
             }
 
             CompletionResult(
@@ -346,9 +388,11 @@ class GameRepository(
         }
     }
 
-    suspend fun reset(stored: StoredGame): StoredGame = reset(stored.entity, stored.puzzle)
+    suspend fun reset(stored: StoredGame): StoredGame =
+        if (stored.entity.ownerUid != owner()) stored else reset(stored.entity, stored.puzzle)
 
     suspend fun updateStatus(stored: StoredGame, status: GameStatus, elapsedMillis: Long) {
+        if (stored.entity.ownerUid != owner()) return
         sessionDao.update(
             stored.entity.copy(
                 status = status.name,
@@ -393,12 +437,14 @@ class GameRepository(
     }
 
     private fun newSessionEntity(
+        owner: String,
         key: String,
         puzzle: SudokuPuzzle,
         mode: GameMode
     ): GameSessionEntity {
         val now = clock()
         return GameSessionEntity(
+            ownerUid = owner,
             sessionKey = key,
             mode = mode.name,
             puzzleId = puzzle.sourceId.takeIf { it > 0 },

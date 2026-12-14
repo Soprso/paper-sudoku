@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteFullException
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.paper.sudoku.SudokuApplication
+import com.paper.sudoku.data.entity.CompletedGameEntity
 import com.paper.sudoku.data.entity.GameSessionEntity
 import com.paper.sudoku.data.preferences.SettingsRepository
 import com.paper.sudoku.data.repository.GameRepository
@@ -22,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -195,6 +197,17 @@ class HomeViewModel(
         refresh(force = true)
         viewModelScope.launch { evaluateDailyPrompt() }
         viewModelScope.launch {
+            // A sign-in or sign-out switches the local partition. Reload the
+            // whole Home surface so the previous account's progress is never
+            // shown for the new owner.
+            settingsRepository.activePartition.drop(1).collect {
+                dailyPromptActive = false
+                interruptionNoticeDismissed = false
+                refresh(force = true)
+                evaluateDailyPrompt()
+            }
+        }
+        viewModelScope.launch {
             while (isActive) {
                 delay(60_000)
                 if (LocalDate.now() != _state.value.date) {
@@ -221,7 +234,13 @@ class HomeViewModel(
                 val dailyPuzzle = puzzleRepository.getOrCreateDailyPuzzle(today)
                 val dailyKey = GameRepository.dailySessionKey(today)
                 val dailySession = gameRepository.getSessionByKey(dailyKey)
-                val daily = buildDailyUi(dailyPuzzle.difficulty, dailySession, dailyKey)
+                val dailyCompletion = gameRepository.getCompletion(dailyKey)
+                val daily = buildDailyUi(
+                    difficulty = dailyPuzzle.difficulty,
+                    session = dailySession,
+                    sessionKey = dailyKey,
+                    completion = dailyCompletion
+                )
 
                 val levels = Difficulty.entries.associateWith { difficulty ->
                     LevelUi(statisticsRepository.levelProgress(difficulty))
@@ -285,9 +304,10 @@ class HomeViewModel(
     }
 
     private suspend fun isDailyPuzzleCompleted(today: LocalDate): Boolean {
-        val session = gameRepository.getSessionByKey(GameRepository.dailySessionKey(today))
+        val key = GameRepository.dailySessionKey(today)
+        val session = gameRepository.getSessionByKey(key)
         val status = session?.status?.let { runCatching { GameStatus.valueOf(it) }.getOrNull() }
-        return status == GameStatus.COMPLETED
+        return status == GameStatus.COMPLETED || gameRepository.getCompletion(key) != null
     }
 
     /** Hides the invitation without navigating. The date was already marked, so it will not reappear today. */
@@ -323,9 +343,14 @@ class HomeViewModel(
     private fun buildDailyUi(
         difficulty: Difficulty,
         session: GameSessionEntity?,
-        sessionKey: String
+        sessionKey: String,
+        completion: CompletedGameEntity?
     ): DailyUi {
         val status = session?.status?.let { runCatching { GameStatus.valueOf(it) }.getOrNull() }
+        // Completion history wins: it survives a restore or a missing/cleared
+        // session row, and it can never be re-awarded because completion rows
+        // are de-duplicated by sessionKey.
+        val completed = completion != null || status == GameStatus.COMPLETED
         val progress = if (session == null) {
             0f
         } else {
@@ -336,10 +361,12 @@ class HomeViewModel(
         }
         return DailyUi(
             difficulty = difficulty,
-            completed = status == GameStatus.COMPLETED,
-            inProgress = status == GameStatus.IN_PROGRESS,
-            elapsedMillis = session?.elapsedMillis ?: 0L,
-            progress = if (status == GameStatus.COMPLETED) 1f else progress,
+            completed = completed,
+            inProgress = !completed && status == GameStatus.IN_PROGRESS,
+            elapsedMillis = completion?.durationMillis
+                ?: session?.elapsedMillis
+                ?: 0L,
+            progress = if (completed) 1f else progress,
             sessionKey = sessionKey
         )
     }

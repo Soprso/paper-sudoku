@@ -65,12 +65,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.paper.sudoku.data.cloud.CloudAccount
+import com.paper.sudoku.data.cloud.CloudSyncState
 import com.paper.sudoku.domain.achievements.AchievementUiState
 import com.paper.sudoku.domain.model.Difficulty
 import com.paper.sudoku.domain.model.DifficultyStatistics
@@ -105,9 +108,15 @@ fun ProfileScreen(
     onRetry: () -> Unit,
     onUpdateName: (String) -> Unit,
     onUpdateAvatar: (String) -> Unit,
-    onDismissAchievement: (String) -> Unit
+    onDismissAchievement: (String) -> Unit,
+    onSignIn: (android.content.Context) -> Unit,
+    onSignOut: (android.content.Context) -> Unit,
+    onRetrySync: () -> Unit,
+    onImportGuestProgress: () -> Unit,
+    onKeepGuestSeparate: () -> Unit
 ) {
     val colors = LocalSudokuColors.current
+    val context = LocalContext.current
     Box(
         modifier
             .fillMaxSize()
@@ -158,11 +167,24 @@ fun ProfileScreen(
                     stats = state.stats ?: ProfileStatistics(),
                     profile = state.profile,
                     achievements = state.achievements,
+                    account = state.account,
+                    syncState = state.syncState,
+                    authError = state.authError,
                     onUpdateName = onUpdateName,
                     onUpdateAvatar = onUpdateAvatar,
-                    onDismissAchievement = onDismissAchievement
+                    onDismissAchievement = onDismissAchievement,
+                    onSignIn = { onSignIn(context) },
+                    onSignOut = { onSignOut(context) },
+                    onRetrySync = onRetrySync
                 )
             }
+        }
+
+        state.guestImportPrompt?.let {
+            GuestImportDialog(
+                onImport = onImportGuestProgress,
+                onKeepSeparate = onKeepGuestSeparate
+            )
         }
     }
 }
@@ -173,9 +195,15 @@ private fun ProfileContent(
     stats: ProfileStatistics,
     profile: PlayerProfile,
     achievements: AchievementUiState?,
+    account: CloudAccount?,
+    syncState: CloudSyncState,
+    authError: String?,
     onUpdateName: (String) -> Unit,
     onUpdateAvatar: (String) -> Unit,
-    onDismissAchievement: (String) -> Unit
+    onDismissAchievement: (String) -> Unit,
+    onSignIn: () -> Unit,
+    onSignOut: () -> Unit,
+    onRetrySync: () -> Unit
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showAvatarPicker by remember { mutableStateOf(false) }
@@ -191,10 +219,16 @@ private fun ProfileContent(
         item {
             ProfileHeader(
                 profile = profile,
+                account = account,
+                syncState = syncState,
+                authError = authError,
                 totalPoints = overview.totalScore,
                 badgesEarned = achievements?.achievements?.count { it.unlocked } ?: 0,
                 onAvatarClick = { showAvatarPicker = true },
-                onEditName = { showNameEditor = true }
+                onEditName = { showNameEditor = true },
+                onSignIn = onSignIn,
+                onSignOut = onSignOut,
+                onRetrySync = onRetrySync
             )
         }
 
@@ -266,99 +300,144 @@ private fun ProfileContent(
 @Composable
 private fun ProfileHeader(
     profile: PlayerProfile,
+    account: CloudAccount?,
+    syncState: CloudSyncState,
+    authError: String?,
     totalPoints: Int,
     badgesEarned: Int,
     onAvatarClick: () -> Unit,
-    onEditName: () -> Unit
+    onEditName: () -> Unit,
+    onSignIn: () -> Unit,
+    onSignOut: () -> Unit,
+    onRetrySync: () -> Unit
 ) {
     val colors = LocalSudokuColors.current
     PaperCard(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(18.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(84.dp)) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(CircleShape)
-                        .clickable(onClick = onAvatarClick)
-                ) {
-                    PlayerAvatar(
-                        avatarId = profile.avatarId,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(26.dp)
-                        .background(colors.accent, CircleShape)
-                        .border(2.dp, colors.paperElevated, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Person,
-                        contentDescription = null,
-                        tint = colors.paperElevated,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-            }
-
-            Spacer(Modifier.width(16.dp))
-
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = profile.name,
-                    style = PaperTypography.headlineMedium,
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onEditName)
-                )
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        HeaderAction(
-                            label = "Edit name",
-                            icon = Icons.Outlined.Edit,
-                            onClick = onEditName
-                        )
-                        HeaderAction(
-                            label = "Change avatar",
-                            icon = Icons.Outlined.Person,
-                            onClick = onAvatarClick
-                        )
-                    }
-                    Spacer(Modifier.width(6.dp))
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(84.dp)) {
                     Box(
                         modifier = Modifier
-                            .width(1.dp)
-                            .height(44.dp)
-                            .background(
-                                colors.sageAccent.copy(alpha = 0.8f),
-                                RoundedCornerShape(1.dp)
-                            )
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Box(Modifier.weight(0.9f)) {
-                        HeaderStats(
-                            totalPoints = totalPoints,
-                            badgesEarned = badgesEarned
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                            .clickable(onClick = onAvatarClick)
+                    ) {
+                        PlayerAvatar(
+                            avatarId = profile.avatarId,
+                            photoUrl = profile.photoUrl,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(26.dp)
+                            .background(colors.accent, CircleShape)
+                            .border(2.dp, colors.paperElevated, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Person,
+                            contentDescription = null,
+                            tint = colors.paperElevated,
+                            modifier = Modifier.size(14.dp)
                         )
                     }
                 }
+
+                Spacer(Modifier.width(16.dp))
+
+                Column(Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = profile.name,
+                            style = PaperTypography.headlineMedium,
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onEditName)
+                        )
+                        if (account != null) {
+                            Spacer(Modifier.width(7.dp))
+                            GoogleSignedInBadge()
+                        }
+                    }
+                    account?.email?.let { email ->
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = email,
+                            style = PaperTypography.bodySmall,
+                            color = colors.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            HeaderAction(
+                                label = "Edit name",
+                                icon = Icons.Outlined.Edit,
+                                onClick = onEditName
+                            )
+                            HeaderAction(
+                                label = "Change avatar",
+                                icon = Icons.Outlined.Person,
+                                onClick = onAvatarClick
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(44.dp)
+                                .background(
+                                    colors.sageAccent.copy(alpha = 0.8f),
+                                    RoundedCornerShape(1.dp)
+                                )
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Box(Modifier.weight(0.9f)) {
+                            HeaderStats(
+                                totalPoints = totalPoints,
+                                badgesEarned = badgesEarned
+                            )
+                        }
+                    }
+                }
             }
+
+            Spacer(Modifier.height(14.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(colors.border)
+            )
+            Spacer(Modifier.height(10.dp))
+            ProfileCloudSection(
+                state = syncState,
+                account = account,
+                authError = authError,
+                onSignIn = onSignIn,
+                onSignOut = onSignOut,
+                onRetrySync = onRetrySync
+            )
         }
     }
 }
@@ -961,6 +1040,45 @@ private fun EmptyNote(text: String) {
             style = PaperTypography.bodyMedium,
             color = colors.inkSecondary
         )
+    }
+}
+
+@Composable
+private fun GuestImportDialog(
+    onImport: () -> Unit,
+    onKeepSeparate: () -> Unit
+) {
+    val colors = LocalSudokuColors.current
+    Dialog(onDismissRequest = onKeepSeparate) {
+        PaperCard(Modifier.fillMaxWidth()) {
+            Column {
+                Text(
+                    text = "Bring your device progress?",
+                    style = PaperTypography.headlineSmall,
+                    color = colors.ink
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "You were playing as a guest on this device. Copy that " +
+                        "progress into your Google account, or keep it separate. " +
+                        "Your guest progress stays on this device either way.",
+                    style = PaperTypography.bodySmall,
+                    color = colors.inkSecondary
+                )
+                Spacer(Modifier.height(16.dp))
+                PrimaryActionButton(
+                    text = "Copy progress into this account",
+                    onClick = onImport,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(4.dp))
+                QuietActionButton(
+                    text = "Keep guest progress separate",
+                    onClick = onKeepSeparate,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
     }
 }
 

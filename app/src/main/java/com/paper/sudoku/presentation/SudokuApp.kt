@@ -202,7 +202,12 @@ fun SudokuApp(app: SudokuApplication) {
                         onRetry = viewModel::refresh,
                         onUpdateName = viewModel::updateName,
                         onUpdateAvatar = viewModel::updateAvatar,
-                        onDismissAchievement = viewModel::dismissAchievementNotification
+                        onDismissAchievement = viewModel::dismissAchievementNotification,
+                        onSignIn = viewModel::signIn,
+                        onSignOut = viewModel::signOut,
+                        onRetrySync = viewModel::retrySync,
+                        onImportGuestProgress = viewModel::importGuestProgress,
+                        onKeepGuestSeparate = viewModel::keepGuestSeparate
                     )
                 }
 
@@ -303,7 +308,10 @@ fun SudokuApp(app: SudokuApplication) {
                                 achievementsRepository = app.achievementsRepository,
                                 settingsRepository = app.settingsRepository,
                                 savedStateHandle = savedStateHandle,
-                                applicationScope = app.applicationScope
+                                applicationScope = app.applicationScope,
+                                onCloudSyncRequested = { force ->
+                                    app.cloudSync.requestSync(force = force)
+                                }
                             ) as T
                         }
                     }

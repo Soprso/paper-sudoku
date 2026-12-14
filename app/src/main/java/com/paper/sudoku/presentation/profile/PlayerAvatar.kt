@@ -1,12 +1,22 @@
 package com.paper.sudoku.presentation.profile
 
+import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import com.paper.sudoku.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
  * The six illustrated portraits bundled with the app.
@@ -63,12 +73,52 @@ private fun avatarOption(id: String): AvatarOption {
     return AvatarOptions.firstOrNull { it.id == normalized } ?: AvatarOptions.first()
 }
 
+/**
+ * Draws the Google account photo when one is available and the player has not
+ * chosen a local avatar; otherwise the bundled portrait is used. A failed image
+ * download silently falls back to the local artwork, so the Profile page never
+ * depends on connectivity.
+ */
 @Composable
 fun PlayerAvatar(
     avatarId: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    photoUrl: String? = null
 ) {
     val option = avatarOption(avatarId)
+    if (photoUrl.isNullOrBlank()) {
+        LocalAvatar(option, modifier)
+        return
+    }
+
+    val bitmap by produceState<ImageBitmap?>(
+        initialValue = AvatarImageCache.get(photoUrl),
+        photoUrl
+    ) {
+        value = AvatarImageCache.get(photoUrl)
+        if (value == null) {
+            val loaded = withContext(Dispatchers.IO) { loadAvatarBitmap(photoUrl) }
+            if (loaded != null) {
+                AvatarImageCache.put(photoUrl, loaded)
+                value = loaded
+            }
+        }
+    }
+
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap!!,
+            contentDescription = "Google account photo",
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else {
+        LocalAvatar(option, modifier)
+    }
+}
+
+@Composable
+private fun LocalAvatar(option: AvatarOption, modifier: Modifier) {
     Image(
         painter = painterResource(id = option.drawableRes),
         contentDescription = option.label,
@@ -76,3 +126,21 @@ fun PlayerAvatar(
         modifier = modifier
     )
 }
+
+private val AvatarImageCache = LruCache<String, ImageBitmap>(8)
+
+private fun loadAvatarBitmap(url: String): ImageBitmap? = runCatching {
+    val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 8_000
+        readTimeout = 8_000
+        instanceFollowRedirects = true
+        requestMethod = "GET"
+    }
+    try {
+        connection.inputStream.use { stream ->
+            BitmapFactory.decodeStream(stream)?.asImageBitmap()
+        }
+    } finally {
+        connection.disconnect()
+    }
+}.getOrNull()

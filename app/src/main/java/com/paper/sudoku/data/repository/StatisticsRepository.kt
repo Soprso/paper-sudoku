@@ -3,6 +3,7 @@ package com.paper.sudoku.data.repository
 import androidx.room.withTransaction
 import com.paper.sudoku.data.database.AppDatabase
 import com.paper.sudoku.data.entity.CompletedGameEntity
+import com.paper.sudoku.data.partition.PartitionState
 import com.paper.sudoku.domain.model.Difficulty
 import com.paper.sudoku.domain.model.DifficultyStatistics
 import com.paper.sudoku.domain.model.LevelProgress
@@ -16,15 +17,23 @@ import java.time.ZoneId
 
 class StatisticsRepository(
     private val database: AppDatabase,
-    private val clock: () -> Long = System::currentTimeMillis
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val partitionState: PartitionState = PartitionState.readyGuest()
 ) {
     private val completedDao = database.completedGameDao()
     private val sessionDao = database.gameSessionDao()
     private val dailyDao = database.dailyPuzzleDao()
 
+    private suspend fun completedForActiveOwner(): List<CompletedGameEntity> {
+        partitionState.awaitReady()
+        return completedDao.getAllForOwner(partitionState.current)
+    }
+
     suspend fun overview(today: LocalDate = LocalDate.now()): StatisticsOverview {
-        val games = completedDao.getAll()
-        val failed = sessionDao.countByStatus("FAILED")
+        partitionState.awaitReady()
+        val owner = partitionState.current
+        val games = completedDao.getAllForOwner(owner)
+        val failed = sessionDao.countByStatusForOwner("FAILED", owner)
         val dailyDates = games.asSequence()
             .filter { it.isDaily }
             .mapNotNull { it.dailyDate }
@@ -90,7 +99,7 @@ class StatisticsRepository(
      * [StatisticsOverview.totalScore] exactly.
      */
     suspend fun profileStatistics(): ProfileStatistics {
-        val games = completedDao.getAll()
+        val games = completedForActiveOwner()
         val shopGames = games.filter { GameRepository.isShopSession(it.sessionKey) }
         val dailyGames = games.filter { it.isDaily }
         val classicGames = games.filter {
@@ -104,7 +113,11 @@ class StatisticsRepository(
     }
 
     suspend fun levelProgress(difficulty: Difficulty): LevelProgress {
-        val completed = completedDao.completedLevels(difficulty.name).toSet()
+        partitionState.awaitReady()
+        val completed = completedDao.completedLevelsForOwner(
+            difficulty.name,
+            partitionState.current
+        ).toSet()
         val current = (completed.maxOrNull() ?: 0) + 1
         val chapter = (current - 1) / 10 + 1
         val chapterStart = (chapter - 1) * 10 + 1
@@ -119,7 +132,7 @@ class StatisticsRepository(
     }
 
     suspend fun currentStreak(today: LocalDate = LocalDate.now()): Int {
-        val dates = completedDao.getAll().asSequence()
+        val dates = completedForActiveOwner().asSequence()
             .filter { it.isDaily }
             .mapNotNull { it.dailyDate }
             .mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }
@@ -130,22 +143,24 @@ class StatisticsRepository(
     }
 
     suspend fun bestTime(difficulty: Difficulty): Long? {
-        val games = completedDao.getAll().filter { it.difficulty == difficulty.name }
+        val games = completedForActiveOwner().filter { it.difficulty == difficulty.name }
         return games.minOfOrNull { it.durationMillis }
     }
 
-    suspend fun recentCompletions(): List<CompletedGameEntity> = completedDao.getAll()
+    suspend fun recentCompletions(): List<CompletedGameEntity> = completedForActiveOwner()
 
     suspend fun clearStatistics() {
+        partitionState.awaitReady()
+        val owner = partitionState.current
         database.withTransaction {
-            completedDao.deleteAll()
-            sessionDao.deleteFinishedSessions()
-            dailyDao.clearCompletionFlags()
+            completedDao.deleteAllForOwner(owner)
+            sessionDao.deleteFinishedSessionsForOwner(owner)
+            dailyDao.clearCompletionFlagsForOwner(owner)
         }
     }
 
     suspend fun completedDailyDates(): Set<LocalDate> =
-        completedDao.getAll().asSequence()
+        completedForActiveOwner().asSequence()
             .filter { it.isDaily }
             .mapNotNull { it.dailyDate }
             .mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }

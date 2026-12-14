@@ -4,7 +4,14 @@ import android.app.Application
 import android.os.Build
 import android.util.Log
 import com.google.android.gms.ads.MobileAds
+import com.paper.sudoku.data.auth.GoogleAuthRepository
+import com.paper.sudoku.data.cloud.CloudSyncCoordinator
+import com.paper.sudoku.data.cloud.CloudSyncRepository
+import com.paper.sudoku.data.cloud.ConnectivityMonitor
 import com.paper.sudoku.data.database.AppDatabase
+import com.paper.sudoku.data.partition.PartitionIds
+import com.paper.sudoku.data.partition.PartitionManager
+import com.paper.sudoku.data.partition.PartitionState
 import com.paper.sudoku.data.preferences.SettingsRepository
 import com.paper.sudoku.data.preferences.sudokuSettingsDataStore
 import com.paper.sudoku.data.repository.AchievementsRepository
@@ -22,6 +29,16 @@ class SudokuApplication : Application() {
     /** Outlives individual screens so a final save is never lost on navigation. */
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    /**
+     * The single source of truth for which local partition (guest or a Google
+     * UID) repositories read and write. It starts not-ready so no repository
+     * can observe account data before the one-time ownership migration ends.
+     */
+    private val partitionState = PartitionState(
+        initialOwner = PartitionIds.GUEST,
+        initiallyReady = false
+    )
+
     override fun onCreate() {
         super.onCreate()
         // Mobile Ads is initialised exactly once per process, before the first
@@ -33,13 +50,33 @@ class SudokuApplication : Application() {
                     Log.w("SudokuApplication", "Mobile Ads initialisation failed", exception)
                 }
         }
-        // Completions written before scoring was functional have score = 0.
-        // Repair them once at startup so every surface reads the same number.
+
         applicationScope.launch {
+            // Resolve the persisted Firebase session into a local partition and
+            // migrate pre-partition data exactly once before anything reads it.
+            val initialUid = runCatching { authRepository.currentAccount.value?.uid }
+                .getOrNull()
+            runCatching { partitionManager.initialize(initialUid) }
+                .onFailure { exception ->
+                    Log.e("SudokuApplication", "Local partition migration failed", exception)
+                    // Fail safe: guest partition, but let the app proceed.
+                    partitionState.activate(null)
+                    partitionState.markReady()
+                }
+
+            // Optional Google backup. Starting the coordinator only attaches
+            // listeners; it never prompts for login and never blocks local play.
+            // Robolectric has no Firebase project, so unit tests skip the
+            // listeners while still exercising the same coordinator with fakes.
+            if (!Build.FINGERPRINT.contains("robolectric")) {
+                cloudSync.start()
+            }
+
+            // Completions written before scoring was functional have score = 0.
+            // Repair them once at startup so every surface reads the same number.
             runCatching { gameRepository.backfillLegacyScores() }
                 .onFailure { exception ->
-                    // Log database/backfill failures without crashing. The database
-                    // remains uninitialised and will be retried on first UI access.
+                    // Log database/backfill failures without crashing.
                     Log.e("SudokuApplication", "Legacy score backfill failed", exception)
                 }
             // Seed historical achievements once. Failures must never block the app.
@@ -53,26 +90,74 @@ class SudokuApplication : Application() {
     val database: AppDatabase by lazy { AppDatabase.get(this) }
 
     val settingsRepository: SettingsRepository by lazy {
-        SettingsRepository(applicationContext.sudokuSettingsDataStore)
+        SettingsRepository(
+            dataStore = applicationContext.sudokuSettingsDataStore,
+            partitionState = partitionState
+        )
+    }
+
+    val partitionManager: PartitionManager by lazy {
+        PartitionManager(
+            database = database,
+            settingsRepository = settingsRepository,
+            partitionState = partitionState
+        )
     }
 
     val puzzleRepository: PuzzleRepository by lazy {
         PuzzleRepository(
             puzzleDao = database.puzzleDao(),
             dailyPuzzleDao = database.dailyPuzzleDao(),
-            source = SudokuGenerator()
+            source = SudokuGenerator(),
+            partitionState = partitionState
         )
     }
 
-    val gameRepository: GameRepository by lazy { GameRepository(database) }
+    val gameRepository: GameRepository by lazy {
+        GameRepository(database = database, partitionState = partitionState)
+    }
 
-    val statisticsRepository: StatisticsRepository by lazy { StatisticsRepository(database) }
+    val statisticsRepository: StatisticsRepository by lazy {
+        StatisticsRepository(database = database, partitionState = partitionState)
+    }
 
     val achievementsRepository: AchievementsRepository by lazy {
         AchievementsRepository(
             database = database,
             statisticsRepository = statisticsRepository,
-            settingsRepository = settingsRepository
+            settingsRepository = settingsRepository,
+            partitionState = partitionState
+        )
+    }
+
+    val authRepository: GoogleAuthRepository by lazy { GoogleAuthRepository() }
+
+    val connectivityMonitor: ConnectivityMonitor by lazy { ConnectivityMonitor(this) }
+
+    val cloudSyncRepository: CloudSyncRepository by lazy {
+        CloudSyncRepository(
+            database = database,
+            settingsRepository = settingsRepository,
+            statisticsRepository = statisticsRepository,
+            partitionState = partitionState
+        )
+    }
+
+    val cloudSync: CloudSyncCoordinator by lazy {
+        CloudSyncCoordinator(
+            authSession = authRepository,
+            syncEngine = cloudSyncRepository,
+            connectivity = connectivityMonitor,
+            pendingReset = settingsRepository,
+            scope = applicationScope,
+            partitions = partitionManager,
+            onAccountSignedIn = { account ->
+                settingsRepository.applyGoogleIdentity(
+                    uid = account.uid,
+                    displayName = account.displayName,
+                    photoUrl = account.photoUrl
+                )
+            }
         )
     }
 }

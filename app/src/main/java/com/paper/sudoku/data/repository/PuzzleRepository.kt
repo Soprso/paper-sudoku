@@ -4,6 +4,7 @@ import com.paper.sudoku.data.dao.DailyPuzzleDao
 import com.paper.sudoku.data.dao.PuzzleDao
 import com.paper.sudoku.data.entity.DailyPuzzleEntity
 import com.paper.sudoku.data.entity.PuzzleEntity
+import com.paper.sudoku.data.partition.PartitionState
 import com.paper.sudoku.domain.engine.PuzzleGenerationException
 import com.paper.sudoku.domain.engine.PuzzleSource
 import com.paper.sudoku.domain.engine.SudokuSolver
@@ -28,17 +29,24 @@ class PuzzleRepository(
     private val puzzleDao: PuzzleDao,
     private val dailyPuzzleDao: DailyPuzzleDao,
     private val source: PuzzleSource,
-    private val clock: () -> Long = System::currentTimeMillis
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val partitionState: PartitionState = PartitionState.readyGuest()
 ) {
     private val dailyMutex = Mutex()
     private val levelMutex = Mutex()
 
+    private suspend fun activeOwner(): String {
+        partitionState.awaitReady()
+        return partitionState.current
+    }
+
     suspend fun getOrCreateDailyPuzzle(date: LocalDate): SudokuPuzzle {
         val key = date.toString()
-        dailyPuzzleDao.getByDate(key)?.let { return it.toPuzzle() }
+        val owner = activeOwner()
+        dailyPuzzleDao.getByDateForOwner(key, owner)?.let { return it.toPuzzle() }
 
         return dailyMutex.withLock {
-            dailyPuzzleDao.getByDate(key)?.let { return@withLock it.toPuzzle() }
+            dailyPuzzleDao.getByDateForOwner(key, owner)?.let { return@withLock it.toPuzzle() }
 
             val difficulty = Difficulty.forDailyDate(date.toEpochDay())
             val seed = dailySeed(date, difficulty)
@@ -46,6 +54,7 @@ class PuzzleRepository(
 
             val entity = DailyPuzzleEntity(
                 date = key,
+                ownerUid = owner,
                 puzzle = generated.initial.toGridString(),
                 solution = generated.solution.toGridString(),
                 difficulty = difficulty.name,
@@ -54,7 +63,7 @@ class PuzzleRepository(
             )
             val inserted = dailyPuzzleDao.insertIfAbsent(entity)
             val stored = if (inserted == -1L) {
-                dailyPuzzleDao.getByDate(key)
+                dailyPuzzleDao.getByDateForOwner(key, owner)
                     ?: error("Daily puzzle row disappeared after insert.")
             } else {
                 entity
@@ -65,7 +74,7 @@ class PuzzleRepository(
 
     /** Returns a stored daily puzzle without generating one. */
     suspend fun findDailyPuzzle(date: LocalDate): SudokuPuzzle? =
-        dailyPuzzleDao.getByDate(date.toString())?.toPuzzle()
+        dailyPuzzleDao.getByDateForOwner(date.toString(), activeOwner())?.toPuzzle()
 
     suspend fun getOrCreateLevelPuzzle(difficulty: Difficulty, level: Int): SudokuPuzzle {
         require(level >= 1) { "Levels start at 1." }

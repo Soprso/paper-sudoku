@@ -1,9 +1,16 @@
 package com.paper.sudoku.presentation.profile
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.paper.sudoku.SudokuApplication
+import com.paper.sudoku.data.auth.GoogleAuthRepository
+import com.paper.sudoku.data.auth.SignInCancelledException
+import com.paper.sudoku.data.cloud.CloudAccount
+import com.paper.sudoku.data.cloud.CloudSyncCoordinator
+import com.paper.sudoku.data.cloud.CloudSyncState
+import com.paper.sudoku.data.cloud.GuestImportPrompt
 import com.paper.sudoku.data.preferences.SettingsRepository
 import com.paper.sudoku.data.repository.AchievementsRepository
 import com.paper.sudoku.data.repository.StatisticsRepository
@@ -25,18 +32,30 @@ data class ProfileUiState(
     val overview: StatisticsOverview? = null,
     val stats: ProfileStatistics? = null,
     val profile: PlayerProfile = PlayerProfile(),
-    val achievements: AchievementUiState? = null
+    val achievements: AchievementUiState? = null,
+    /** Null while signed out. */
+    val account: CloudAccount? = null,
+    val syncState: CloudSyncState = CloudSyncState.SignedOut,
+    /** A one-time consent request to copy guest progress into the account. */
+    val guestImportPrompt: GuestImportPrompt? = null,
+    /** Sign-in specific message; sync status is shown separately. */
+    val authError: String? = null
 )
 
 /**
  * Profile state combines the existing statistics repository (unchanged
  * calculations) with the locally stored player identity. It never writes
  * completion records, so scores and history remain untouched.
+ *
+ * The optional Google account and sync status are additive: signed out, the
+ * screen behaves exactly as before.
  */
 class ProfileViewModel(
     private val statisticsRepository: StatisticsRepository,
     private val settingsRepository: SettingsRepository,
-    private val achievementsRepository: AchievementsRepository
+    private val achievementsRepository: AchievementsRepository,
+    private val authRepository: GoogleAuthRepository,
+    private val cloudSync: CloudSyncCoordinator
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(ProfileUiState())
@@ -48,6 +67,27 @@ class ProfileViewModel(
         viewModelScope.launch {
             settingsRepository.playerProfile.collect { profile ->
                 _state.update { it.copy(profile = profile) }
+            }
+        }
+        viewModelScope.launch {
+            authRepository.currentAccount.collect { account ->
+                val previousUid = _state.value.account?.uid
+                _state.update { it.copy(account = account) }
+                if (previousUid != account?.uid) {
+                    // Signing in or out selects a different local partition;
+                    // never leave the previous account's statistics visible.
+                    reloadForActivePartition()
+                }
+            }
+        }
+        viewModelScope.launch {
+            cloudSync.state.collect { syncState ->
+                _state.update { it.copy(syncState = syncState) }
+            }
+        }
+        viewModelScope.launch {
+            cloudSync.guestImportPrompt.collect { prompt ->
+                _state.update { it.copy(guestImportPrompt = prompt) }
             }
         }
         refresh()
@@ -84,12 +124,86 @@ class ProfileViewModel(
         }
     }
 
+    /**
+     * Starts the system Google account picker. This is only ever called from the
+     * explicit Profile card tap; nothing signs in automatically.
+     */
+    fun signIn(context: Context) {
+        if (_state.value.account != null) return
+        cloudSync.onSignInStarted()
+        _state.update { it.copy(authError = null) }
+        viewModelScope.launch {
+            authRepository.signIn(context).onFailure { error ->
+                cloudSync.onSignInFailed()
+                // A dismissed picker is not an error worth alarming the player.
+                _state.update {
+                    it.copy(
+                        authError = if (error is SignInCancelledException) {
+                            null
+                        } else {
+                            error.message ?: "Sign-in could not be completed."
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Ends the cloud session only. Local progress, profile and any existing
+     * cloud documents stay exactly as they are.
+     */
+    fun signOut(context: Context) {
+        viewModelScope.launch {
+            authRepository.signOut(context)
+            _state.update { it.copy(authError = null) }
+            // The profile and statistics now belong to the guest partition;
+            // reload so no signed-in account data remains on screen.
+            reloadForActivePartition()
+        }
+    }
+
+    fun retrySync() {
+        cloudSync.retry()
+    }
+
+    /** Copies guest progress into the newly signed-in account. */
+    fun importGuestProgress() {
+        val job = cloudSync.importGuestData() ?: return
+        viewModelScope.launch {
+            job.join()
+            reloadForActivePartition()
+        }
+    }
+
+    /** Keeps guest progress separate from the newly signed-in account. */
+    fun keepGuestSeparate() {
+        cloudSync.keepGuestSeparate()
+    }
+
+    private fun reloadForActivePartition() {
+        loadJob?.cancel()
+        loadJob = null
+        // Hide the previous partition's numbers immediately; the repository
+        // reload below runs against the newly active owner.
+        _state.update {
+            it.copy(overview = null, stats = null, achievements = null, isLoading = true)
+        }
+        refresh()
+    }
+
     fun updateName(name: String) {
-        viewModelScope.launch { settingsRepository.setPlayerName(name) }
+        viewModelScope.launch {
+            settingsRepository.setPlayerName(name)
+            cloudSync.requestSync()
+        }
     }
 
     fun updateAvatar(avatarId: String) {
-        viewModelScope.launch { settingsRepository.setPlayerAvatar(avatarId) }
+        viewModelScope.launch {
+            settingsRepository.setPlayerAvatar(avatarId)
+            cloudSync.requestSync()
+        }
     }
 
     /**
@@ -119,7 +233,9 @@ class ProfileViewModel(
                     return ProfileViewModel(
                         statisticsRepository = app.statisticsRepository,
                         settingsRepository = app.settingsRepository,
-                        achievementsRepository = app.achievementsRepository
+                        achievementsRepository = app.achievementsRepository,
+                        authRepository = app.authRepository,
+                        cloudSync = app.cloudSync
                     ) as T
                 }
             }

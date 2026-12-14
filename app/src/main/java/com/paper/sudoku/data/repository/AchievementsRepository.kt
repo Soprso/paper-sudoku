@@ -2,6 +2,7 @@ package com.paper.sudoku.data.repository
 
 import com.paper.sudoku.data.database.AppDatabase
 import com.paper.sudoku.data.entity.CompletedGameEntity
+import com.paper.sudoku.data.partition.PartitionState
 import com.paper.sudoku.data.preferences.SettingsRepository
 import com.paper.sudoku.domain.achievements.AchievementEvaluator
 import com.paper.sudoku.domain.achievements.AchievementSnapshot
@@ -26,9 +27,15 @@ import java.time.LocalDate
 class AchievementsRepository(
     private val database: AppDatabase,
     private val statisticsRepository: StatisticsRepository,
-    private val settingsRepository: SettingsRepository
+    private val settingsRepository: SettingsRepository,
+    private val partitionState: PartitionState = PartitionState.readyGuest()
 ) {
     private val completedDao = database.completedGameDao()
+
+    private suspend fun completedForActiveOwner(): List<CompletedGameEntity> {
+        partitionState.awaitReady()
+        return completedDao.getAllForOwner(partitionState.current)
+    }
 
     /** Serialises evaluation so concurrent completion/profile passes cannot
      * queue the same unlock notification twice. */
@@ -43,7 +50,7 @@ class AchievementsRepository(
         evaluationMutex.withLock {
             if (settingsRepository.achievementSystemInitialized.first()) return
             val overview = statisticsRepository.overview()
-            val games = completedDao.getAll()
+            val games = completedForActiveOwner()
             val snapshot = buildSnapshot(overview, games)
             val unlocked = AchievementEvaluator.evaluate(snapshot)
                 .filter { it.conditionMet }
@@ -57,7 +64,7 @@ class AchievementsRepository(
     suspend fun evaluate(today: LocalDate = LocalDate.now()): AchievementUiState =
         evaluationMutex.withLock {
             val overview = statisticsRepository.overview(today)
-            val games = completedDao.getAll()
+            val games = completedForActiveOwner()
             val snapshot = buildSnapshot(overview, games)
 
             val persisted = settingsRepository.unlockedAchievementIds.first()

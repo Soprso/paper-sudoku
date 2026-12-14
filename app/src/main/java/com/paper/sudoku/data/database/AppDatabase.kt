@@ -22,7 +22,7 @@ import com.paper.sudoku.data.entity.PuzzleEntity
         GameSessionEntity::class,
         CompletedGameEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -131,6 +131,116 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v7 -> v8: account-partitioned local storage.
+         *
+         * Every player row is stamped with an `ownerUid`. Pre-migration rows
+         * start in the guest partition and are re-attributed to the last
+         * signed-in account by the one-time ownership migration once the
+         * DataStore is available. Daily puzzle completion moves to a composite
+         * (date, ownerUid) primary key so it is no longer globally shared.
+         *
+         * No user data is deleted or recreated: session/completion rows only
+         * gain a column, and the daily table is rebuilt with an INSERT..SELECT
+         * that preserves every existing row.
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL(
+                    "ALTER TABLE game_sessions ADD COLUMN ownerUid TEXT NOT NULL DEFAULT 'guest'"
+                )
+                database.execSQL(
+                    "ALTER TABLE completed_games ADD COLUMN ownerUid TEXT NOT NULL DEFAULT 'guest'"
+                )
+
+                // daily_puzzles needs a new composite primary key, so rebuild it
+                // while copying every row verbatim into the guest partition.
+                database.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS daily_puzzles_new (
+                        date TEXT NOT NULL,
+                        ownerUid TEXT NOT NULL DEFAULT 'guest',
+                        puzzle TEXT NOT NULL,
+                        solution TEXT NOT NULL,
+                        difficulty TEXT NOT NULL,
+                        seed INTEGER NOT NULL,
+                        generatedAt INTEGER NOT NULL,
+                        completed INTEGER NOT NULL,
+                        completedAt INTEGER,
+                        elapsedMillis INTEGER NOT NULL,
+                        PRIMARY KEY(date, ownerUid)
+                    )
+                    """.trimIndent()
+                )
+                database.execSQL(
+                    """
+                    INSERT INTO daily_puzzles_new
+                        (date, ownerUid, puzzle, solution, difficulty, seed,
+                         generatedAt, completed, completedAt, elapsedMillis)
+                    SELECT date, 'guest', puzzle, solution, difficulty, seed,
+                           generatedAt, completed, completedAt, elapsedMillis
+                    FROM daily_puzzles
+                    """.trimIndent()
+                )
+                database.execSQL("DROP TABLE daily_puzzles")
+                database.execSQL("ALTER TABLE daily_puzzles_new RENAME TO daily_puzzles")
+                database.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_daily_puzzles_ownerUid " +
+                        "ON daily_puzzles(ownerUid)"
+                )
+
+                // Replace the globally unique session/completion keys with
+                // partition-scoped keys and mirrored owner-first indexes.
+                database.execSQL("DROP INDEX IF EXISTS index_game_sessions_sessionKey")
+                database.execSQL("DROP INDEX IF EXISTS index_game_sessions_status_updatedAt")
+                database.execSQL(
+                    "DROP INDEX IF EXISTS index_game_sessions_mode_puzzleId_status"
+                )
+                database.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "index_game_sessions_ownerUid_sessionKey " +
+                        "ON game_sessions(ownerUid, sessionKey)"
+                )
+                database.execSQL(
+                    "CREATE INDEX IF NOT EXISTS " +
+                        "index_game_sessions_ownerUid_status_updatedAt " +
+                        "ON game_sessions(ownerUid, status, updatedAt)"
+                )
+                database.execSQL(
+                    "CREATE INDEX IF NOT EXISTS " +
+                        "index_game_sessions_ownerUid_mode_puzzleId_status " +
+                        "ON game_sessions(ownerUid, mode, puzzleId, status)"
+                )
+
+                database.execSQL("DROP INDEX IF EXISTS index_completed_games_sessionKey")
+                database.execSQL("DROP INDEX IF EXISTS index_completed_games_completedAt")
+                database.execSQL("DROP INDEX IF EXISTS index_completed_games_dailyDate")
+                database.execSQL(
+                    "DROP INDEX IF EXISTS index_completed_games_difficulty_level"
+                )
+                database.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "index_completed_games_ownerUid_sessionKey " +
+                        "ON completed_games(ownerUid, sessionKey)"
+                )
+                database.execSQL(
+                    "CREATE INDEX IF NOT EXISTS " +
+                        "index_completed_games_ownerUid_completedAt " +
+                        "ON completed_games(ownerUid, completedAt)"
+                )
+                database.execSQL(
+                    "CREATE INDEX IF NOT EXISTS " +
+                        "index_completed_games_ownerUid_dailyDate " +
+                        "ON completed_games(ownerUid, dailyDate)"
+                )
+                database.execSQL(
+                    "CREATE INDEX IF NOT EXISTS " +
+                        "index_completed_games_ownerUid_difficulty_level " +
+                        "ON completed_games(ownerUid, difficulty, level)"
+                )
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -138,7 +248,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "paper-sudoku.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                     .build()
                     .also { instance = it }
             }

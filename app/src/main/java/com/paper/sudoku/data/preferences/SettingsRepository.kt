@@ -7,14 +7,24 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.paper.sudoku.data.cloud.PendingResetStore
+import com.paper.sudoku.data.cloud.SyncableProfile
+import com.paper.sudoku.data.cloud.SyncableSettings
+import com.paper.sudoku.data.partition.PartitionIds
+import com.paper.sudoku.data.partition.PartitionState
 import com.paper.sudoku.domain.model.AppSettings
 import com.paper.sudoku.domain.model.PlayerProfile
 import com.paper.sudoku.domain.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import java.io.IOException
 import java.time.LocalDate
@@ -23,48 +33,173 @@ val Context.sudokuSettingsDataStore: DataStore<Preferences> by preferencesDataSt
     name = "paper_sudoku_settings"
 )
 
-class SettingsRepository(private val dataStore: DataStore<Preferences>) {
+/** The result of the one-time v7 -> v8 local ownership migration. */
+data class LegacyPartitionMigration(val ownerUid: String)
 
-    private val preferences: Flow<Preferences> = dataStore.data
+/**
+ * Account-partitioned local preferences.
+ *
+ * Every key is prefixed with the owning partition (`p_<uid>_...`), so the
+ * signed-out guest, Account A and Account B can never read or overwrite each
+ * other's profile, settings, achievements, interruption markers or pending
+ * cloud reset. The single physical DataStore file is retained for a simple,
+ * atomic migration; logical isolation comes from the key prefix and the active
+ * partition.
+ *
+ * A `PartitionState` that is initially ready with the guest owner is used by
+ * unit tests and by any helper that does not participate in the account
+ * lifecycle.
+ */
+class SettingsRepository(
+    private val dataStore: DataStore<Preferences>,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val partitionState: PartitionState = PartitionState.readyGuest()
+) : PendingResetStore {
+
+    /**
+     * Emits the value of [reader] for the active partition and re-emits when the
+     * active account changes. Waiting for readiness first guarantees the legacy
+     * migration has completed before any account data is observed.
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun <T> partitioned(reader: (Preferences, String) -> T): Flow<T> = flow {
+        partitionState.awaitReady()
+        emitAll(
+            partitionState.active.flatMapLatest { owner ->
+                preferences().map { prefs -> reader(prefs, owner) }
+            }
+        )
+    }
+
+    private fun preferences(): Flow<Preferences> = dataStore.data
         .catch { error ->
             if (error is IOException) emit(emptyPreferences()) else throw error
         }
 
-    val settings: Flow<AppSettings> = preferences.map { prefs ->
+    /** Emits the active partition id, starting only after the migration is done. */
+    val activePartition: Flow<String> = flow {
+        partitionState.awaitReady()
+        emitAll(partitionState.active)
+    }
+
+    val settings: Flow<AppSettings> = partitioned { prefs, owner ->
         AppSettings(
-            soundEnabled = prefs[Keys.SOUND] ?: true,
-            hapticsEnabled = prefs[Keys.HAPTICS] ?: true,
-            highlightMatchingNumbers = prefs[Keys.HIGHLIGHT_MATCHING] ?: true,
-            highlightMistakes = prefs[Keys.HIGHLIGHT_MISTAKES] ?: true,
-            immediateConflictWarnings = prefs[Keys.CONFLICT_WARNINGS] ?: true,
-            autoRemoveConflictingNotes = prefs[Keys.AUTO_REMOVE_NOTES] ?: true,
-            mistakeLimit = (prefs[Keys.MISTAKE_LIMIT] ?: 3).coerceIn(0, 5),
-            themeMode = ThemeMode.fromStorage(prefs[Keys.THEME_MODE])
+            soundEnabled = prefs[Keys.sound(owner)] ?: true,
+            hapticsEnabled = prefs[Keys.haptics(owner)] ?: true,
+            highlightMatchingNumbers = prefs[Keys.highlightMatching(owner)] ?: true,
+            highlightMistakes = prefs[Keys.highlightMistakes(owner)] ?: true,
+            immediateConflictWarnings = prefs[Keys.conflictWarnings(owner)] ?: true,
+            autoRemoveConflictingNotes = prefs[Keys.autoRemoveNotes(owner)] ?: true,
+            mistakeLimit = (prefs[Keys.mistakeLimit(owner)] ?: 3).coerceIn(0, 5),
+            themeMode = ThemeMode.fromStorage(prefs[Keys.themeMode(owner)])
         )
     }
 
     /** Last local date on which the daily invitation was displayed. */
-    val dailyPromptLastShownDate: Flow<LocalDate?> = preferences.map { prefs ->
-        prefs[Keys.DAILY_PROMPT_DATE]?.let { stored ->
+    val dailyPromptLastShownDate: Flow<LocalDate?> = partitioned { prefs, owner ->
+        prefs[Keys.dailyPromptDate(owner)]?.let { stored ->
             runCatching { LocalDate.parse(stored) }.getOrNull()
         }
     }
 
     /**
      * The locally stored profile identity. Missing or blank values fall back to
-     * the friendly defaults, so a fresh install always has a usable profile.
+     * the friendly defaults, so every fresh partition has a usable profile.
      */
-    val playerProfile: Flow<PlayerProfile> = preferences.map { prefs ->
+    val playerProfile: Flow<PlayerProfile> = partitioned { prefs, owner ->
         PlayerProfile(
-            name = prefs[Keys.PLAYER_NAME]
+            name = prefs[Keys.playerName(owner)]
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
                 ?: PlayerProfile.DEFAULT_NAME,
-            avatarId = prefs[Keys.PLAYER_AVATAR]
+            avatarId = prefs[Keys.playerAvatar(owner)]
                 ?.takeIf { it.isNotBlank() }
-                ?: PlayerProfile.DEFAULT_AVATAR_ID
+                ?: PlayerProfile.DEFAULT_AVATAR_ID,
+            photoUrl = prefs[Keys.googlePhoto(owner)]
+                ?.takeIf { it.isNotBlank() && prefs[Keys.avatarCustomized(owner)] != true }
         )
     }
+
+    /** Achievements with their first-known unlock time, for cloud merging. */
+    val achievementUnlockTimestamps: Flow<Map<String, Long>> = partitioned { prefs, owner ->
+        decodeTimestampMap(prefs[Keys.achievementUnlockedAt(owner)])
+    }
+
+    /**
+     * UID whose cloud history must be cleared before the next merge because the
+     * player reset statistics, possibly while offline. The marker lives in the
+     * account's own partition, so it can never delete another player's progress.
+     */
+    val pendingCloudResetUid: Flow<String?> = partitioned { prefs, owner ->
+        prefs[Keys.pendingCloudResetUid(owner)]?.takeIf { it.isNotBlank() }
+    }
+
+    override suspend fun markPending(uid: String) {
+        // Stored in the UID's own partition even if the active account already
+        // moved on, so the marker can never be applied to a different account.
+        partitionState.awaitReady()
+        dataStore.edit { prefs -> prefs[Keys.pendingCloudResetUid(uid)] = uid }
+    }
+
+    override suspend fun pendingUid(): String? = pendingCloudResetUid.first()
+
+    override suspend fun clearPending() = edit { prefs, owner ->
+        prefs.remove(Keys.pendingCloudResetUid(owner))
+    }
+
+    /** Gameplay settings plus per-field timestamps used by the cloud merge. */
+    val syncableSettings: Flow<SyncableSettings> = partitioned { prefs, owner ->
+        readSyncableSettings(prefs, owner)
+    }
+
+    /** Settings for an explicit partition, used by UID-bound cloud merges. */
+    suspend fun syncableSettingsFor(owner: String): SyncableSettings =
+        preferences().map { readSyncableSettings(it, owner) }.first()
+
+    /** Locally stored profile identity plus the sync metadata. */
+    val syncableProfile: Flow<SyncableProfile> = partitioned { prefs, owner ->
+        readSyncableProfile(prefs, owner)
+    }
+
+    /** Profile for an explicit partition, used by UID-bound cloud merges. */
+    suspend fun syncableProfileFor(owner: String): SyncableProfile =
+        preferences().map { readSyncableProfile(it, owner) }.first()
+
+    /** Achievement unlock timestamps for an explicit partition. */
+    suspend fun achievementUnlockTimestampsFor(owner: String): Map<String, Long> =
+        preferences().map { prefs ->
+            decodeTimestampMap(prefs[Keys.achievementUnlockedAt(owner)])
+        }.first()
+
+    private fun readSyncableSettings(
+        prefs: Preferences,
+        owner: String
+    ) = SyncableSettings(
+        soundEnabled = prefs[Keys.sound(owner)] ?: true,
+        hapticsEnabled = prefs[Keys.haptics(owner)] ?: true,
+        highlightMatchingNumbers = prefs[Keys.highlightMatching(owner)] ?: true,
+        highlightMistakes = prefs[Keys.highlightMistakes(owner)] ?: true,
+        immediateConflictWarnings = prefs[Keys.conflictWarnings(owner)] ?: true,
+        autoRemoveConflictingNotes = prefs[Keys.autoRemoveNotes(owner)] ?: true,
+        mistakeLimit = (prefs[Keys.mistakeLimit(owner)] ?: 3).coerceIn(0, 5),
+        themeMode = ThemeMode.fromStorage(prefs[Keys.themeMode(owner)]).name,
+        updatedAt = decodeTimestampMap(prefs[Keys.settingsSyncTs(owner)])
+    )
+
+    private fun readSyncableProfile(
+        prefs: Preferences,
+        owner: String
+    ) = SyncableProfile(
+        name = prefs[Keys.playerName(owner)]
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: PlayerProfile.DEFAULT_NAME,
+        avatarId = prefs[Keys.playerAvatar(owner)]
+            ?.takeIf { it.isNotBlank() }
+            ?: PlayerProfile.DEFAULT_AVATAR_ID,
+        customized = prefs[Keys.profileCustomized(owner)] ?: false,
+        updatedAt = prefs[Keys.profileUpdatedAt(owner)] ?: 0L
+    )
 
     /**
      * Session keys of classic gameplay sessions that became active but whose
@@ -72,18 +207,18 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
      * run may have ended without a clean save, so the next launch can offer
      * to continue.
      */
-    val activeInterruptions: Flow<Set<String>> = preferences.map { prefs ->
-        prefs[Keys.INTERRUPTED_SESSIONS] ?: emptySet()
+    val activeInterruptions: Flow<Set<String>> = partitioned { prefs, owner ->
+        prefs[Keys.interruptedSessions(owner)] ?: emptySet()
     }
 
     /** Achievement badges whose conditions have already been satisfied. */
-    val unlockedAchievementIds: Flow<Set<String>> = preferences.map { prefs ->
-        prefs[Keys.UNLOCKED_ACHIEVEMENTS] ?: emptySet()
+    val unlockedAchievementIds: Flow<Set<String>> = partitioned { prefs, owner ->
+        prefs[Keys.unlockedAchievements(owner)] ?: emptySet()
     }
 
     /** Unlock badges waiting to be shown once in the Profile notification. */
-    val pendingAchievementNotifications: Flow<Set<String>> = preferences.map { prefs ->
-        prefs[Keys.PENDING_ACHIEVEMENT_NOTIFICATIONS] ?: emptySet()
+    val pendingAchievementNotifications: Flow<Set<String>> = partitioned { prefs, owner ->
+        prefs[Keys.pendingAchievementNotifications(owner)] ?: emptySet()
     }
 
     /**
@@ -91,84 +226,129 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
      * Seeding deliberately does not queue notifications, so a long-time player
      * is not flooded with old badges on the first launch after this feature.
      */
-    val achievementSystemInitialized: Flow<Boolean> = preferences.map { prefs ->
-        prefs[Keys.ACHIEVEMENTS_INITIALIZED] ?: false
+    val achievementSystemInitialized: Flow<Boolean> = partitioned { prefs, owner ->
+        prefs[Keys.achievementsInitialized(owner)] ?: false
     }
 
-    suspend fun setSoundEnabled(enabled: Boolean) = edit { it[Keys.SOUND] = enabled }
+    suspend fun setSoundEnabled(enabled: Boolean) =
+        editSetting(SyncableSettings.FIELD_SOUND) { prefs, owner ->
+            prefs[Keys.sound(owner)] = enabled
+        }
 
-    suspend fun setHapticsEnabled(enabled: Boolean) = edit { it[Keys.HAPTICS] = enabled }
+    suspend fun setHapticsEnabled(enabled: Boolean) =
+        editSetting(SyncableSettings.FIELD_HAPTICS) { prefs, owner ->
+            prefs[Keys.haptics(owner)] = enabled
+        }
 
     suspend fun setHighlightMatchingNumbers(enabled: Boolean) =
-        edit { it[Keys.HIGHLIGHT_MATCHING] = enabled }
+        editSetting(SyncableSettings.FIELD_HIGHLIGHT_MATCHING) { prefs, owner ->
+            prefs[Keys.highlightMatching(owner)] = enabled
+        }
 
     suspend fun setHighlightMistakes(enabled: Boolean) =
-        edit { it[Keys.HIGHLIGHT_MISTAKES] = enabled }
+        editSetting(SyncableSettings.FIELD_HIGHLIGHT_MISTAKES) { prefs, owner ->
+            prefs[Keys.highlightMistakes(owner)] = enabled
+        }
 
     suspend fun setImmediateConflictWarnings(enabled: Boolean) =
-        edit { it[Keys.CONFLICT_WARNINGS] = enabled }
+        editSetting(SyncableSettings.FIELD_CONFLICT_WARNINGS) { prefs, owner ->
+            prefs[Keys.conflictWarnings(owner)] = enabled
+        }
 
     suspend fun setAutoRemoveConflictingNotes(enabled: Boolean) =
-        edit { it[Keys.AUTO_REMOVE_NOTES] = enabled }
+        editSetting(SyncableSettings.FIELD_AUTO_REMOVE_NOTES) { prefs, owner ->
+            prefs[Keys.autoRemoveNotes(owner)] = enabled
+        }
 
     suspend fun setMistakeLimit(limit: Int) =
-        edit { it[Keys.MISTAKE_LIMIT] = limit.coerceIn(0, 5) }
+        editSetting(SyncableSettings.FIELD_MISTAKE_LIMIT) { prefs, owner ->
+            prefs[Keys.mistakeLimit(owner)] = limit.coerceIn(0, 5)
+        }
 
     suspend fun setThemeMode(mode: ThemeMode) =
-        edit { it[Keys.THEME_MODE] = mode.name }
+        editSetting(SyncableSettings.FIELD_THEME) { prefs, owner ->
+            prefs[Keys.themeMode(owner)] = mode.name
+        }
 
     /**
      * Stores the display name. Blank names clear the key so the default is shown;
      * names are trimmed and capped to keep the header layout safe.
      */
-    suspend fun setPlayerName(name: String) = edit { prefs ->
+    suspend fun setPlayerName(name: String) = edit { prefs, owner ->
         val clean = name.trim().take(PlayerProfile.MAX_NAME_LENGTH)
         if (clean.isEmpty()) {
-            prefs.remove(Keys.PLAYER_NAME)
+            prefs.remove(Keys.playerName(owner))
         } else {
-            prefs[Keys.PLAYER_NAME] = clean
+            prefs[Keys.playerName(owner)] = clean
         }
+        // A manual edit is authoritative from now on. The Google name is never
+        // re-applied on later starts or sign-ins. Name and avatar customization
+        // are tracked separately so choosing a portrait never freezes the name.
+        prefs[Keys.nameCustomized(owner)] = true
+        prefs[Keys.profileCustomized(owner)] = true
+        prefs[Keys.profileUpdatedAt(owner)] = clock()
     }
 
-    suspend fun setPlayerAvatar(avatarId: String) = edit { prefs ->
+    suspend fun setPlayerAvatar(avatarId: String) = edit { prefs, owner ->
         if (avatarId.isBlank()) {
-            prefs.remove(Keys.PLAYER_AVATAR)
+            prefs.remove(Keys.playerAvatar(owner))
         } else {
-            prefs[Keys.PLAYER_AVATAR] = avatarId
+            prefs[Keys.playerAvatar(owner)] = avatarId
         }
+        prefs.remove(Keys.googlePhoto(owner))
+        // A chosen portrait outranks the Google photo, but the local avatar is
+        // still a profile preference that must survive a cloud merge.
+        prefs[Keys.avatarCustomized(owner)] = true
+        prefs[Keys.profileCustomized(owner)] = true
+        prefs[Keys.profileUpdatedAt(owner)] = clock()
     }
 
     /** Idempotently records achievement badges that have been earned. */
-    suspend fun mergeUnlockedAchievements(ids: Set<String>) = edit { prefs ->
+    suspend fun mergeUnlockedAchievements(ids: Set<String>) = edit { prefs, owner ->
         if (ids.isEmpty()) return@edit
-        val current = prefs[Keys.UNLOCKED_ACHIEVEMENTS] ?: emptySet()
-        prefs[Keys.UNLOCKED_ACHIEVEMENTS] = current + ids
-    }
-
-    /** Queues newly earned badges for a single unlock notification. */
-    suspend fun addPendingAchievementNotifications(ids: Set<String>) = edit { prefs ->
-        if (ids.isEmpty()) return@edit
-        val current = prefs[Keys.PENDING_ACHIEVEMENT_NOTIFICATIONS] ?: emptySet()
-        prefs[Keys.PENDING_ACHIEVEMENT_NOTIFICATIONS] = current + ids
-    }
-
-    /** Removes a badge after its notification has been dismissed. */
-    suspend fun removePendingAchievementNotification(id: String) = edit { prefs ->
-        val current = prefs[Keys.PENDING_ACHIEVEMENT_NOTIFICATIONS] ?: emptySet()
-        val remaining = current - id
-        if (remaining.isEmpty()) {
-            prefs.remove(Keys.PENDING_ACHIEVEMENT_NOTIFICATIONS)
-        } else {
-            prefs[Keys.PENDING_ACHIEVEMENT_NOTIFICATIONS] = remaining
+        val current = prefs[Keys.unlockedAchievements(owner)] ?: emptySet()
+        prefs[Keys.unlockedAchievements(owner)] = current + ids
+        val timestamps =
+            decodeTimestampMap(prefs[Keys.achievementUnlockedAt(owner)]).toMutableMap()
+        val now = clock()
+        var changed = false
+        ids.forEach { id ->
+            if (timestamps[id] == null) {
+                timestamps[id] = now
+                changed = true
+            }
+        }
+        if (changed) {
+            prefs[Keys.achievementUnlockedAt(owner)] = encodeTimestampMap(timestamps)
         }
     }
 
-    suspend fun markAchievementSystemInitialized() =
-        edit { it[Keys.ACHIEVEMENTS_INITIALIZED] = true }
+    /** Queues newly earned badges for a single unlock notification. */
+    suspend fun addPendingAchievementNotifications(ids: Set<String>) = edit { prefs, owner ->
+        if (ids.isEmpty()) return@edit
+        val current = prefs[Keys.pendingAchievementNotifications(owner)] ?: emptySet()
+        prefs[Keys.pendingAchievementNotifications(owner)] = current + ids
+    }
+
+    /** Removes a badge after its notification has been dismissed. */
+    suspend fun removePendingAchievementNotification(id: String) = edit { prefs, owner ->
+        val current = prefs[Keys.pendingAchievementNotifications(owner)] ?: emptySet()
+        val remaining = current - id
+        if (remaining.isEmpty()) {
+            prefs.remove(Keys.pendingAchievementNotifications(owner))
+        } else {
+            prefs[Keys.pendingAchievementNotifications(owner)] = remaining
+        }
+    }
+
+    suspend fun markAchievementSystemInitialized() = edit { prefs, owner ->
+        prefs[Keys.achievementsInitialized(owner)] = true
+    }
 
     /** Remembers that the daily invitation was seen on [date]. */
-    suspend fun markDailyPromptShown(date: LocalDate) =
-        edit { it[Keys.DAILY_PROMPT_DATE] = date.toString() }
+    suspend fun markDailyPromptShown(date: LocalDate) = edit { prefs, owner ->
+        prefs[Keys.dailyPromptDate(owner)] = date.toString()
+    }
 
     /**
      * Records that classic gameplay for [sessionKey] is active. Called when an
@@ -176,48 +356,422 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
      * the session exits normally, so a process that dies in between leaves it
      * behind as the interruption signal.
      */
-    suspend fun markGameplayActive(sessionKey: String) =
-        edit { prefs ->
-            val current = prefs[Keys.INTERRUPTED_SESSIONS] ?: emptySet()
-            prefs[Keys.INTERRUPTED_SESSIONS] = current + sessionKey
-        }
+    suspend fun markGameplayActive(sessionKey: String) = edit { prefs, owner ->
+        val current = prefs[Keys.interruptedSessions(owner)] ?: emptySet()
+        prefs[Keys.interruptedSessions(owner)] = current + sessionKey
+    }
 
     /**
      * Forgets [sessionKey] once it has exited and its final save succeeded.
      * Only called on a confirmed normal exit, so a failed save keeps the
      * marker in place and the interruption is still reported.
      */
-    suspend fun clearInterruptionMarker(sessionKey: String) =
-        edit { prefs ->
-            val current = prefs[Keys.INTERRUPTED_SESSIONS] ?: emptySet()
-            val remaining = current - sessionKey
-            if (remaining.isEmpty()) {
-                prefs.remove(Keys.INTERRUPTED_SESSIONS)
-            } else {
-                prefs[Keys.INTERRUPTED_SESSIONS] = remaining
-            }
+    suspend fun clearInterruptionMarker(sessionKey: String) = edit { prefs, owner ->
+        val current = prefs[Keys.interruptedSessions(owner)] ?: emptySet()
+        val remaining = current - sessionKey
+        if (remaining.isEmpty()) {
+            prefs.remove(Keys.interruptedSessions(owner))
+        } else {
+            prefs[Keys.interruptedSessions(owner)] = remaining
+        }
+    }
+
+    /**
+     * Remembers the signed-in Google identity and keeps the local profile name
+     * in step with Google's display name until the player renames themselves.
+     *
+     * This is always written into the *active* partition, which the coordinator
+     * switches to the account before calling it. A previous account's identity
+     * can therefore never leak into the newly signed-in account.
+     */
+    suspend fun applyGoogleIdentity(
+        uid: String,
+        displayName: String?,
+        photoUrl: String?
+    ) = edit { prefs, owner ->
+        prefs[Keys.googleUid(owner)] = uid
+        val previousGoogleName = prefs[Keys.googleName(owner)]
+        val cleanDisplayName = displayName
+            ?.trim()
+            ?.take(PlayerProfile.MAX_NAME_LENGTH)
+            ?.takeIf { it.isNotEmpty() }
+        if (cleanDisplayName != null) {
+            prefs[Keys.googleName(owner)] = cleanDisplayName
+        }
+        if (!photoUrl.isNullOrBlank()) {
+            prefs[Keys.googlePhoto(owner)] = photoUrl
         }
 
-    private suspend fun edit(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
-        dataStore.edit { block(it) }
+        val existingName = prefs[Keys.playerName(owner)]?.trim().orEmpty()
+        val legacyCustomName = prefs[Keys.nameCustomized(owner)] == null &&
+            existingName.isNotEmpty() &&
+            existingName != PlayerProfile.DEFAULT_NAME &&
+            existingName != previousGoogleName
+        val nameCustomized = prefs[Keys.nameCustomized(owner)] == true || legacyCustomName
+        if (nameCustomized) {
+            prefs[Keys.nameCustomized(owner)] = true
+            prefs[Keys.profileCustomized(owner)] = true
+            return@edit
+        }
+
+        if (cleanDisplayName != null && cleanDisplayName != existingName) {
+            prefs[Keys.playerName(owner)] = cleanDisplayName
+            prefs[Keys.profileUpdatedAt(owner)] = clock()
+        }
+    }
+
+    /** Applies an already-merged settings snapshot without re-stamping fields. */
+    suspend fun applySyncedSettings(settings: SyncableSettings) = edit { prefs, owner ->
+        writeSyncedSettings(prefs, owner, settings)
+    }
+
+    /** Applies merged settings to an explicit partition (UID-bound merge). */
+    suspend fun applySyncedSettingsFor(owner: String, settings: SyncableSettings) {
+        partitionState.awaitReady()
+        dataStore.edit { prefs -> writeSyncedSettings(prefs, owner, settings) }
+    }
+
+    private fun writeSyncedSettings(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        owner: String,
+        settings: SyncableSettings
+    ) {
+        prefs[Keys.sound(owner)] = settings.soundEnabled
+        prefs[Keys.haptics(owner)] = settings.hapticsEnabled
+        prefs[Keys.highlightMatching(owner)] = settings.highlightMatchingNumbers
+        prefs[Keys.highlightMistakes(owner)] = settings.highlightMistakes
+        prefs[Keys.conflictWarnings(owner)] = settings.immediateConflictWarnings
+        prefs[Keys.autoRemoveNotes(owner)] = settings.autoRemoveConflictingNotes
+        prefs[Keys.mistakeLimit(owner)] = settings.mistakeLimit.coerceIn(0, 5)
+        prefs[Keys.themeMode(owner)] = ThemeMode.fromStorage(settings.themeMode).name
+        prefs[Keys.settingsSyncTs(owner)] = encodeTimestampMap(settings.updatedAt)
+    }
+
+    /** Applies an already-merged profile snapshot without marking it customized. */
+    suspend fun applySyncedProfile(profile: SyncableProfile) = edit { prefs, owner ->
+        writeSyncedProfile(prefs, owner, profile)
+    }
+
+    /** Applies a merged profile to an explicit partition (UID-bound merge). */
+    suspend fun applySyncedProfileFor(owner: String, profile: SyncableProfile) {
+        partitionState.awaitReady()
+        dataStore.edit { prefs -> writeSyncedProfile(prefs, owner, profile) }
+    }
+
+    private fun writeSyncedProfile(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        owner: String,
+        profile: SyncableProfile
+    ) {
+        val clean = profile.name.trim().take(PlayerProfile.MAX_NAME_LENGTH)
+        if (clean.isEmpty()) {
+            prefs.remove(Keys.playerName(owner))
+        } else {
+            prefs[Keys.playerName(owner)] = clean
+        }
+        if (profile.avatarId.isBlank()) {
+            prefs.remove(Keys.playerAvatar(owner))
+        } else {
+            prefs[Keys.playerAvatar(owner)] = profile.avatarId
+        }
+        prefs[Keys.profileCustomized(owner)] = profile.customized
+        prefs[Keys.profileUpdatedAt(owner)] = profile.updatedAt
+        // Keep the name's customization separate from the avatar's. A restored
+        // custom name must not be replaced by a later Google sign-in, while a
+        // restored Google-derived name may still follow the account.
+        val storedGoogleName = prefs[Keys.googleName(owner)]
+        prefs[Keys.nameCustomized(owner)] = profile.customized &&
+            clean.isNotEmpty() &&
+            clean != PlayerProfile.DEFAULT_NAME &&
+            (storedGoogleName == null || clean != storedGoogleName)
+        // A non-default portrait was chosen at some point, so the Google photo
+        // must not replace it after a restore.
+        prefs[Keys.avatarCustomized(owner)] =
+            profile.avatarId.isNotBlank() && profile.avatarId != PlayerProfile.DEFAULT_AVATAR_ID
+    }
+
+    /**
+     * Records the union of local and cloud achievements. Unlocks are never
+     * removed and the earliest known timestamp wins, so a restored device can
+     * never award the same badge a second time.
+     */
+    suspend fun applySyncedAchievements(unlocked: Map<String, Long>) = edit { prefs, owner ->
+        writeSyncedAchievements(prefs, owner, unlocked)
+    }
+
+    /** Applies merged achievements to an explicit partition (UID-bound merge). */
+    suspend fun applySyncedAchievementsFor(owner: String, unlocked: Map<String, Long>) {
+        partitionState.awaitReady()
+        dataStore.edit { prefs -> writeSyncedAchievements(prefs, owner, unlocked) }
+    }
+
+    private fun writeSyncedAchievements(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        owner: String,
+        unlocked: Map<String, Long>
+    ) {
+        if (unlocked.isEmpty()) return
+        val currentIds = prefs[Keys.unlockedAchievements(owner)] ?: emptySet()
+        prefs[Keys.unlockedAchievements(owner)] = currentIds + unlocked.keys
+        val currentTimes =
+            decodeTimestampMap(prefs[Keys.achievementUnlockedAt(owner)]).toMutableMap()
+        unlocked.forEach { (id, time) ->
+            val existing = currentTimes[id]
+            if (existing == null || time < existing) currentTimes[id] = time
+        }
+        prefs[Keys.achievementUnlockedAt(owner)] = encodeTimestampMap(currentTimes)
+    }
+
+    // --- Partition migration / guest import -------------------------------
+
+    /**
+     * Moves every legacy (unprefixed) key into the partition that owned the
+     * device before this upgrade: the last signed-in `google_uid`, or guest
+     * when no account was ever signed in. Returns null when already migrated.
+     */
+    suspend fun migrateLegacyPartitions(): LegacyPartitionMigration? {
+        var result: LegacyPartitionMigration? = null
+        dataStore.edit { prefs ->
+            if (prefs[LEGACY_MIGRATION_DONE] == true) return@edit
+            val legacyUid = prefs[LEGACY_GOOGLE_UID]?.takeIf { it.isNotBlank() }
+            val target = PartitionIds.normalize(legacyUid)
+            val entries = prefs.asMap().entries.toList()
+            entries.forEach { (key, _) ->
+                val name = key.name
+                if (name.startsWith(PartitionIds.DATA_PREFIX) ||
+                    name == LEGACY_MIGRATION_DONE.name ||
+                    name == LEGACY_MIGRATION_OWNER.name
+                ) {
+                    return@forEach
+                }
+                copyValue(
+                    prefs = prefs,
+                    source = key,
+                    targetName = PartitionIds.dataPrefix(target) + name,
+                    overwrite = false
+                )
+                prefs.remove(key)
+            }
+            prefs[LEGACY_MIGRATION_DONE] = true
+            prefs[LEGACY_MIGRATION_OWNER] = target
+            if (target != PartitionIds.GUEST) {
+                // Room rows are stamped as guest by the schema migration. The
+                // ownership hand-off happens after this edit, in its own
+                // transaction, so record that it is still outstanding. If the
+                // process dies in between, the next launch retries instead of
+                // leaving the account's history stranded in guest.
+                prefs[LEGACY_ROOM_ADOPTION_PENDING] = true
+            }
+            result = LegacyPartitionMigration(target)
+        }
+        return result
+    }
+
+    /** Owner chosen by the one-time legacy partition migration, if any. */
+    suspend fun legacyPartitionOwner(): String? =
+        preferences().first()[LEGACY_MIGRATION_OWNER]
+
+    /** True while pre-migration Room rows still need re-attribution. */
+    suspend fun legacyRoomAdoptionPending(): Boolean =
+        preferences().first()[LEGACY_ROOM_ADOPTION_PENDING] == true
+
+    /** Marks the one-time Room ownership hand-off as completed. */
+    suspend fun clearLegacyRoomAdoptionPending() {
+        dataStore.edit { prefs -> prefs.remove(LEGACY_ROOM_ADOPTION_PENDING) }
+    }
+
+    /** True when [owner] holds any non-transient preference (including settings). */
+    suspend fun partitionHasData(owner: String): Boolean {
+        partitionState.awaitReady()
+        val prefs = preferences().first()
+        val prefix = PartitionIds.dataPrefix(owner)
+        return prefs.asMap().keys.any { key ->
+            key.name.startsWith(prefix) &&
+                key.name.removePrefix(prefix) !in IMPORT_EXCLUDED_KEYS
+        }
+    }
+
+    /**
+     * Copies, without overwriting, every importable key from [from] into [to].
+     * The source partition is deliberately left intact.
+     */
+    suspend fun copyPartition(from: String, to: String) {
+        if (PartitionIds.normalize(from) == PartitionIds.normalize(to)) return
+        dataStore.edit { prefs ->
+            val sourcePrefix = PartitionIds.dataPrefix(from)
+            val entries = prefs.asMap().entries.toList()
+            entries.forEach { (key, _) ->
+                if (!key.name.startsWith(sourcePrefix)) return@forEach
+                val base = key.name.removePrefix(sourcePrefix)
+                if (base in IMPORT_EXCLUDED_KEYS) return@forEach
+                copyValue(
+                    prefs = prefs,
+                    source = key,
+                    targetName = PartitionIds.dataPrefix(to) + base,
+                    overwrite = false
+                )
+            }
+        }
+    }
+
+    /** Whether the one-time guest import prompt was already answered for [uid]. */
+    suspend fun guestImportResolved(uid: String): Boolean {
+        val prefs = preferences().first()
+        return prefs[Keys.guestImportResolved(uid)] == true
+    }
+
+    /** Records the guest import decision in the account's own partition. */
+    suspend fun markGuestImportResolved(uid: String) = editPartition(uid) { prefs ->
+        prefs[Keys.guestImportResolved(uid)] = true
+    }
+
+    /** Applies one settings change and stamps only that field for cloud merge. */
+    private suspend fun editSetting(
+        field: String,
+        block: (androidx.datastore.preferences.core.MutablePreferences, String) -> Unit
+    ) = edit { prefs, owner ->
+        block(prefs, owner)
+        val stamps = decodeTimestampMap(prefs[Keys.settingsSyncTs(owner)]).toMutableMap()
+        stamps[field] = clock()
+        prefs[Keys.settingsSyncTs(owner)] = encodeTimestampMap(stamps)
+    }
+
+    private suspend fun edit(
+        block: (androidx.datastore.preferences.core.MutablePreferences, String) -> Unit
+    ) {
+        partitionState.awaitReady()
+        val owner = partitionState.current
+        dataStore.edit { prefs -> block(prefs, owner) }
+    }
+
+    /** Writes into an explicit partition regardless of the active account. */
+    private suspend fun editPartition(
+        owner: String,
+        block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit
+    ) {
+        partitionState.awaitReady()
+        dataStore.edit { prefs -> block(prefs) }
+    }
+
+    private fun copyValue(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        source: Preferences.Key<*>,
+        targetName: String,
+        overwrite: Boolean
+    ) {
+        val value: Any = prefs[source] ?: return
+        fun <T> put(key: Preferences.Key<T>, typed: T) {
+            if (overwrite || prefs[key] == null) prefs[key] = typed
+        }
+        when (value) {
+            is Boolean -> put(booleanPreferencesKey(targetName), value)
+            is Int -> put(intPreferencesKey(targetName), value)
+            is Long -> put(longPreferencesKey(targetName), value)
+            is String -> put(stringPreferencesKey(targetName), value)
+            is Set<*> -> put(
+                stringSetPreferencesKey(targetName),
+                value.filterIsInstance<String>().toSet()
+            )
+        }
     }
 
     private object Keys {
-        val SOUND = booleanPreferencesKey("sound_enabled")
-        val HAPTICS = booleanPreferencesKey("haptics_enabled")
-        val HIGHLIGHT_MATCHING = booleanPreferencesKey("highlight_matching")
-        val HIGHLIGHT_MISTAKES = booleanPreferencesKey("highlight_mistakes")
-        val CONFLICT_WARNINGS = booleanPreferencesKey("conflict_warnings")
-        val AUTO_REMOVE_NOTES = booleanPreferencesKey("auto_remove_notes")
-        val MISTAKE_LIMIT = intPreferencesKey("mistake_limit")
-        val THEME_MODE = stringPreferencesKey("theme_mode")
-        val DAILY_PROMPT_DATE = stringPreferencesKey("daily_prompt_shown_date")
-        val INTERRUPTED_SESSIONS = stringSetPreferencesKey("interrupted_sessions")
-        val PLAYER_NAME = stringPreferencesKey("player_name")
-        val PLAYER_AVATAR = stringPreferencesKey("player_avatar")
-        val UNLOCKED_ACHIEVEMENTS = stringSetPreferencesKey("unlocked_achievements")
-        val PENDING_ACHIEVEMENT_NOTIFICATIONS =
-            stringSetPreferencesKey("pending_achievement_notifications")
-        val ACHIEVEMENTS_INITIALIZED = booleanPreferencesKey("achievements_initialized")
+        private fun name(base: String, owner: String): String =
+            PartitionIds.dataPrefix(owner) + base
+
+        fun sound(owner: String) = booleanPreferencesKey(name("sound_enabled", owner))
+        fun haptics(owner: String) = booleanPreferencesKey(name("haptics_enabled", owner))
+        fun highlightMatching(owner: String) =
+            booleanPreferencesKey(name("highlight_matching", owner))
+        fun highlightMistakes(owner: String) =
+            booleanPreferencesKey(name("highlight_mistakes", owner))
+        fun conflictWarnings(owner: String) =
+            booleanPreferencesKey(name("conflict_warnings", owner))
+        fun autoRemoveNotes(owner: String) =
+            booleanPreferencesKey(name("auto_remove_notes", owner))
+        fun mistakeLimit(owner: String) = intPreferencesKey(name("mistake_limit", owner))
+        fun themeMode(owner: String) = stringPreferencesKey(name("theme_mode", owner))
+        fun dailyPromptDate(owner: String) =
+            stringPreferencesKey(name("daily_prompt_shown_date", owner))
+        fun interruptedSessions(owner: String) =
+            stringSetPreferencesKey(name("interrupted_sessions", owner))
+        fun playerName(owner: String) = stringPreferencesKey(name("player_name", owner))
+        fun playerAvatar(owner: String) = stringPreferencesKey(name("player_avatar", owner))
+        fun unlockedAchievements(owner: String) =
+            stringSetPreferencesKey(name("unlocked_achievements", owner))
+        fun pendingAchievementNotifications(owner: String) =
+            stringSetPreferencesKey(name("pending_achievement_notifications", owner))
+        fun achievementsInitialized(owner: String) =
+            booleanPreferencesKey(name("achievements_initialized", owner))
+
+        // Optional Google account metadata and cloud-merge bookkeeping. These
+        // are also account-scoped so one account's identity cannot leak.
+        fun googleUid(owner: String) = stringPreferencesKey(name("google_uid", owner))
+        fun googleName(owner: String) = stringPreferencesKey(name("google_display_name", owner))
+        fun googlePhoto(owner: String) = stringPreferencesKey(name("google_photo_url", owner))
+        fun profileCustomized(owner: String) =
+            booleanPreferencesKey(name("profile_customized", owner))
+        fun nameCustomized(owner: String) =
+            booleanPreferencesKey(name("name_customized", owner))
+        fun avatarCustomized(owner: String) =
+            booleanPreferencesKey(name("avatar_customized", owner))
+        fun profileUpdatedAt(owner: String) =
+            longPreferencesKey(name("profile_updated_at", owner))
+        fun achievementUnlockedAt(owner: String) =
+            stringPreferencesKey(name("achievement_unlocked_at", owner))
+        fun settingsSyncTs(owner: String) =
+            stringPreferencesKey(name("settings_sync_timestamps", owner))
+        fun pendingCloudResetUid(owner: String) =
+            stringPreferencesKey(name("pending_cloud_reset_uid", owner))
+        fun guestImportResolved(owner: String) =
+            booleanPreferencesKey(name("guest_import_resolved", owner))
+    }
+
+    private fun encodeTimestampMap(values: Map<String, Long>): String =
+        values.entries
+            .sortedBy { it.key }
+            .joinToString(";") { "${it.key}=${it.value}" }
+
+    private fun decodeTimestampMap(raw: String?): Map<String, Long> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return raw.split(';').mapNotNull { entry ->
+            val separator = entry.lastIndexOf('=')
+            if (separator <= 0) return@mapNotNull null
+            val key = entry.substring(0, separator)
+            val value = entry.substring(separator + 1).toLongOrNull()
+            if (key.isBlank() || value == null) null else key to value
+        }.toMap()
+    }
+
+    private companion object {
+        // Legacy, unprefixed keys used only by the one-time migration.
+        val LEGACY_MIGRATION_DONE = booleanPreferencesKey("partition_migration_v1_done")
+        val LEGACY_MIGRATION_OWNER = stringPreferencesKey("partition_migration_v1_owner")
+        val LEGACY_ROOM_ADOPTION_PENDING =
+            booleanPreferencesKey("partition_room_adoption_v1_pending")
+        val LEGACY_GOOGLE_UID = stringPreferencesKey("google_uid")
+
+        /**
+         * Keys that must never be copied by the guest import:
+         * - identity/customization belongs to the signed-in account;
+         * - transient notices must not follow progress into another partition;
+         * - the reset marker is account-specific;
+         * - achievements are re-seeded from the imported completions.
+         */
+        val IMPORT_EXCLUDED_KEYS = setOf(
+            "google_uid",
+            "google_display_name",
+            "google_photo_url",
+            "profile_customized",
+            "name_customized",
+            "avatar_customized",
+            "profile_updated_at",
+            "guest_import_resolved",
+            "interrupted_sessions",
+            "daily_prompt_shown_date",
+            "pending_achievement_notifications",
+            "pending_cloud_reset_uid",
+            "achievements_initialized"
+        )
     }
 }

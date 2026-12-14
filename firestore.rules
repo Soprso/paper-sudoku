@@ -1,0 +1,402 @@
+rules_version = '2';
+
+// =============================================================================
+// Paper Sudoku — Cloud Firestore security rules (AUDITED PROPOSAL — NOT DEPLOYED)
+// =============================================================================
+// Scope:
+//   Only the optional Google backup feature writes here. Each user can read and
+//   write only their own `users/{uid}` tree. No collection is world-readable.
+//
+// This file is intentionally inert until it is published in the Firebase
+// Console (Firestore → Rules) or with `firebase deploy --only firestore:rules`.
+// It has NOT been deployed by the implementation that produced it.
+//
+// Schema version covered: 1 (see CloudCodec.SCHEMA_VERSION).
+//
+// Firestore layout written by CloudSyncRepository:
+//   users/{uid}                          schemaVersion, lastSyncedAt, updatedAt
+//   users/{uid}/profile/main             schemaVersion, name, avatarId,
+//                                        customized, updatedAt
+//   users/{uid}/settings/main            schemaVersion, 8 gameplay settings,
+//                                        fieldUpdatedAt (per-field stamps)
+//   users/{uid}/achievements/main        schemaVersion, unlocked, updatedAt
+//   users/{uid}/meta/statistics          schemaVersion, derived counters,
+//                                        dailyCompletionDates, classic/daily/shop
+//   users/{uid}/completedGames/{hash}    one document per completed sessionKey
+//   users/{uid}/sessions/{hash}          live/failed sessions only
+//
+// `{hash}` is the lowercase hex SHA-256 of `sessionKey` (64 characters).
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Everything outside a signed-in user's own tree stays closed. Note that
+    // Firestore grants access when *any* matching allow evaluates to true, so
+    // this catch-all closes unmatched paths rather than revoking the grants
+    // declared below.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    match /users/{uid} {
+
+      // ---------------------------------------------------------------------
+      // Identity helpers
+      // ---------------------------------------------------------------------
+      function signedIn() {
+        return request.auth != null;
+      }
+
+      // Defense in depth: the app only offers Google, so require the Google
+      // provider even if another provider is enabled on the project later.
+      function viaGoogle() {
+        return signedIn()
+          && request.auth.token.firebase.sign_in_provider == 'google.com';
+      }
+
+      function owner() {
+        return viaGoogle() && request.auth.uid == uid;
+      }
+
+      // ---------------------------------------------------------------------
+      // Purchase-data guard
+      // ---------------------------------------------------------------------
+      // Applied to the document being written and to every nested map whose
+      // keys are free-form (settings stamps, achievement ids, statistics mode
+      // summaries). This is a server-side guard for purchase-related *field
+      // names*. Rules cannot generically iterate map values, so an owner could
+      // still store arbitrary nested data under an allowed achievement id; that
+      // never crosses user boundaries and the client ignores non-numeric
+      // achievement values.
+      function hasForbiddenKeys(value) {
+        return value.keys().hasAny([
+          'purchase', 'purchases', 'purchaseToken', 'billing', 'entitlement',
+          'entitlements', 'premium', 'isPremium', 'token', 'sku', 'order',
+          'orderId', 'receipt', 'subscription', 'subscriptions', 'productId'
+        ]);
+      }
+
+      function noPurchaseKeys() {
+        return !hasForbiddenKeys(request.resource.data)
+          && (!('fieldUpdatedAt' in request.resource.data)
+              || !(request.resource.data.fieldUpdatedAt is map)
+              || !hasForbiddenKeys(request.resource.data.fieldUpdatedAt))
+          && (!('unlocked' in request.resource.data)
+              || !(request.resource.data.unlocked is map)
+              || !hasForbiddenKeys(request.resource.data.unlocked))
+          && (!('classic' in request.resource.data)
+              || !(request.resource.data.classic is map)
+              || !hasForbiddenKeys(request.resource.data.classic))
+          && (!('daily' in request.resource.data)
+              || !(request.resource.data.daily is map)
+              || !hasForbiddenKeys(request.resource.data.daily))
+          && (!('shop' in request.resource.data)
+              || !(request.resource.data.shop is map)
+              || !hasForbiddenKeys(request.resource.data.shop));
+      }
+
+      // Document ids are always SHA-256(sessionKey) in lowercase hex.
+      function documentIdIsHash(documentId) {
+        return documentId.matches('[0-9a-f]{64}');
+      }
+
+      // ---------------------------------------------------------------------
+      // Shape helpers. Every required field in CloudCodec is type-checked;
+      // optional fields are checked only when present.
+      // ---------------------------------------------------------------------
+      function rootShape() {
+        return request.resource.data.keys().hasOnly([
+            'schemaVersion', 'lastSyncedAt', 'updatedAt'
+          ])
+          && request.resource.data.schemaVersion == 1
+          && request.resource.data.updatedAt is number
+          // clearRemoteProgress() may create the root before the first full
+          // sync, with only schemaVersion + updatedAt. The next sync adds
+          // lastSyncedAt, so it must be optional here.
+          && (!('lastSyncedAt' in request.resource.data)
+              || request.resource.data.lastSyncedAt is number);
+      }
+
+      function completedGameShape() {
+        return request.resource.data.keys().hasOnly([
+            'sessionKey', 'puzzleId', 'difficulty', 'level', 'dailyDate',
+            'isDaily', 'durationMillis', 'mistakes', 'hintsUsed', 'completedAt',
+            'wasPerfect', 'score', 'originalGrid', 'completedGrid',
+            'manualEntryPoints', 'rowBonusPoints', 'columnBonusPoints',
+            'boxBonusPoints', 'puzzleCompletionBonus', 'difficultyMultiplier',
+            'finalScore', 'schemaVersion'
+          ])
+          && request.resource.data.sessionKey is string
+          && request.resource.data.sessionKey.size() > 0
+          && request.resource.data.sessionKey.size() <= 256
+          && request.resource.data.difficulty is string
+          && request.resource.data.difficulty in
+              ['EASY', 'MEDIUM', 'HARD', 'DIABOLICAL']
+          && request.resource.data.isDaily is bool
+          && request.resource.data.durationMillis is number
+          && request.resource.data.durationMillis >= 0
+          && request.resource.data.mistakes is number
+          && request.resource.data.mistakes >= 0
+          && request.resource.data.hintsUsed is number
+          && request.resource.data.hintsUsed >= 0
+          && request.resource.data.completedAt is number
+          && request.resource.data.wasPerfect is bool
+          && request.resource.data.score is number
+          && request.resource.data.manualEntryPoints is number
+          && request.resource.data.rowBonusPoints is number
+          && request.resource.data.columnBonusPoints is number
+          && request.resource.data.boxBonusPoints is number
+          && request.resource.data.puzzleCompletionBonus is number
+          && request.resource.data.difficultyMultiplier is number
+          && request.resource.data.finalScore is number
+          && request.resource.data.schemaVersion == 1
+          && (!('puzzleId' in request.resource.data)
+              || request.resource.data.puzzleId is number)
+          && (!('level' in request.resource.data)
+              || request.resource.data.level is number)
+          && (!('dailyDate' in request.resource.data)
+              || request.resource.data.dailyDate is string)
+          && (!('originalGrid' in request.resource.data)
+              || (request.resource.data.originalGrid is string
+                  && request.resource.data.originalGrid.size() == 81))
+          && (!('completedGrid' in request.resource.data)
+              || (request.resource.data.completedGrid is string
+                  && request.resource.data.completedGrid.size() == 81));
+      }
+
+      function sessionShape() {
+        return request.resource.data.keys().hasOnly([
+            'sessionKey', 'mode', 'puzzleId', 'dailyDate', 'difficulty',
+            'level', 'initialGrid', 'solution', 'playerGrid', 'notes',
+            'hintedCells', 'lockedCells', 'mistakes', 'hintsUsed',
+            'elapsedMillis', 'status', 'startedAt', 'updatedAt', 'completedAt',
+            'score', 'manualEntryPoints', 'rowBonusPoints', 'columnBonusPoints',
+            'boxBonusPoints', 'puzzleCompletionBonus', 'schemaVersion'
+          ])
+          && request.resource.data.sessionKey is string
+          && request.resource.data.sessionKey.size() > 0
+          && request.resource.data.sessionKey.size() <= 256
+          && request.resource.data.mode is string
+          && request.resource.data.mode in ['DAILY', 'LEVEL', 'REPLAY', 'SHOP']
+          && request.resource.data.difficulty is string
+          && request.resource.data.difficulty in
+              ['EASY', 'MEDIUM', 'HARD', 'DIABOLICAL']
+          && request.resource.data.initialGrid is string
+          && request.resource.data.initialGrid.size() == 81
+          && request.resource.data.solution is string
+          && request.resource.data.solution.size() == 81
+          && request.resource.data.playerGrid is string
+          && request.resource.data.playerGrid.size() == 81
+          && request.resource.data.notes is string
+          && request.resource.data.hintedCells is string
+          && request.resource.data.lockedCells is string
+          && request.resource.data.mistakes is number
+          && request.resource.data.mistakes >= 0
+          && request.resource.data.hintsUsed is number
+          && request.resource.data.hintsUsed >= 0
+          && request.resource.data.elapsedMillis is number
+          && request.resource.data.elapsedMillis >= 0
+          // Only live and failed attempts are uploaded; a COMPLETED session
+          // would duplicate the canonical completion row.
+          && request.resource.data.status in ['IN_PROGRESS', 'FAILED']
+          && request.resource.data.startedAt is number
+          && request.resource.data.updatedAt is number
+          && request.resource.data.score is number
+          && request.resource.data.manualEntryPoints is number
+          && request.resource.data.rowBonusPoints is number
+          && request.resource.data.columnBonusPoints is number
+          && request.resource.data.boxBonusPoints is number
+          && request.resource.data.puzzleCompletionBonus is number
+          && request.resource.data.schemaVersion == 1
+          && (!('puzzleId' in request.resource.data)
+              || request.resource.data.puzzleId is number)
+          && (!('level' in request.resource.data)
+              || request.resource.data.level is number)
+          && (!('dailyDate' in request.resource.data)
+              || request.resource.data.dailyDate is string)
+          && (!('completedAt' in request.resource.data)
+              || request.resource.data.completedAt is number);
+      }
+
+      function stampMapShape(stamps) {
+        return stamps.keys().hasOnly([
+            'soundEnabled', 'hapticsEnabled', 'highlightMatchingNumbers',
+            'highlightMistakes', 'immediateConflictWarnings',
+            'autoRemoveConflictingNotes', 'mistakeLimit', 'themeMode'
+          ])
+          && (!('soundEnabled' in stamps) || stamps.soundEnabled is number)
+          && (!('hapticsEnabled' in stamps) || stamps.hapticsEnabled is number)
+          && (!('highlightMatchingNumbers' in stamps)
+              || stamps.highlightMatchingNumbers is number)
+          && (!('highlightMistakes' in stamps)
+              || stamps.highlightMistakes is number)
+          && (!('immediateConflictWarnings' in stamps)
+              || stamps.immediateConflictWarnings is number)
+          && (!('autoRemoveConflictingNotes' in stamps)
+              || stamps.autoRemoveConflictingNotes is number)
+          && (!('mistakeLimit' in stamps) || stamps.mistakeLimit is number)
+          && (!('themeMode' in stamps) || stamps.themeMode is number);
+      }
+
+      function settingsShape() {
+        return request.resource.data.keys().hasOnly([
+            'schemaVersion', 'soundEnabled', 'hapticsEnabled',
+            'highlightMatchingNumbers', 'highlightMistakes',
+            'immediateConflictWarnings', 'autoRemoveConflictingNotes',
+            'mistakeLimit', 'themeMode', 'fieldUpdatedAt'
+          ])
+          && request.resource.data.soundEnabled is bool
+          && request.resource.data.hapticsEnabled is bool
+          && request.resource.data.highlightMatchingNumbers is bool
+          && request.resource.data.highlightMistakes is bool
+          && request.resource.data.immediateConflictWarnings is bool
+          && request.resource.data.autoRemoveConflictingNotes is bool
+          && request.resource.data.mistakeLimit is number
+          && request.resource.data.mistakeLimit >= 0
+          && request.resource.data.mistakeLimit <= 5
+          && request.resource.data.themeMode is string
+          && request.resource.data.fieldUpdatedAt is map
+          && stampMapShape(request.resource.data.fieldUpdatedAt)
+          && request.resource.data.schemaVersion == 1;
+      }
+
+      function profileShape() {
+        return request.resource.data.keys().hasOnly([
+            'schemaVersion', 'name', 'avatarId', 'customized', 'updatedAt'
+          ])
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 24
+          && request.resource.data.avatarId is string
+          && request.resource.data.avatarId.size() > 0
+          && request.resource.data.avatarId.size() <= 64
+          && request.resource.data.customized is bool
+          && request.resource.data.updatedAt is number
+          && request.resource.data.schemaVersion == 1;
+      }
+
+      function achievementsShape() {
+        return request.resource.data.keys().hasOnly([
+            'schemaVersion', 'unlocked', 'updatedAt'
+          ])
+          && request.resource.data.unlocked is map
+          && request.resource.data.unlocked.size() <= 100
+          && request.resource.data.updatedAt is number
+          && request.resource.data.schemaVersion == 1;
+      }
+
+      function modeSummaryShape(summary) {
+        return summary.keys().hasOnly([
+            'totalPuzzles', 'lifetimeScore', 'highestScore', 'averageScore',
+            'perfectWins', 'bestTimeMillis'
+          ])
+          && summary.totalPuzzles is number
+          && summary.lifetimeScore is number
+          && summary.highestScore is number
+          && summary.averageScore is number
+          && summary.perfectWins is number
+          && (!('bestTimeMillis' in summary)
+              || summary.bestTimeMillis is number);
+      }
+
+      function statisticsShape() {
+        return request.resource.data.keys().hasOnly([
+            'schemaVersion', 'totalScore', 'totalCompleted', 'totalGamesPlayed',
+            'winRatePercent', 'currentStreak', 'longestStreak',
+            'totalSolvingTimeMillis', 'totalHintsUsed', 'highestSingleScore',
+            'averageScore', 'dailyCompletionDates', 'classic', 'daily', 'shop',
+            'updatedAt'
+          ])
+          && request.resource.data.schemaVersion == 1
+          && request.resource.data.totalScore is number
+          && request.resource.data.totalCompleted is number
+          && request.resource.data.totalGamesPlayed is number
+          && request.resource.data.winRatePercent is number
+          && request.resource.data.currentStreak is number
+          && request.resource.data.longestStreak is number
+          && request.resource.data.totalSolvingTimeMillis is number
+          && request.resource.data.totalHintsUsed is number
+          && request.resource.data.highestSingleScore is number
+          && request.resource.data.averageScore is number
+          && request.resource.data.dailyCompletionDates is list
+          && request.resource.data.classic is map
+          && modeSummaryShape(request.resource.data.classic)
+          && request.resource.data.daily is map
+          && modeSummaryShape(request.resource.data.daily)
+          && request.resource.data.shop is map
+          && modeSummaryShape(request.resource.data.shop)
+          && request.resource.data.updatedAt is number;
+      }
+
+      // ---------------------------------------------------------------------
+      // Root user document: schema version + sync metadata only.
+      // ---------------------------------------------------------------------
+      allow read: if owner();
+      allow create, update: if owner() && rootShape() && noPurchaseKeys();
+      allow delete: if false;
+
+      // ---------------------------------------------------------------------
+      // Completion history: one document per sessionKey hash.
+      // ---------------------------------------------------------------------
+      match /completedGames/{documentId} {
+        allow read: if owner();
+        allow create, update:
+          if owner()
+            && documentIdIsHash(documentId)
+            && completedGameShape()
+            && noPurchaseKeys();
+        // Deletion is only mirrored from the app's explicit statistics reset.
+        allow delete: if owner();
+      }
+
+      // ---------------------------------------------------------------------
+      // Unfinished / failed sessions. Completed keys are removed client-side;
+      // the rules cannot express that cross-document invariant.
+      // ---------------------------------------------------------------------
+      match /sessions/{documentId} {
+        allow read: if owner();
+        allow create, update:
+          if owner()
+            && documentIdIsHash(documentId)
+            && sessionShape()
+            && noPurchaseKeys();
+        allow delete: if owner();
+      }
+
+      // ---------------------------------------------------------------------
+      // Identity, settings, achievements and derived statistics.
+      // ---------------------------------------------------------------------
+      match /profile/main {
+        allow read: if owner();
+        allow create, update: if owner() && profileShape() && noPurchaseKeys();
+        allow delete: if false;
+      }
+
+      match /settings/main {
+        allow read: if owner();
+        allow create, update: if owner() && settingsShape() && noPurchaseKeys();
+        allow delete: if false;
+      }
+
+      match /achievements/main {
+        allow read: if owner();
+        allow create, update:
+          if owner() && achievementsShape() && noPurchaseKeys();
+        allow delete: if false;
+      }
+
+      match /meta/statistics {
+        allow read: if owner();
+        allow create, update:
+          if owner() && statisticsShape() && noPurchaseKeys();
+        allow delete: if false;
+      }
+
+      // Any other document under a user's tree is denied.
+      match /{collection}/{document} {
+        allow read, write: if false;
+      }
+    }
+  }
+}

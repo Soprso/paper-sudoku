@@ -1,0 +1,445 @@
+package com.paper.sudoku.data.cloud
+
+import androidx.room.withTransaction
+import com.google.firebase.firestore.CollectionReference
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
+import com.paper.sudoku.data.database.AppDatabase
+import com.paper.sudoku.data.partition.PartitionState
+import com.paper.sudoku.data.repository.StatisticsRepository
+import com.paper.sudoku.domain.model.GameStatus
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+
+/**
+ * Bi-directional merge between the local Room database + DataStore and Cloud
+ * Firestore.
+ *
+ * Local storage stays authoritative. This class never deletes local progress,
+ * never deletes cloud history, never adds cumulative counters together (scores
+ * live on de-duplicated completion rows), and never touches purchase data.
+ *
+ * Firestore layout under the authenticated UID:
+ * ```
+ * users/{uid}                          schemaVersion, timestamps
+ * users/{uid}/profile/main              name, avatarId, customized, updatedAt
+ * users/{uid}/settings/main             gameplay settings + per-field stamps
+ * users/{uid}/achievements/main         id -> first unlock time
+ * users/{uid}/meta/statistics           derived read-only snapshot
+ * users/{uid}/completedGames/{hash}     one document per sessionKey
+ * users/{uid}/sessions/{hash}           live/failed sessions only
+ * ```
+ */
+class CloudSyncRepository(
+    private val database: AppDatabase,
+    private val settingsRepository: com.paper.sudoku.data.preferences.SettingsRepository,
+    private val statisticsRepository: StatisticsRepository,
+    private val firestore: FirebaseFirestore = FirebaseFirestore.getInstance(),
+    private val clock: () -> Long = System::currentTimeMillis,
+    /**
+     * The active local partition. A merge is only ever allowed to read or write
+     * the partition of the UID that started it.
+     */
+    private val partitionState: PartitionState = PartitionState.readyGuest()
+) : CloudSyncEngine {
+
+    private suspend fun checkpoint(uid: String, isActive: () -> Boolean) {
+        partitionState.awaitReady()
+        if (!isActive() || partitionState.current != uid) {
+            throw StaleSyncException(uid)
+        }
+    }
+
+    override suspend fun sync(
+        uid: String,
+        onPhase: (CloudSyncState) -> Unit,
+        isActive: () -> Boolean
+    ): SyncOutcome = coroutineScope {
+        checkpoint(uid, isActive)
+        val userRef = firestore.collection("users").document(uid)
+        val completedRef = userRef.collection("completedGames")
+        val sessionsRef = userRef.collection("sessions")
+        val profileRef = userRef.collection("profile").document(MAIN_DOCUMENT)
+        val settingsRef = userRef.collection("settings").document(MAIN_DOCUMENT)
+        val achievementsRef = userRef.collection("achievements").document(MAIN_DOCUMENT)
+
+        val rootDeferred = async { userRef.get().awaitResult() }
+        val completedDeferred = async { completedRef.get().awaitResult() }
+        val sessionsDeferred = async { sessionsRef.get().awaitResult() }
+        val profileDeferred = async { profileRef.get().awaitResult() }
+        val settingsDeferred = async { settingsRef.get().awaitResult() }
+        val achievementsDeferred = async { achievementsRef.get().awaitResult() }
+
+        val rootDoc = rootDeferred.await()
+        val remoteGames = completedDeferred.await().documents.mapNotNull { snapshot ->
+            val data: Map<String, Any> = snapshot.data ?: return@mapNotNull null
+            CloudCodec.completedGameFromMap(data)?.copy(ownerUid = uid)
+        }
+        val remoteSessions = sessionsDeferred.await().documents.mapNotNull { snapshot ->
+            val data: Map<String, Any> = snapshot.data ?: return@mapNotNull null
+            CloudCodec.sessionFromMap(data)?.copy(ownerUid = uid)
+        }
+        val profileDoc = profileDeferred.await()
+        val settingsDoc = settingsDeferred.await()
+        val achievementsDoc = achievementsDeferred.await()
+
+        val hasRemoteData = rootDoc.exists() ||
+            remoteGames.isNotEmpty() ||
+            remoteSessions.isNotEmpty() ||
+            profileDoc.exists() ||
+            settingsDoc.exists() ||
+            achievementsDoc.exists()
+
+        onPhase(
+            if (hasRemoteData) CloudSyncState.Restoring else CloudSyncState.InitialBackup
+        )
+
+        val completedDao = database.completedGameDao()
+        val sessionDao = database.gameSessionDao()
+        val dailyDao = database.dailyPuzzleDao()
+        val localGames = completedDao.getAllForOwner(uid)
+        val localSessions = sessionDao.getAllForOwner(uid)
+        val mergedGames = CloudMerge.mergeCompletedGames(localGames, remoteGames)
+        val completedKeys = mergedGames.map { it.sessionKey }.toSet()
+        val mergedSessions = CloudMerge.mergeSessions(
+            local = localSessions,
+            remote = remoteSessions,
+            completedSessionKeys = completedKeys
+        )
+
+        val localGamesByKey = localGames.associateBy { it.sessionKey }
+        val localSessionsByKey = localSessions.associateBy { it.sessionKey }
+
+        // A stale local attempt for a puzzle completed elsewhere must not keep
+        // offering "Continue" (or a failed attempt in the win rate) even though
+        // the completion record says it is solved.
+        val staleLocalSessions = localSessions.filter { session ->
+            session.sessionKey in completedKeys &&
+                session.status != GameStatus.COMPLETED.name
+        }
+
+        // Completed sessions are not uploaded, but a restored daily puzzle still
+        // needs one locally so Home can show "Solved" and "Review puzzle".
+        val restoredDailySessions = mergedGames
+            .filter { game ->
+                game.isDaily &&
+                    localSessionsByKey[game.sessionKey]?.status != GameStatus.COMPLETED.name
+            }
+            .mapNotNull(CloudMerge::completedSessionFromGame)
+            .map { it.copy(ownerUid = uid) }
+
+        checkpoint(uid, isActive)
+        database.withTransaction {
+            checkpoint(uid, isActive)
+            staleLocalSessions.forEach { sessionDao.deleteByKeyForOwner(it.sessionKey, uid) }
+            mergedGames.forEach { merged ->
+                val local = localGamesByKey[merged.sessionKey]
+                if (local == null || local.copy(id = 0) != merged.copy(id = 0)) {
+                    completedDao.upsert(merged.copy(id = local?.id ?: 0, ownerUid = uid))
+                }
+            }
+            mergedSessions.forEach { merged ->
+                val local = localSessionsByKey[merged.sessionKey]
+                if (local == null || local.copy(id = 0) != merged.copy(id = 0)) {
+                    sessionDao.upsert(merged.copy(id = local?.id ?: 0, ownerUid = uid))
+                }
+            }
+            restoredDailySessions.forEach { session ->
+                sessionDao.upsert(session)
+                session.dailyDate?.let { date ->
+                    dailyDao.markCompletedForOwner(
+                        date = date,
+                        ownerUid = uid,
+                        completedAt = session.completedAt ?: 0L,
+                        elapsedMillis = session.elapsedMillis
+                    )
+                }
+            }
+        }
+
+        // --- Settings: per-field last-write-wins with timestamps. ---
+        checkpoint(uid, isActive)
+        val localSettings = settingsRepository.syncableSettingsFor(uid)
+        val remoteSettings = if (settingsDoc.exists()) {
+            CloudCodec.settingsFromMap(settingsDoc.data ?: emptyMap<String, Any>())
+        } else {
+            localSettings
+        }
+        val mergedSettings = CloudMerge.mergeSettings(
+            local = localSettings,
+            remote = remoteSettings,
+            remoteExists = settingsDoc.exists()
+        )
+        if (mergedSettings != localSettings) {
+            checkpoint(uid, isActive)
+            settingsRepository.applySyncedSettingsFor(uid, mergedSettings)
+        }
+
+        // --- Profile: preserve custom local identity, otherwise restore cloud. ---
+        checkpoint(uid, isActive)
+        val localProfile = settingsRepository.syncableProfileFor(uid)
+        val remoteProfile = if (profileDoc.exists()) {
+            CloudCodec.profileFromMap(profileDoc.data ?: emptyMap<String, Any>())
+        } else {
+            localProfile
+        }
+        val effectiveProfile = when (
+            CloudMerge.resolveProfile(localProfile, remoteProfile, profileDoc.exists())
+        ) {
+            ProfileResolution.APPLY_CLOUD -> {
+                checkpoint(uid, isActive)
+                settingsRepository.applySyncedProfileFor(uid, remoteProfile)
+                remoteProfile
+            }
+
+            ProfileResolution.UPLOAD_LOCAL,
+            ProfileResolution.IN_SYNC -> localProfile
+        }
+
+        // --- Achievements: union, earliest timestamp wins, never revoked. ---
+        checkpoint(uid, isActive)
+        val localAchievements = settingsRepository.achievementUnlockTimestampsFor(uid)
+        val remoteAchievements = if (achievementsDoc.exists()) {
+            CloudCodec.achievementsFromMap(achievementsDoc.data ?: emptyMap<String, Any>())
+        } else {
+            emptyMap()
+        }
+        val mergedAchievements = CloudMerge.mergeAchievementTimestamps(
+            local = localAchievements,
+            remote = remoteAchievements
+        )
+        if (mergedAchievements != localAchievements) {
+            checkpoint(uid, isActive)
+            settingsRepository.applySyncedAchievementsFor(uid, mergedAchievements)
+        }
+
+        // --- Upload only rows that actually changed. ---
+        onPhase(CloudSyncState.Synchronizing)
+
+        val remoteGamesByKey = remoteGames.associateBy { it.sessionKey }
+        val gamesToUpload = mergedGames.filter { merged ->
+            val remote = remoteGamesByKey[merged.sessionKey]
+            remote == null || remote.copy(id = 0) != merged.copy(id = 0)
+        }
+        val remoteSessionsByKey = remoteSessions.associateBy { it.sessionKey }
+        val sessionsToUpload = mergedSessions.filter { merged ->
+            val remote = remoteSessionsByKey[merged.sessionKey]
+            remote == null || remote.copy(id = 0) != merged.copy(id = 0)
+        }
+
+        writeDocuments(
+            collection = completedRef,
+            documents = gamesToUpload.map { game ->
+                CloudCodec.documentId(game.sessionKey) to CloudCodec.completedGameToMap(game)
+            },
+            uid = uid,
+            isActive = isActive
+        )
+        writeDocuments(
+            collection = sessionsRef,
+            documents = sessionsToUpload.map { session ->
+                CloudCodec.documentId(session.sessionKey) to CloudCodec.sessionToMap(session)
+            },
+            uid = uid,
+            isActive = isActive
+        )
+        // Cloud copies of an attempt that has since been completed are stale;
+        // removing them keeps reads small and prevents another device from
+        // resurrecting the attempt.
+        deleteDocuments(
+            collection = sessionsRef,
+            documentIds = remoteSessions
+                .filter { it.sessionKey in completedKeys }
+                .map { CloudCodec.documentId(it.sessionKey) },
+            uid = uid,
+            isActive = isActive
+        )
+
+        val now = clock()
+        if (!settingsDoc.exists() || remoteSettings != mergedSettings) {
+            writeDocument(
+                ref = settingsRef,
+                data = CloudCodec.settingsToMap(mergedSettings),
+                uid = uid,
+                isActive = isActive
+            )
+        }
+        if (!profileDoc.exists() || remoteProfile != effectiveProfile) {
+            writeDocument(
+                ref = profileRef,
+                data = CloudCodec.profileToMap(effectiveProfile),
+                uid = uid,
+                isActive = isActive
+            )
+        }
+        if (!achievementsDoc.exists() || remoteAchievements != mergedAchievements) {
+            writeDocument(
+                ref = achievementsRef,
+                data = CloudCodec.achievementsToMap(mergedAchievements, now),
+                uid = uid,
+                isActive = isActive
+            )
+        }
+
+        checkpoint(uid, isActive)
+        val statisticsSnapshot = buildStatisticsSnapshot(now)
+        writeDocument(
+            ref = userRef.collection("meta").document(STATISTICS_DOCUMENT),
+            data = statisticsSnapshot,
+            uid = uid,
+            isActive = isActive
+        )
+        writeDocument(
+            ref = userRef,
+            data = mapOf(
+                "schemaVersion" to CloudCodec.SCHEMA_VERSION,
+                "lastSyncedAt" to now,
+                "updatedAt" to now
+            ),
+            uid = uid,
+            isActive = isActive
+        )
+
+        SyncOutcome(initialBackup = !hasRemoteData, restored = hasRemoteData)
+    }
+
+    /**
+     * Deletes only the gameplay history needed by an explicit statistics reset.
+     * Profile, settings and achievements are deliberately preserved, matching
+     * the local reset, and no purchase data exists here to begin with.
+     */
+    override suspend fun clearRemoteProgress(uid: String) {
+        // A reset is bound to the account partition that queued it. If the
+        // active owner changed, the whole operation is abandoned.
+        checkpoint(uid) { partitionState.current == uid }
+        val userRef = firestore.collection("users").document(uid)
+        deleteCollection(userRef.collection("completedGames"), uid)
+        deleteCollection(userRef.collection("sessions"), uid)
+        checkpoint(uid) { partitionState.current == uid }
+        userRef.set(
+            mapOf(
+                "schemaVersion" to CloudCodec.SCHEMA_VERSION,
+                "updatedAt" to clock()
+            ),
+            SetOptions.merge()
+        ).awaitResult()
+    }
+
+    private suspend fun deleteCollection(collection: CollectionReference, uid: String) {
+        val documents = collection.get().awaitResult().documents
+        documents.chunked(MAX_BATCH_WRITES).forEach { chunk ->
+            // Never commit a batch after the account or partition changed.
+            checkpoint(uid) { partitionState.current == uid }
+            val batch = firestore.batch()
+            chunk.forEach { snapshot -> batch.delete(snapshot.reference) }
+            batch.commit().awaitResult()
+        }
+    }
+
+    private suspend fun writeDocument(
+        ref: com.google.firebase.firestore.DocumentReference,
+        data: Map<String, Any?>,
+        uid: String,
+        isActive: () -> Boolean
+    ) {
+        guardAgainstPurchaseData(data)
+        checkpoint(uid, isActive)
+        ref.set(data, SetOptions.merge()).awaitResult()
+    }
+
+    private suspend fun writeDocuments(
+        collection: CollectionReference,
+        documents: List<Pair<String, Map<String, Any?>>>,
+        uid: String,
+        isActive: () -> Boolean
+    ) {
+        if (documents.isEmpty()) return
+        documents.forEach { (_, data) -> guardAgainstPurchaseData(data) }
+        // Firestore caps a batch at 500 writes; 400 leaves headroom.
+        documents.chunked(MAX_BATCH_WRITES).forEach { chunk ->
+            checkpoint(uid, isActive)
+            val batch = firestore.batch()
+            chunk.forEach { (id, data) ->
+                batch.set(
+                    collection.document(id),
+                    data,
+                    SetOptions.merge()
+                )
+            }
+            batch.commit().awaitResult()
+        }
+    }
+
+    private suspend fun deleteDocuments(
+        collection: CollectionReference,
+        documentIds: List<String>,
+        uid: String,
+        isActive: () -> Boolean
+    ) {
+        if (documentIds.isEmpty()) return
+        documentIds.chunked(MAX_BATCH_WRITES).forEach { chunk ->
+            checkpoint(uid, isActive)
+            val batch = firestore.batch()
+            chunk.forEach { id -> batch.delete(collection.document(id)) }
+            batch.commit().awaitResult()
+        }
+    }
+
+    /**
+     * Hard stop: purchase/entitlement data belongs exclusively to Google Play
+     * Billing and must never be written to Firestore.
+     */
+    private fun guardAgainstPurchaseData(data: Map<String, Any?>) {
+        check(!CloudMerge.containsPurchaseData(data)) {
+            "Refusing to write purchase-related fields to Cloud Firestore."
+        }
+    }
+
+    /**
+     * Derived statistics mirror. It is never used to restore gameplay: every
+     * value is recomputed from the de-duplicated completion rows above. It is
+     * stored so the cloud remains self-describing for future migrations.
+     */
+    private suspend fun buildStatisticsSnapshot(updatedAt: Long): Map<String, Any?> {
+        val overview = statisticsRepository.overview()
+        val profileStats = statisticsRepository.profileStatistics()
+        val dailyDates = statisticsRepository.completedDailyDates()
+            .map { it.toString() }
+            .sorted()
+        return buildMap {
+            put("schemaVersion", CloudCodec.SCHEMA_VERSION)
+            put("totalScore", overview.totalScore)
+            put("totalCompleted", overview.totalCompleted)
+            put("totalGamesPlayed", overview.totalGamesPlayed)
+            put("winRatePercent", overview.winRatePercent)
+            put("currentStreak", overview.currentStreak)
+            put("longestStreak", overview.longestStreak)
+            put("totalSolvingTimeMillis", overview.totalSolvingTimeMillis)
+            put("totalHintsUsed", overview.totalHintsUsed)
+            put("highestSingleScore", overview.highestSingleScore)
+            put("averageScore", overview.averageScore)
+            put("dailyCompletionDates", dailyDates)
+            put("classic", modeSummary(profileStats.classic))
+            put("daily", modeSummary(profileStats.daily))
+            put("shop", modeSummary(profileStats.shop))
+            put("updatedAt", updatedAt)
+        }
+    }
+
+    private fun modeSummary(
+        stats: com.paper.sudoku.domain.model.ModeStatistics
+    ): Map<String, Any?> = buildMap {
+        put("totalPuzzles", stats.totalPuzzles)
+        put("lifetimeScore", stats.lifetimeScore)
+        put("highestScore", stats.highestScore)
+        put("averageScore", stats.averageScore)
+        put("perfectWins", stats.perfectWins)
+        stats.bestTimeMillis?.let { put("bestTimeMillis", it) }
+    }
+
+    companion object {
+        private const val MAIN_DOCUMENT = "main"
+        private const val STATISTICS_DOCUMENT = "statistics"
+        private const val MAX_BATCH_WRITES = 400
+    }
+}

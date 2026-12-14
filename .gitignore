@@ -8,6 +8,9 @@
 # Production Android
 local.properties
 
+# Firebase project configuration contains API keys and is environment-specific
+app/google-services.json
+
 # Keystore files
 /*. keystore
 /*.jks
