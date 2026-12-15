@@ -381,7 +381,8 @@ class HomeViewModel(
             level = level,
             mode = mode,
             elapsedMillis = elapsedMillis,
-            filledCells = filled
+            filledCells = filled,
+            lastPlayedAt = updatedAt
         )
     }
 

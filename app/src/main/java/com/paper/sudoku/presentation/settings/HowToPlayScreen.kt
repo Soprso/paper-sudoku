@@ -61,7 +61,9 @@ import com.paper.sudoku.presentation.components.SectionLabel
 import com.paper.sudoku.presentation.components.paperTexture
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.PaperTypography
+import com.paper.sudoku.presentation.theme.opticalSp
 import com.paper.sudoku.util.rememberFeedbackController
 
 @Composable
@@ -488,8 +490,8 @@ private fun HowToPlayContent(
                 Text(
                     text = "Enjoy the quiet logic.\nOne page at a time.",
                     fontFamily = HandwrittenFamily,
-                    fontSize = 19.sp,
-                    lineHeight = 24.sp,
+                    fontSize = opticalSp(19f, OpticalTier.Body),
+                    lineHeight = opticalSp(24f, OpticalTier.Body),
                     color = colors.inkFaint,
                     textAlign = TextAlign.Center
                 )
@@ -544,7 +546,7 @@ private fun Paragraph(text: String) {
         text = text,
         style = PaperTypography.bodyMedium,
         color = colors.inkSecondary,
-        lineHeight = 22.sp
+        lineHeight = opticalSp(22f, OpticalTier.Body)
     )
 }
 
@@ -559,15 +561,15 @@ private fun BulletItem(text: String) {
         Text(
             text = "•",
             fontFamily = HandwrittenFamily,
-            fontSize = 16.sp,
-            lineHeight = 22.sp,
+            fontSize = opticalSp(16f, OpticalTier.Body),
+            lineHeight = opticalSp(22f, OpticalTier.Body),
             color = colors.accent
         )
         Text(
             text = text,
             style = PaperTypography.bodyMedium,
             color = colors.inkSecondary,
-            lineHeight = 22.sp,
+            lineHeight = opticalSp(22f, OpticalTier.Body),
             modifier = Modifier.weight(1f)
         )
     }
@@ -584,8 +586,8 @@ private fun TipItem(number: String, text: String) {
         Text(
             text = "$number.",
             fontFamily = HandwrittenFamily,
-            fontSize = 16.sp,
-            lineHeight = 22.sp,
+            fontSize = opticalSp(16f, OpticalTier.Body),
+            lineHeight = opticalSp(22f, OpticalTier.Body),
             fontWeight = FontWeight.SemiBold,
             color = colors.accent
         )
@@ -593,7 +595,7 @@ private fun TipItem(number: String, text: String) {
             text = text,
             style = PaperTypography.bodyMedium,
             color = colors.inkSecondary,
-            lineHeight = 22.sp,
+            lineHeight = opticalSp(22f, OpticalTier.Body),
             modifier = Modifier.weight(1f)
         )
     }
@@ -616,7 +618,7 @@ private fun RuleItem(number: String, text: String) {
             Text(
                 text = number,
                 fontFamily = HandwrittenFamily,
-                fontSize = 14.sp,
+                fontSize = opticalSp(14f, OpticalTier.Label),
                 fontWeight = FontWeight.Bold,
                 color = colors.paperElevated
             )
@@ -625,7 +627,7 @@ private fun RuleItem(number: String, text: String) {
             text = text,
             style = PaperTypography.bodyMedium,
             color = colors.ink,
-            lineHeight = 22.sp,
+            lineHeight = opticalSp(22f, OpticalTier.Body),
             modifier = Modifier.weight(1f)
         )
     }
@@ -660,7 +662,7 @@ private fun ControlItem(
                     text = description,
                     style = PaperTypography.bodyMedium,
                     color = colors.inkSecondary,
-                    lineHeight = 20.sp
+                    lineHeight = opticalSp(20f, OpticalTier.Body)
                 )
             }
         }
@@ -679,7 +681,7 @@ private fun ScoreRow(points: String, title: String, description: String) {
         Text(
             text = points,
             fontFamily = HandwrittenFamily,
-            fontSize = 18.sp,
+            fontSize = opticalSp(18f, OpticalTier.Body),
             fontWeight = FontWeight.SemiBold,
             color = colors.sageAccent,
             modifier = Modifier.width(50.dp).padding(top = 2.dp)
@@ -694,7 +696,7 @@ private fun ScoreRow(points: String, title: String, description: String) {
                 text = description,
                 style = PaperTypography.bodySmall,
                 color = colors.inkSecondary,
-                lineHeight = 18.sp
+                lineHeight = opticalSp(18f, OpticalTier.Body)
             )
         }
     }
@@ -718,7 +720,7 @@ private fun MultiplierRow(difficulty: String, multiplier: String) {
         Text(
             text = multiplier,
             fontFamily = HandwrittenFamily,
-            fontSize = 18.sp,
+            fontSize = opticalSp(18f, OpticalTier.Body),
             fontWeight = FontWeight.SemiBold,
             color = colors.accent
         )
@@ -809,7 +811,7 @@ private fun TableOfContentsItem(number: String, title: String) {
         Text(
             text = number,
             fontFamily = HandwrittenFamily,
-            fontSize = 16.sp,
+            fontSize = opticalSp(16f, OpticalTier.Body),
             fontWeight = FontWeight.Bold,
             color = colors.accent,
             modifier = Modifier.width(24.dp)
@@ -879,7 +881,7 @@ private fun MiniSudokuIllustration() {
                                 Text(
                                     text = char,
                                     fontFamily = HandwrittenFamily,
-                                    fontSize = 16.sp,
+                                    fontSize = opticalSp(16f, OpticalTier.Body),
                                     fontWeight = FontWeight.Medium,
                                     color = colors.fixedClue
                                 )

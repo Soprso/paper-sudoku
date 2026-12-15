@@ -51,9 +51,9 @@ data class MoveOutcome(
 class SudokuGameSession(
     val puzzle: SudokuPuzzle,
     restoredSnapshot: GameSnapshot? = null,
-    var mistakeLimit: Int = 3,
-    var autoRemoveConflictingNotes: Boolean = true
-) {
+    override var mistakeLimit: Int = 3,
+    override var autoRemoveConflictingNotes: Boolean = true
+) : PlaySession {
     private val values = IntArray(SudokuBoard.CELL_COUNT)
     private val notes = HashMap<Int, MutableSet<Int>>()
     private val hinted = mutableSetOf<Int>()
@@ -76,15 +76,15 @@ class SudokuGameSession(
     // correct value cannot farm points.
     private val scoredCells = mutableSetOf<Int>()
 
-    var selectedIndex: Int? = null
+    override var selectedIndex: Int? = null
         private set
 
     val isInProgress: Boolean get() = status == GameStatus.IN_PROGRESS
-    val canUndo: Boolean get() = history.isNotEmpty() && status == GameStatus.IN_PROGRESS
+    override val canUndo: Boolean get() = history.isNotEmpty() && status == GameStatus.IN_PROGRESS
     val currentMistakes: Int get() = mistakes
     val currentHintsUsed: Int get() = hintsUsed
-    val currentStatus: GameStatus get() = status
-    val currentScore: Int get() = score
+    override val currentStatus: GameStatus get() = status
+    override val currentScore: Int get() = score
 
     init {
         for (index in 0 until SudokuBoard.CELL_COUNT) {
@@ -140,11 +140,11 @@ class SudokuGameSession(
         }
     }
 
-    fun selectCell(index: Int?) {
+    override fun selectCell(index: Int?) {
         selectedIndex = index?.takeIf { it in 0 until 81 }
     }
 
-    fun togglePencilNote(digit: Int): MoveOutcome {
+    override fun togglePencilNote(digit: Int): MoveOutcome {
         if (digit !in 1..9 || status != GameStatus.IN_PROGRESS) return MoveOutcome()
         val index = selectedIndex ?: return MoveOutcome()
         if (puzzle.isGiven(index) || index in hinted) return MoveOutcome()
@@ -159,7 +159,7 @@ class SudokuGameSession(
         return MoveOutcome(changed = true)
     }
 
-    fun enterValue(digit: Int): MoveOutcome {
+    override fun enterValue(digit: Int): MoveOutcome {
         if (digit !in 1..9 || status != GameStatus.IN_PROGRESS) return MoveOutcome()
         val index = selectedIndex ?: return MoveOutcome()
         if (puzzle.isGiven(index) || index in hinted) return MoveOutcome()
@@ -281,7 +281,7 @@ class SudokuGameSession(
         )
     }
 
-    fun eraseSelected(): MoveOutcome {
+    override fun eraseSelected(): MoveOutcome {
         if (status != GameStatus.IN_PROGRESS) return MoveOutcome()
         val index = selectedIndex ?: return MoveOutcome()
         if (puzzle.isGiven(index) || index in hinted) return MoveOutcome()
@@ -305,7 +305,7 @@ class SudokuGameSession(
         return MoveOutcome(changed = true)
     }
 
-    fun undo(): MoveOutcome {
+    override fun undo(): MoveOutcome {
         if (status != GameStatus.IN_PROGRESS) return MoveOutcome()
         val move = history.removeLastOrNull() ?: return MoveOutcome()
         when (move) {
@@ -360,7 +360,7 @@ class SudokuGameSession(
         return MoveOutcome(changed = true)
     }
 
-    fun useHint(hint: SudokuHint.Placement): MoveOutcome {
+    override fun useHint(hint: SudokuHint.Placement): MoveOutcome {
         if (status != GameStatus.IN_PROGRESS) return MoveOutcome()
         val target = hint.targetIndex
         val digit = hint.answer
@@ -422,20 +422,20 @@ class SudokuGameSession(
         return MoveOutcome(changed = true)
     }
 
-    fun conflictIndices(): Set<Int> {
+    override fun conflictIndices(): Set<Int> {
         val board = SudokuBoard.fromValues(values.toList())
         return SudokuValidator.conflictIndices(board)
     }
 
-    fun incorrectIndices(): Set<Int> = SudokuValidator.incorrectIndices(
+    override fun incorrectIndices(): Set<Int> = SudokuValidator.incorrectIndices(
         SudokuBoard.fromValues(values.toList()),
         puzzle
     )
 
-    fun isNumberComplete(digit: Int): Boolean =
+    override fun isNumberComplete(digit: Int): Boolean =
         digit in 1..9 && values.count { it == digit } == 9
 
-    fun snapshot(): GameSnapshot = GameSnapshot(
+    override fun snapshot(): GameSnapshot = GameSnapshot(
         puzzle = puzzle,
         grid = values.toList(),
         notes = notes.mapValues { it.value.toSet() },

@@ -8,17 +8,23 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.paper.sudoku.domain.model.ThemeMode
+import com.paper.sudoku.domain.model.AppFont
 
 @Composable
 fun PaperSudokuTheme(
     themeMode: ThemeMode,
+    fontStyle: AppFont = AppFont.PATRICK_HAND,
     content: @Composable () -> Unit
 ) {
     val colors = LightPaperColors
+    val family = fontStyle.fontFamily()
+    val opticalScale = remember(fontStyle) { OpticalScale.forFont(fontStyle) }
+    val typography = remember(fontStyle) { paperTypography(fontStyle) }
     val scheme = lightColorScheme(
         primary = colors.accent,
         onPrimary = colors.paperElevated,
@@ -55,11 +61,13 @@ fun PaperSudokuTheme(
     CompositionLocalProvider(
         LocalSudokuColors provides colors,
         LocalDifficultyColors provides LightDifficultyColors,
-        LocalStatsPalette provides LightStatsPalette
+        LocalStatsPalette provides LightStatsPalette,
+        LocalAppFontFamily provides family,
+        LocalOpticalScale provides opticalScale
     ) {
         MaterialTheme(
             colorScheme = scheme,
-            typography = PaperTypography,
+            typography = typography,
             content = content
         )
     }

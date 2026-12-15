@@ -14,7 +14,7 @@ import com.paper.sudoku.data.cloud.PendingResetStore
 import com.paper.sudoku.data.cloud.SyncOutcome
 import com.paper.sudoku.data.database.AppDatabase
 import com.paper.sudoku.data.entity.CompletedGameEntity
-import com.paper.sudoku.data.partition.EphemeralPartitionController
+import com.paper.sudoku.data.partition.PartitionManager
 import com.paper.sudoku.data.partition.LocalPartitionController
 import com.paper.sudoku.data.partition.PartitionIds
 import com.paper.sudoku.data.partition.PartitionState
@@ -30,7 +30,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -59,9 +64,12 @@ import org.robolectric.annotation.Config
 class ProfileViewModelTest {
 
     private lateinit var database: AppDatabase
+    private val coordinatorScope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+    private var model: ProfileViewModel? = null
 
     @Before
     fun setUp() {
+        Dispatchers.setMain(Dispatchers.Unconfined)
         val context = ApplicationProvider.getApplicationContext<Context>()
         database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
@@ -70,6 +78,9 @@ class ProfileViewModelTest {
 
     @After
     fun tearDown() {
+        model?.viewModelScope?.cancel()
+        coordinatorScope.cancel()
+        Dispatchers.resetMain()
         database.close()
     }
 
@@ -94,7 +105,7 @@ class ProfileViewModelTest {
         )
 
         // Insert guest data
-        launch {
+        run {
             database.completedGameDao().insertIfAbsent(
                 CompletedGameEntity(
                     ownerUid = PartitionIds.GUEST,
@@ -113,15 +124,12 @@ class ProfileViewModelTest {
                 )
             )
         }
-        // Wait for DB insert
-        Thread.sleep(100)
 
         // And: A fake auth that starts as signed out (guest)
         val auth = FakeAuth(initial = null)
-        val partitions = EphemeralPartitionController(PartitionIds.GUEST)
+        val partitions = PartitionManager(database, settingsRepository, partitionState)
         val coordinator = createCoordinator(auth, partitions)
         coordinator.start()
-        Thread.sleep(100)
 
         // When: Create ProfileViewModel and verify it shows guest stats
         val viewModel = ProfileViewModel(
@@ -141,7 +149,7 @@ class ProfileViewModelTest {
 
         // When: Sign in to account A
         auth.setAccount(account("uid-a"))
-        Thread.sleep(100)
+        waitForOverview(viewModel)
 
         // Then: Partition should switch to uid-a, and ViewModel should reload
         // The new partition is empty, so stats should be 0
@@ -170,7 +178,7 @@ class ProfileViewModelTest {
         )
 
         // Insert data for uid-a
-        launch {
+        run {
             database.completedGameDao().insertIfAbsent(
                 CompletedGameEntity(
                     ownerUid = "uid-a",
@@ -189,13 +197,11 @@ class ProfileViewModelTest {
                 )
             )
         }
-        Thread.sleep(100)
 
         val auth = FakeAuth(initial = account("uid-a"))
-        val partitions = EphemeralPartitionController("uid-a")
+        val partitions = PartitionManager(database, settingsRepository, partitionState)
         val coordinator = createCoordinator(auth, partitions)
         coordinator.start()
-        Thread.sleep(100)
 
         val viewModel = ProfileViewModel(
             statisticsRepository = statisticsRepository,
@@ -214,7 +220,7 @@ class ProfileViewModelTest {
 
         // When: Switch to account B
         auth.setAccount(account("uid-b"))
-        Thread.sleep(100)
+        waitForOverview(viewModel)
 
         // Then: Partition switches to uid-b (empty), stats should be 0
         assertEquals("uid-b", partitions.active.value)
@@ -242,7 +248,7 @@ class ProfileViewModelTest {
         )
 
         // Insert data for uid-a
-        launch {
+        run {
             database.completedGameDao().insertIfAbsent(
                 CompletedGameEntity(
                     ownerUid = "uid-a",
@@ -261,13 +267,11 @@ class ProfileViewModelTest {
                 )
             )
         }
-        Thread.sleep(100)
 
         val auth = FakeAuth(initial = account("uid-a"))
-        val partitions = EphemeralPartitionController("uid-a")
+        val partitions = PartitionManager(database, settingsRepository, partitionState)
         val coordinator = createCoordinator(auth, partitions)
         coordinator.start()
-        Thread.sleep(100)
 
         val viewModel = ProfileViewModel(
             statisticsRepository = statisticsRepository,
@@ -285,7 +289,7 @@ class ProfileViewModelTest {
 
         // When: Sign out
         auth.signOut(context)
-        Thread.sleep(100)
+        waitForOverview(viewModel)
 
         // Then: Partition switches to guest (empty in this test), stats should be 0
         assertEquals(PartitionIds.GUEST, partitions.active.value)
@@ -316,10 +320,9 @@ class ProfileViewModelTest {
         )
 
         val auth = FakeAuth(initial = null)
-        val partitions = EphemeralPartitionController(PartitionIds.GUEST)
+        val partitions = PartitionManager(database, settingsRepository, partitionState)
         val coordinator = createCoordinator(auth, partitions)
         coordinator.start()
-        Thread.sleep(100)
 
         val viewModel = ProfileViewModel(
             statisticsRepository = statisticsRepository,
@@ -335,13 +338,7 @@ class ProfileViewModelTest {
         // Simulate the race: auth emits new account BEFORE partition activates
         // In the old code, this would have triggered a reload against the wrong partition
         auth.setAccount(account("uid-a"))
-        // Don't advanceUntilIdle yet - partition hasn't switched
-        Thread.sleep(50)
-
-        // At this point, auth has emitted but partition hasn't switched
-        // ViewModel should NOT have reloaded yet (still showing guest/empty)
-        // The reload will happen when the partition actually switches
-        Thread.sleep(100)
+        waitForOverview(viewModel)
 
         // Now partition has switched, stats should be for uid-a (empty)
         assertEquals("uid-a", partitions.active.value)
@@ -350,11 +347,9 @@ class ProfileViewModelTest {
     }
 
     private suspend fun waitForOverview(viewModel: ProfileViewModel) {
-        // Wait for the overview to be loaded (non-null)
-        var attempts = 0
-        while (viewModel.state.value.overview == null && attempts < 50) {
-            kotlinx.coroutines.delay(20)
-            attempts++
+        model = viewModel
+        withTimeout(10000) {
+            viewModel.state.first { it.overview != null }
         }
     }
 
@@ -367,7 +362,7 @@ class ProfileViewModelTest {
             syncEngine = FakeEngine(),
             connectivity = FakeConnectivity(online = true),
             pendingReset = FakePendingReset(),
-            scope = CoroutineScope(kotlinx.coroutines.Dispatchers.Default + SupervisorJob()),
+            scope = coordinatorScope,
             partitions = partitions
         )
     }

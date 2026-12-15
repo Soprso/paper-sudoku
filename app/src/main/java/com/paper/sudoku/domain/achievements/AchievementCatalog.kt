@@ -359,7 +359,39 @@ object AchievementCatalog {
             icon = AchievementIcon.CROWN,
             difficulty = Difficulty.DIABOLICAL
         )
-    )
+    ) + miniBadges()
+
+    private fun miniBadges() = buildList {
+        fun badge(id: String, name: String, requirement: String, metric: AchievementMetric,
+                  target: Int, icon: AchievementIcon, difficulty: Difficulty? = null,
+                  time: Long? = null) {
+            add(def("mini_$id", name, "Mini Sudoku · 6 × 6", AchievementCategory.MINI,
+                requirement, metric, target, if (metric == AchievementMetric.STREAK) "days" else "puzzles",
+                icon, difficulty, time))
+        }
+        for ((count, name) in listOf(1 to "First Mini", 5 to "Getting Started", 10 to "Mini Enthusiast",
+            25 to "Mini Master", 50 to "Mini Legend", 100 to "Mini Champion")) {
+            badge("solves_$count", name, if (count == 1) "Complete your first Mini Sudoku"
+                else "Complete $count Mini puzzles", AchievementMetric.DISTINCT_PUZZLES, count, AchievementIcon.GRID)
+        }
+        for ((difficulty, name) in listOf(Difficulty.EASY to "Easy Does It", Difficulty.MEDIUM to "Stepping Up",
+            Difficulty.HARD to "Think Small, Think Hard", Difficulty.DIABOLICAL to "Diabolical Mind")) {
+            badge(difficulty.name.lowercase(), name, "Complete 5 ${difficulty.displayName} Mini puzzles",
+                AchievementMetric.DIFFICULTY, 5, AchievementIcon.CROWN, difficulty)
+        }
+        badge("flawless", "Flawless Mini", "Finish a Mini without mistakes",
+            AchievementMetric.FLAWLESS, 1, AchievementIcon.SHIELD)
+        badge("no_hints", "No Hints Needed", "Finish a Mini without hints",
+            AchievementMetric.NO_HINTS, 1, AchievementIcon.STAR)
+        badge("speed", "Speed Solver", "Finish a Mini in 60 seconds or less",
+            AchievementMetric.BEST_TIME, 1, AchievementIcon.STOPWATCH, time = 60_000)
+        badge("perfect_run", "Perfect Streak", "Finish 3 consecutive Minis without mistakes",
+            AchievementMetric.CONSISTENT_PERFECT, 3, AchievementIcon.TROPHY)
+        for ((days, name) in listOf(3 to "Mini Momentum", 7 to "Mini Dedication", 14 to "Mini Consistency")) {
+            badge("days_$days", name, "Complete Minis on $days consecutive days",
+                AchievementMetric.STREAK, days, AchievementIcon.FLAME)
+        }
+    }
 
     private fun def(
         id: String,

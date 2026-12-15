@@ -32,11 +32,6 @@ class AchievementsRepository(
 ) {
     private val completedDao = database.completedGameDao()
 
-    private suspend fun completedForActiveOwner(): List<CompletedGameEntity> {
-        partitionState.awaitReady()
-        return completedDao.getAllForOwner(partitionState.current)
-    }
-
     /** Serialises evaluation so concurrent completion/profile passes cannot
      * queue the same unlock notification twice. */
     private val evaluationMutex = Mutex()
@@ -47,49 +42,27 @@ class AchievementsRepository(
      * occur, so genuinely new badges still notify normally.
      */
     suspend fun initialize() {
-        evaluationMutex.withLock {
-            if (settingsRepository.achievementSystemInitialized.first()) return
-            val overview = statisticsRepository.overview()
-            val games = completedForActiveOwner()
-            val snapshot = buildSnapshot(overview, games)
-            val unlocked = AchievementEvaluator.evaluate(snapshot)
-                .filter { it.conditionMet }
-                .map { it.definition.id }
-                .toSet()
-            settingsRepository.mergeUnlockedAchievements(unlocked)
-            settingsRepository.markAchievementSystemInitialized()
-        }
+        if (!settingsRepository.achievementSystemInitialized.first()) evaluate(notify = false)
     }
 
-    suspend fun evaluate(today: LocalDate = LocalDate.now()): AchievementUiState =
+    suspend fun evaluate(today: LocalDate = LocalDate.now(), notify: Boolean = true,
+                         expectedOwner: String? = null): AchievementUiState =
         evaluationMutex.withLock {
+            partitionState.awaitReady()
+            val owner = partitionState.current
+            check(expectedOwner == null || expectedOwner == owner)
             val overview = statisticsRepository.overview(today)
-            val games = completedForActiveOwner()
+            val games = completedDao.getAllForOwner(owner)
+            check(partitionState.current == owner)
             val snapshot = buildSnapshot(overview, games)
-
-            val persisted = settingsRepository.unlockedAchievementIds.first()
-            val initialized = settingsRepository.achievementSystemInitialized.first()
 
             val conditionUnlocked = AchievementEvaluator.evaluate(snapshot)
                 .filter { it.conditionMet }
                 .map { it.definition.id }
                 .toSet()
 
-            if (!initialized) {
-                // Seed historical progress silently so a long-time player is not
-                // flooded with notifications the first time they open Profile.
-                settingsRepository.mergeUnlockedAchievements(conditionUnlocked)
-                settingsRepository.markAchievementSystemInitialized()
-            } else {
-                val newlyUnlocked = conditionUnlocked - persisted
-                if (newlyUnlocked.isNotEmpty()) {
-                    settingsRepository.mergeUnlockedAchievements(newlyUnlocked)
-                    settingsRepository.addPendingAchievementNotifications(newlyUnlocked)
-                }
-            }
-
-            val unlockedNow = settingsRepository.unlockedAchievementIds.first()
-            val pendingIds = settingsRepository.pendingAchievementNotifications.first()
+            val (unlockedNow, pendingIds) = settingsRepository.recordAchievements(owner, conditionUnlocked, notify)
+            check(partitionState.current == owner)
             val achievements = AchievementEvaluator.evaluate(snapshot, unlockedNow)
 
             AchievementUiState(
@@ -114,6 +87,7 @@ class AchievementsRepository(
             .minOrNull()
 
         return AchievementSnapshot(
+            mini = overview.mini,
             lifetimeScore = overview.totalScore,
             distinctPuzzles = games.map { puzzleKey(it) }.toSet().size,
             currentStreak = overview.currentStreak,

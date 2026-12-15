@@ -19,6 +19,7 @@ import com.paper.sudoku.data.partition.GuestClaim
 import com.paper.sudoku.data.partition.PartitionIds
 import com.paper.sudoku.data.partition.PartitionState
 import com.paper.sudoku.domain.model.AppSettings
+import com.paper.sudoku.domain.model.AppFont
 import com.paper.sudoku.domain.model.PlayerProfile
 import com.paper.sudoku.domain.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -41,12 +42,13 @@ data class LegacyPartitionMigration(val ownerUid: String)
 /**
  * Account-partitioned local preferences.
  *
- * Every key is prefixed with the owning partition (`p_<uid>_...`), so the
+ * Account keys are prefixed with the owning partition (`p_<uid>_...`), so the
  * signed-out guest, Account A and Account B can never read or overwrite each
  * other's profile, settings, achievements, interruption markers or pending
  * cloud reset. The single physical DataStore file is retained for a simple,
  * atomic migration; logical isolation comes from the key prefix and the active
- * partition.
+ * partition. The font preference is a separate device-level key, outside the
+ * account and cloud settings.
  *
  * A `PartitionState` that is initially ready with the guest owner is used by
  * unit tests and by any helper that does not participate in the account
@@ -93,7 +95,8 @@ class SettingsRepository(
             immediateConflictWarnings = prefs[Keys.conflictWarnings(owner)] ?: true,
             autoRemoveConflictingNotes = prefs[Keys.autoRemoveNotes(owner)] ?: true,
             mistakeLimit = (prefs[Keys.mistakeLimit(owner)] ?: 3).coerceIn(0, 5),
-            themeMode = ThemeMode.fromStorage(prefs[Keys.themeMode(owner)])
+            themeMode = ThemeMode.fromStorage(prefs[Keys.themeMode(owner)]),
+            fontStyle = AppFont.fromStorage(prefs[DEVICE_FONT_STYLE])
         )
     }
 
@@ -232,6 +235,12 @@ class SettingsRepository(
         prefs[Keys.achievementsInitialized(owner)] ?: false
     }
 
+    /** Unprefixed device key: not imported with guest data or synced to accounts. */
+    suspend fun setFontStyle(font: AppFont) {
+        partitionState.awaitReady()
+        dataStore.edit { prefs -> prefs[DEVICE_FONT_STYLE] = font.name }
+    }
+
     suspend fun setSoundEnabled(enabled: Boolean) =
         editSetting(SyncableSettings.FIELD_SOUND) { prefs, owner ->
             prefs[Keys.sound(owner)] = enabled
@@ -303,6 +312,24 @@ class SettingsRepository(
         prefs[Keys.avatarCustomized(owner)] = true
         prefs[Keys.profileCustomized(owner)] = true
         prefs[Keys.profileUpdatedAt(owner)] = clock()
+    }
+
+    /** Compare and enqueue in one owner-bound transaction, including when a
+     * remote unlock arrives while a local evaluation is running. */
+    internal suspend fun recordAchievements(owner: String, earned: Set<String>, notify: Boolean):
+        Pair<Set<String>, Set<String>> {
+        val saved = dataStore.edit { prefs ->
+            val new = earned - prefs[Keys.unlockedAchievements(owner)].orEmpty()
+            val now = clock()
+            writeSyncedAchievements(prefs, owner, new.associateWith { now })
+            if (notify && new.isNotEmpty() && prefs[Keys.achievementsInitialized(owner)] == true) {
+                val pending = Keys.pendingAchievementNotifications(owner)
+                prefs[pending] = prefs[pending].orEmpty() + new
+            }
+            prefs[Keys.achievementsInitialized(owner)] = true
+        }
+        return saved[Keys.unlockedAchievements(owner)].orEmpty() to
+            saved[Keys.pendingAchievementNotifications(owner)].orEmpty()
     }
 
     /** Idempotently records achievement badges that have been earned. */
@@ -859,6 +886,7 @@ class SettingsRepository(
     }
 
     private companion object {
+        val DEVICE_FONT_STYLE = stringPreferencesKey("device_font_style")
         // Legacy, unprefixed keys used only by the one-time migration.
         val LEGACY_MIGRATION_DONE = booleanPreferencesKey("partition_migration_v1_done")
         val LEGACY_MIGRATION_OWNER = stringPreferencesKey("partition_migration_v1_owner")

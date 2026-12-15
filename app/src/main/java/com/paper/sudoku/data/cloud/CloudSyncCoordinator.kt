@@ -1,8 +1,11 @@
 package com.paper.sudoku.data.cloud
 
+import android.util.Log
 import com.paper.sudoku.data.partition.EphemeralPartitionController
 import com.paper.sudoku.data.partition.GuestImportResult
 import com.paper.sudoku.data.partition.LocalPartitionController
+import com.paper.sudoku.data.partition.PartitionIds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -78,13 +81,33 @@ class CloudSyncCoordinator(
     /** The currently active local partition owner (guest or Google UID). */
     val activePartition: StateFlow<String> = partitions.active
 
-    private val requests = Channel<Unit>(capacity = Channel.CONFLATED)
+    private val requests = Channel<String>(capacity = Channel.CONFLATED)
     private val mutex = Mutex()
 
     private var started = false
     private var lastUid: String? = null
-    private var lastSyncAt = 0L
-    private var pending = false
+    @Volatile private var readyUid: String? = null
+    @Volatile private var lastSyncAt = 0L
+    @Volatile private var pending = false
+    private var scheduled: Job? = null
+    @Volatile private var retryCount = 0
+
+    @Synchronized
+    private fun cancelScheduled() {
+        scheduled?.cancel()
+        scheduled = null
+    }
+
+    @Synchronized
+    private fun schedule(uid: String, millis: Long) {
+        if (scheduled?.isActive == true) return
+        scheduled = scope.launch {
+            delay(millis)
+            if (readyUid == uid && authSession.currentAccount.value?.uid == uid) {
+                requests.trySend(uid)
+            }
+        }
+    }
 
     /** Idempotent: the Application calls this exactly once. */
     fun start() {
@@ -93,7 +116,9 @@ class CloudSyncCoordinator(
 
         scope.launch {
             authSession.currentAccount.collect { account ->
-                if (account == null) {
+                if (account == null || PartitionIds.normalize(account.uid) == PartitionIds.GUEST) {
+                    readyUid = null
+                    cancelScheduled()
                     // Signing out switches the UI back to the guest partition.
                     // Nothing is deleted: the account partition keeps its data.
                     partitions.activate(null)
@@ -101,10 +126,17 @@ class CloudSyncCoordinator(
                     pending = false
                     _guestImportPrompt.value = null
                     _guestClaimNotice.value = null
-                    _state.value = CloudSyncState.SignedOut
+                    _state.value = if (account == null) CloudSyncState.SignedOut
+                        else CloudSyncState.AuthenticationRequired("Missing Firebase UID. Sign in again.")
                     return@collect
                 }
                 val newAccount = lastUid != account.uid
+                if (newAccount) {
+                    readyUid = null
+                    cancelScheduled()
+                    retryCount = 0
+                    _guestImportPrompt.value = null
+                }
                 // Switch the active partition before writing identity or data so
                 // a previous account can never receive this account's fields.
                 partitions.activate(account.uid)
@@ -123,9 +155,8 @@ class CloudSyncCoordinator(
                     // existing guest progress should be copied into this account.
                     _guestImportPrompt.value =
                         GuestImportPrompt(account.uid, account.displayName)
-                    if (_state.value !is CloudSyncState.SigningIn) {
-                        _state.value = CloudSyncState.Synchronizing
-                    }
+                    readyUid = account.uid
+                    _state.value = CloudSyncState.AwaitingGuestChoice
                     return@collect
                 }
 
@@ -160,22 +191,25 @@ class CloudSyncCoordinator(
                 if (newAccount && _state.value !is CloudSyncState.SigningIn) {
                     _state.value = CloudSyncState.Synchronizing
                 }
+                readyUid = account.uid
                 requestSync(force = newAccount)
             }
         }
 
         scope.launch {
-            requests.receiveAsFlow().collect {
-                mutex.withLock { runSync() }
+            requests.receiveAsFlow().collect { uid ->
+                mutex.withLock { if (readyUid == uid) runSync(uid) }
             }
         }
 
         scope.launch {
             connectivity.isOnline.collect { online ->
-                if (authSession.currentAccount.value == null) return@collect
+                val uid = authSession.currentAccount.value?.uid ?: return@collect
+                if (uid != readyUid || _guestImportPrompt.value != null) return@collect
                 if (online) {
-                    requestSync(force = pending)
+                    if (pending) requestSync(force = true)
                 } else {
+                    cancelScheduled()
                     pending = true
                     _state.value = CloudSyncState.OfflinePending
                 }
@@ -198,17 +232,14 @@ class CloudSyncCoordinator(
     }
 
     fun onAppForeground() {
-        if (authSession.currentAccount.value != null) {
-            if (connectivity.isCurrentlyOnline()) {
-                requestSync()
-            } else {
-                pending = true
-                _state.value = CloudSyncState.OfflinePending
-            }
-        }
+        if (authSession.currentAccount.value == null || _guestImportPrompt.value != null) return
+        if (!pending && connectivity.isCurrentlyOnline() && lastSyncAt > 0 &&
+            clock() - lastSyncAt in 0 until MIN_SYNC_INTERVAL_MS) return
+        requestSync()
     }
 
     fun retry() {
+        retryCount = 0
         requestSync(force = true)
     }
 
@@ -283,6 +314,7 @@ class CloudSyncCoordinator(
      * Requests a merge. Requests are conflated, so a burst of local saves never
      * causes a burst of Firestore reads/writes.
      */
+    @Synchronized
     fun requestSync(force: Boolean = false) {
         val account = authSession.currentAccount.value
         if (account == null) {
@@ -293,7 +325,7 @@ class CloudSyncCoordinator(
         }
         // The import decision must be answered before the first merge so guest
         // progress is never uploaded implicitly.
-        if (_guestImportPrompt.value?.uid == account.uid) {
+        if (readyUid != account.uid || _guestImportPrompt.value?.uid == account.uid) {
             pending = true
             return
         }
@@ -302,16 +334,22 @@ class CloudSyncCoordinator(
             _state.value = CloudSyncState.OfflinePending
             return
         }
-        if (force) lastSyncAt = 0L
         pending = true
-        requests.trySend(Unit)
+        val remaining = MIN_SYNC_INTERVAL_MS - (clock() - lastSyncAt)
+        if (!force && lastSyncAt > 0 && remaining > 0) {
+            if (_state.value == CloudSyncState.FullySynchronized) _state.value = CloudSyncState.Pending
+            schedule(account.uid, remaining.coerceAtMost(MIN_SYNC_INTERVAL_MS))
+            return
+        }
+        cancelScheduled()
+        requests.trySend(account.uid)
     }
 
-    private suspend fun runSync() {
-        val user = authSession.currentAccount.value ?: return
+    private suspend fun runSync(uid: String) {
+        val user = authSession.currentAccount.value?.takeIf { it.uid == uid } ?: return
         partitions.awaitReady()
         val isActive: () -> Boolean = {
-            authSession.currentAccount.value?.uid == user.uid &&
+            readyUid == uid && authSession.currentAccount.value?.uid == user.uid &&
                 partitions.active.value == user.uid
         }
         // A run may be dequeued after an account switch; never start it for the
@@ -327,19 +365,13 @@ class CloudSyncCoordinator(
             return
         }
 
-        val elapsed = clock() - lastSyncAt
-        if (lastSyncAt > 0L && elapsed < MIN_SYNC_INTERVAL_MS) {
-            delay(MIN_SYNC_INTERVAL_MS - elapsed)
-        }
-        if (!isActive()) return
-        if (!connectivity.isCurrentlyOnline()) {
-            pending = true
-            _state.value = CloudSyncState.OfflinePending
-            return
-        }
-
         pending = false
-        try {
+        _state.value = CloudSyncState.Synchronizing
+        suspend fun attempt(refresh: Boolean) {
+            serverRequest("Firebase authentication") {
+                authSession.ensureAuthenticated(user.uid, refresh)
+            }
+            if (!isActive()) throw StaleSyncException(user.uid)
             // Apply a reset made earlier (possibly offline) before reading the
             // cloud, otherwise the merge would restore the cleared history. The
             // marker lives in this account's partition and is keyed by UID.
@@ -349,19 +381,38 @@ class CloudSyncCoordinator(
                 if (!isActive()) throw StaleSyncException(user.uid)
                 pendingReset.clearPending()
             }
-            syncEngine.sync(
-                uid = user.uid,
-                onPhase = { phase ->
-                    if (isActive()) _state.value = phase
-                },
-                isActive = isActive
-            )
-            lastSyncAt = clock()
+            syncOperation("Merge account progress") {
+                syncEngine.sync(
+                    uid = user.uid,
+                    onPhase = { phase ->
+                        if (isActive() && connectivity.isCurrentlyOnline()) _state.value = phase
+                    },
+                    isActive = isActive
+                )
+            }
+        }
+        try {
+            try {
+                attempt(refresh = false)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (!isActive() || !SyncFailure(error).authentication) throw error
+                Log.w("PaperSync", "Firebase session rejected; refreshing once", error)
+                attempt(refresh = true)
+            }
             // A sign-out during a merge must win; the auth collector already set
             // SignedOut and the cloud session is gone.
             if (isActive()) {
-                _state.value = CloudSyncState.FullySynchronized
+                lastSyncAt = clock()
+                retryCount = 0
+                _state.value = when {
+                    !connectivity.isCurrentlyOnline() -> CloudSyncState.OfflinePending
+                    pending -> CloudSyncState.Pending
+                    else -> CloudSyncState.FullySynchronized
+                }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: StaleSyncException) {
             // The account changed while this run was in flight. The new account
             // has already queued its own run; the stale one writes nothing more.
@@ -369,20 +420,18 @@ class CloudSyncCoordinator(
         } catch (error: Exception) {
             if (!isActive()) return
             pending = true
+            val failure = SyncFailure(error)
+            val state = failure.state()
+            Log.e("PaperSync", CloudSyncPolicy.statusMessage(state), error)
             if (!connectivity.isCurrentlyOnline()) {
                 _state.value = CloudSyncState.OfflinePending
             } else {
-                _state.value = CloudSyncState.Failed(friendlyMessage(error))
+                _state.value = state
+                if (failure.transient && retryCount < 3) {
+                    cancelScheduled()
+                    schedule(user.uid, 5_000L shl retryCount++)
+                }
             }
-        }
-    }
-
-    private fun friendlyMessage(error: Exception): String {
-        val message = error.message?.trim().orEmpty()
-        return if (message.isNotEmpty() && message.length <= 120) {
-            message
-        } else {
-            "Cloud sync couldn't finish. Your local progress is safe."
         }
     }
 

@@ -12,7 +12,20 @@ object AchievementEvaluator {
     fun evaluate(
         snapshot: AchievementSnapshot,
         previouslyUnlocked: Set<String> = emptySet()
-    ): List<AchievementProgress> = AchievementCatalog.all.map { definition ->
+    ): List<AchievementProgress> {
+        val mini = with(snapshot.mini) {
+            AchievementSnapshot(distinctPuzzles = completed, currentStreak = currentStreak,
+                longestStreak = longestStreak, bestTimeMillis = best, flawlessPuzzles = flawless,
+                noHintPuzzles = noHints, perfectPuzzles = perfectRun, difficultyCounts = completedByDifficulty)
+        }
+        return AchievementCatalog.all.map { definition ->
+            progress(definition, if (definition.category == AchievementCategory.MINI) mini else snapshot,
+                previouslyUnlocked)
+        }
+    }
+
+    private fun progress(definition: AchievementDefinition, snapshot: AchievementSnapshot,
+                         previouslyUnlocked: Set<String>): AchievementProgress {
         val conditionValue = when (definition.metric) {
             AchievementMetric.LIFETIME_SCORE -> snapshot.lifetimeScore
             AchievementMetric.DISTINCT_PUZZLES -> snapshot.distinctPuzzles
@@ -42,7 +55,7 @@ object AchievementEvaluator {
             else -> conditionValue
         }
 
-        AchievementProgress(
+        return AchievementProgress(
             definition = definition,
             current = current,
             bestValue = if (definition.metric == AchievementMetric.STREAK) {

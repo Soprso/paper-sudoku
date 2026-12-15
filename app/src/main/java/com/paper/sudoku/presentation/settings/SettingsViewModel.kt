@@ -7,6 +7,7 @@ import com.paper.sudoku.data.cloud.CloudSyncCoordinator
 import com.paper.sudoku.data.preferences.SettingsRepository
 import com.paper.sudoku.data.repository.StatisticsRepository
 import com.paper.sudoku.domain.model.AppSettings
+import com.paper.sudoku.domain.model.AppFont
 import com.paper.sudoku.domain.model.ThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -52,6 +53,14 @@ class SettingsViewModel(
     fun setMistakeLimit(limit: Int) = request { settingsRepository.setMistakeLimit(limit) }
 
     fun setThemeMode(mode: ThemeMode) = request { settingsRepository.setThemeMode(mode) }
+
+    // Appearance is device-local: no cloud sync request or per-account timestamp.
+    fun setFontStyle(font: AppFont) {
+        viewModelScope.launch {
+            runCatching { settingsRepository.setFontStyle(font) }
+                .onFailure { _message.value = "This font preference could not be saved." }
+        }
+    }
 
     fun resetStatistics() {
         if (_isResetting.value) return

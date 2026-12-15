@@ -69,7 +69,9 @@ import com.paper.sudoku.presentation.components.PaperPill
 import com.paper.sudoku.presentation.components.SectionLabel
 import com.paper.sudoku.presentation.components.paperTexture
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.PaperTypography
+import com.paper.sudoku.presentation.theme.opticalSp
 import com.paper.sudoku.util.rememberFeedbackController
 
 /** The two internal sections of the unified Shop screen. */
@@ -241,8 +243,8 @@ private fun ShopTabBar(
                 Text(
                     text = tab.label,
                     style = PaperTypography.labelLarge.copy(
-                        fontSize = 14.sp,
-                        lineHeight = 18.sp,
+                        fontSize = opticalSp(14f, OpticalTier.Label),
+                        lineHeight = opticalSp(18f, OpticalTier.Label),
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                     ),
                     color = contentColor,
@@ -340,14 +342,20 @@ private fun ChallengeVaultCard(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = "Hard & Diabolical Sudoku challenges",
-                    style = PaperTypography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 16.sp),
+                    style = PaperTypography.bodySmall.copy(
+                        fontSize = opticalSp(12.5f, OpticalTier.Body),
+                        lineHeight = opticalSp(16f, OpticalTier.Body)
+                    ),
                     color = colors.inkSecondary
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = "A handpicked collection of challenging Sudoku boards designed " +
                         "to test your logical thinking and advanced solving techniques.",
-                    style = PaperTypography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp),
+                    style = PaperTypography.bodySmall.copy(
+                        fontSize = opticalSp(11.5f, OpticalTier.Body),
+                        lineHeight = opticalSp(15f, OpticalTier.Body)
+                    ),
                     color = colors.inkSecondary,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis
@@ -361,7 +369,9 @@ private fun ChallengeVaultCard(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = "$completedCount of $puzzleCount completed",
-                    style = PaperTypography.labelSmall.copy(fontSize = 10.sp),
+                    style = PaperTypography.labelSmall.copy(
+                        fontSize = opticalSp(10f, OpticalTier.Label)
+                    ),
                     color = colors.inkFaint,
                     maxLines = 1
                 )

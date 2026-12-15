@@ -17,6 +17,8 @@ import com.google.firebase.auth.GoogleAuthProvider
 import com.paper.sudoku.data.cloud.AuthSession
 import com.paper.sudoku.data.cloud.CloudAccount
 import com.paper.sudoku.data.cloud.awaitResult
+import com.paper.sudoku.data.cloud.StaleSyncException
+import com.paper.sudoku.data.cloud.AuthenticationRequiredException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,6 +49,14 @@ class GoogleAuthRepository(
 
     init {
         auth.addAuthStateListener(listener)
+    }
+
+    override suspend fun ensureAuthenticated(uid: String, refresh: Boolean) {
+        val user = auth.currentUser ?: throw AuthenticationRequiredException()
+        if (user.uid != uid) throw StaleSyncException(uid)
+        val result = user.getIdToken(refresh).awaitResult()
+        if (auth.currentUser?.uid != uid) throw StaleSyncException(uid)
+        if (result.token.isNullOrBlank()) throw AuthenticationRequiredException()
     }
 
     /**

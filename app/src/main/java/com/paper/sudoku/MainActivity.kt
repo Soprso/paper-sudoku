@@ -19,8 +19,8 @@ class MainActivity : ComponentActivity() {
             val settings by app.settingsRepository.settings.collectAsStateWithLifecycle(
                 initialValue = AppSettings()
             )
-            PaperSudokuTheme(themeMode = settings.themeMode) {
-                SudokuApp(app)
+            PaperSudokuTheme(themeMode = settings.themeMode, fontStyle = settings.fontStyle) {
+                SudokuApp(app, showLaunchAnimation = savedInstanceState == null)
             }
         }
     }

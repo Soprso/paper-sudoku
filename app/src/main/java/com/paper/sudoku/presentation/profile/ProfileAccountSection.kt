@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,11 +35,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.paper.sudoku.R
 import com.paper.sudoku.data.cloud.CloudAccount
 import com.paper.sudoku.data.cloud.CloudSyncPolicy
@@ -92,7 +92,8 @@ private fun SignedOutSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .clickable(enabled = !signingIn, onClick = onSignIn)
+                .clickable(enabled = !signingIn, role = Role.Button, onClick = onSignIn)
+                .heightIn(min = 48.dp)
                 .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -110,16 +111,13 @@ private fun SignedOutSection(
                 Text(
                     text = "Login to save your progress",
                     style = PaperTypography.titleMedium,
-                    color = colors.ink,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    color = colors.ink
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = "Optional. Back up your puzzles across devices.",
                     style = PaperTypography.bodySmall,
-                    color = colors.inkSecondary,
-                    maxLines = 2
+                    color = colors.inkSecondary
                 )
             }
             if (signingIn) {
@@ -170,6 +168,7 @@ private fun SignedInSection(
     }
     val statusColor = statusColor(visibleState)
     val retryable = visibleState is CloudSyncState.Failed ||
+        visibleState is CloudSyncState.AuthenticationRequired ||
         visibleState is CloudSyncState.OfflinePending
 
     Column {
@@ -200,14 +199,10 @@ private fun SignedInSection(
                 text = CloudSyncPolicy.statusMessage(visibleState),
                 style = PaperTypography.bodySmall,
                 color = statusColor,
-                modifier = Modifier.weight(1f),
-                maxLines = 2
+                modifier = Modifier.weight(1f)
             )
-            if (retryable) {
-                Spacer(Modifier.width(6.dp))
-                RetryAction(onClick = onRetrySync)
-            }
         }
+        if (retryable) RetryAction(onClick = onRetrySync)
 
         if (error != null) {
             Spacer(Modifier.height(8.dp))
@@ -230,7 +225,8 @@ private fun SignedInSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
-                .clickable(onClick = onSignOut)
+                .clickable(role = Role.Button, onClick = onSignOut)
+                .heightIn(min = 48.dp)
                 .padding(horizontal = 4.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.End
@@ -257,7 +253,8 @@ private fun RetryAction(onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -270,22 +267,22 @@ private fun RetryAction(onClick: () -> Unit) {
         Spacer(Modifier.width(4.dp))
         Text(
             text = "Retry",
-            style = PaperTypography.labelMedium.copy(fontSize = 12.sp),
+            style = PaperTypography.labelMedium,
             color = colors.accent,
             fontWeight = FontWeight.SemiBold
         )
     }
 }
 
-/** A quiet "signed in with Google" marker shown beside the profile name. */
+/** A quiet "signed in with Google" marker with its own space below the identity. */
 @Composable
 internal fun GoogleSignedInBadge(modifier: Modifier = Modifier) {
     val colors = LocalSudokuColors.current
     Row(
         modifier = modifier
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(12.dp))
             .background(colors.sageAccentSoft)
-            .padding(horizontal = 7.dp, vertical = 3.dp)
+            .padding(horizontal = 8.dp, vertical = 5.dp)
             .semantics { contentDescription = "Signed in with Google" },
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -293,13 +290,8 @@ internal fun GoogleSignedInBadge(modifier: Modifier = Modifier) {
         Spacer(Modifier.width(4.dp))
         Text(
             text = "Signed in",
-            style = PaperTypography.labelSmall.copy(
-                fontSize = 10.sp,
-                lineHeight = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            ),
-            color = colors.correct,
-            maxLines = 1
+            style = PaperTypography.labelSmall,
+            color = colors.correct
         )
     }
 }
@@ -317,7 +309,7 @@ internal fun GoogleLogo(modifier: Modifier = Modifier) {
 private fun statusColor(state: CloudSyncState): Color {
     val colors = LocalSudokuColors.current
     return when (state) {
-        is CloudSyncState.Failed -> colors.error
+        is CloudSyncState.Failed, is CloudSyncState.AuthenticationRequired -> colors.error
         is CloudSyncState.OfflinePending -> colors.hint
         is CloudSyncState.FullySynchronized -> colors.correct
         else -> colors.inkSecondary
@@ -327,6 +319,6 @@ private fun statusColor(state: CloudSyncState): Color {
 private fun statusIcon(state: CloudSyncState): ImageVector = when (state) {
     is CloudSyncState.FullySynchronized -> Icons.Outlined.CheckCircle
     is CloudSyncState.OfflinePending -> Icons.Outlined.CloudOff
-    is CloudSyncState.Failed -> Icons.Outlined.ErrorOutline
+    is CloudSyncState.Failed, is CloudSyncState.AuthenticationRequired -> Icons.Outlined.ErrorOutline
     else -> Icons.Outlined.Sync
 }

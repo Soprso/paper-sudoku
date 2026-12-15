@@ -38,7 +38,9 @@ import com.paper.sudoku.presentation.components.PaperCard
 import com.paper.sudoku.presentation.components.SectionLabel
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.PaperTypography
+import com.paper.sudoku.presentation.theme.opticalSp
 
 /**
  * The one paper treatment the app currently uses.
@@ -160,7 +162,9 @@ private fun ThemeCard(
                 Spacer(Modifier.width(5.dp))
                 Text(
                     text = "Active now",
-                    style = PaperTypography.labelSmall.copy(fontSize = 10.sp),
+                    style = PaperTypography.labelSmall.copy(
+                        fontSize = opticalSp(10f, OpticalTier.Label)
+                    ),
                     color = colors.accent,
                     maxLines = 1
                 )
@@ -179,6 +183,7 @@ private fun ThemeBoardPreview(
     modifier: Modifier = Modifier
 ) {
     val textMeasurer = rememberTextMeasurer()
+    val fontFamily = HandwrittenFamily
 
     Canvas(
         modifier = modifier.background(theme.paper)
@@ -233,7 +238,7 @@ private fun ThemeBoardPreview(
         }
 
         val digitStyle = TextStyle(
-            fontFamily = HandwrittenFamily,
+            fontFamily = fontFamily,
             fontSize = (cell * 0.62f).toSp(),
             color = theme.ink
         )

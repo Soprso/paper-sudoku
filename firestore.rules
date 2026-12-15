@@ -24,6 +24,7 @@ rules_version = '2';
 //                                        dailyCompletionDates, classic/daily/shop
 //   users/{uid}/completedGames/{hash}    one document per completed sessionKey
 //   users/{uid}/sessions/{hash}          live/failed sessions only
+//   users/{uid}/miniGames/{hash}         one Mini puzzle or frozen legacy totals
 //
 // `{hash}` is the lowercase hex SHA-256 of `sessionKey` (64 characters).
 // =============================================================================
@@ -365,6 +366,21 @@ service cloud.firestore {
       }
 
       // ---------------------------------------------------------------------
+      // Mini records are isolated from the 81-cell schema. Only the owner
+      // may read/write them. The client validates the puzzle before import.
+      match /miniGames/{documentId} {
+        allow read: if owner();
+        allow delete: if owner();
+        allow create, update: if owner() && documentIdIsHash(documentId)
+          && request.resource.data.keys().hasOnly(['key', 'updatedAt', 'payload', 'schemaVersion'])
+          && request.resource.data.schemaVersion == 1
+          && request.resource.data.key is string
+          && request.resource.data.key.matches('([0-6]{36}|legacy:[a-f0-9-]{36})')
+          && request.resource.data.updatedAt is int && request.resource.data.updatedAt >= 0
+          && request.resource.data.payload is string && request.resource.data.payload.size() <= 65536
+          && noPurchaseKeys();
+      }
+
       // Identity, settings, achievements and derived statistics.
       // ---------------------------------------------------------------------
       match /profile/main {

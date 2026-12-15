@@ -4,9 +4,13 @@ import androidx.room.withTransaction
 import com.google.firebase.firestore.CollectionReference
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import com.paper.sudoku.data.database.AppDatabase
 import com.paper.sudoku.data.partition.PartitionState
 import com.paper.sudoku.data.repository.StatisticsRepository
+import com.paper.sudoku.data.repository.AchievementsRepository
+import com.paper.sudoku.data.repository.MiniRepository
+import com.paper.sudoku.data.repository.MiniDocument
 import com.paper.sudoku.domain.model.GameStatus
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -28,6 +32,7 @@ import kotlinx.coroutines.coroutineScope
  * users/{uid}/meta/statistics           derived read-only snapshot
  * users/{uid}/completedGames/{hash}     one document per sessionKey
  * users/{uid}/sessions/{hash}           live/failed sessions only
+ * users/{uid}/miniGames/{hash}          one Mini puzzle or legacy summary
  * ```
  */
 class CloudSyncRepository(
@@ -40,7 +45,9 @@ class CloudSyncRepository(
      * The active local partition. A merge is only ever allowed to read or write
      * the partition of the UID that started it.
      */
-    private val partitionState: PartitionState = PartitionState.readyGuest()
+    private val partitionState: PartitionState = PartitionState.readyGuest(),
+    private val miniRepository: MiniRepository? = null,
+    private val achievementsRepository: AchievementsRepository? = null
 ) : CloudSyncEngine {
 
     private suspend fun checkpoint(uid: String, isActive: () -> Boolean) {
@@ -63,12 +70,18 @@ class CloudSyncRepository(
         val settingsRef = userRef.collection("settings").document(MAIN_DOCUMENT)
         val achievementsRef = userRef.collection("achievements").document(MAIN_DOCUMENT)
 
-        val rootDeferred = async { userRef.get().awaitResult() }
-        val completedDeferred = async { completedRef.get().awaitResult() }
-        val sessionsDeferred = async { sessionsRef.get().awaitResult() }
-        val profileDeferred = async { profileRef.get().awaitResult() }
-        val settingsDeferred = async { settingsRef.get().awaitResult() }
-        val achievementsDeferred = async { achievementsRef.get().awaitResult() }
+        serverRequest("Confirm pending writes") {
+            firestore.waitForPendingWrites().awaitResult()
+            Unit
+        }
+        checkpoint(uid, isActive)
+        val rootDeferred = async { serverRequest("Read account") { userRef.get(Source.SERVER).awaitResult() } }
+        val completedDeferred = async { serverRequest("Read completed games") { completedRef.get(Source.SERVER).awaitResult() } }
+        val sessionsDeferred = async { serverRequest("Read sessions") { sessionsRef.get(Source.SERVER).awaitResult() } }
+        val profileDeferred = async { serverRequest("Read profile") { profileRef.get(Source.SERVER).awaitResult() } }
+        val settingsDeferred = async { serverRequest("Read settings") { settingsRef.get(Source.SERVER).awaitResult() } }
+        val achievementsDeferred = async { serverRequest("Read achievements") { achievementsRef.get(Source.SERVER).awaitResult() } }
+        val miniRef = userRef.collection("miniGames")
 
         val rootDoc = rootDeferred.await()
         val remoteGames = completedDeferred.await().documents.mapNotNull { snapshot ->
@@ -272,17 +285,64 @@ class CloudSyncRepository(
                 isActive = isActive
             )
         }
-        if (!achievementsDoc.exists() || remoteAchievements != mergedAchievements) {
-            writeDocument(
-                ref = achievementsRef,
-                data = CloudCodec.achievementsToMap(mergedAchievements, now),
-                uid = uid,
-                isActive = isActive
-            )
+        // Older published rules deny even an empty miniGames query. Keep that
+        // read out of the shared download coroutine group: a denied query there
+        // cancels all six reads before Classic or Daily can merge.
+        val miniFailure = syncMiniPartition {
+            val repository = miniRepository ?: return@syncMiniPartition
+            checkpoint(uid, isActive)
+            val remoteMini = serverRequest("Read Mini Sudoku (miniGames)") {
+                miniRef.get(Source.SERVER).awaitResult().documents.map { snapshot ->
+                    val doc = MiniDocument.fromMap(requireNotNull(snapshot.data))
+                    require(CloudCodec.documentId(doc.key) == snapshot.id)
+                    doc
+                }
+            }
+            syncMini(uid, repository, remoteMini, isActive) { local ->
+                checkpoint(uid, isActive)
+                val ref = miniRef.document(CloudCodec.documentId(local.key))
+                serverRequest("Write Mini Sudoku (miniGames)") {
+                    firestore.runTransaction { transaction ->
+                        val current = transaction.get(ref).data?.let(MiniDocument::fromMap)
+                        val winner = current?.merge(local) ?: local
+                        if (winner != current) {
+                            if (!isActive() || partitionState.current != uid) throw StaleSyncException(uid)
+                            guardAgainstPurchaseData(winner.toMap())
+                            transaction.set(ref, winner.toMap())
+                        }
+                        winner
+                    }.awaitResult()
+                }
+            }
+        }
+        checkpoint(uid, isActive)
+        // A union of offline histories can itself cross a milestone.
+        syncOperation("Evaluate achievements") { achievementsRepository?.evaluate(expectedOwner = uid) }
+        val finalAchievements = CloudMerge.mergeAchievementTimestamps(
+            settingsRepository.achievementUnlockTimestampsFor(uid), mergedAchievements
+        )
+        if (!achievementsDoc.exists() || remoteAchievements != finalAchievements) {
+            checkpoint(uid, isActive)
+            val saved = serverRequest("Write achievements") {
+                firestore.runTransaction { transaction ->
+                    val current = transaction.get(achievementsRef).data
+                        ?.let(CloudCodec::achievementsFromMap).orEmpty()
+                    val union = CloudMerge.mergeAchievementTimestamps(finalAchievements, current)
+                    val data = CloudCodec.achievementsToMap(union, now)
+                    guardAgainstPurchaseData(data)
+                    if (!isActive() || partitionState.current != uid) throw StaleSyncException(uid)
+                    transaction.set(achievementsRef, data, SetOptions.merge())
+                    union
+                }.awaitResult()
+            }
+            checkpoint(uid, isActive)
+            if (saved != finalAchievements) settingsRepository.applySyncedAchievementsFor(uid, saved)
         }
 
+        // Never publish incomplete lifetime totals or a successful sync stamp.
+        if (miniFailure != null) throw miniFailure
         checkpoint(uid, isActive)
-        val statisticsSnapshot = buildStatisticsSnapshot(now)
+        val statisticsSnapshot = syncOperation("Build lifetime statistics") { buildStatisticsSnapshot(now) }
         writeDocument(
             ref = userRef.collection("meta").document(STATISTICS_DOCUMENT),
             data = statisticsSnapshot,
@@ -315,24 +375,35 @@ class CloudSyncRepository(
         val userRef = firestore.collection("users").document(uid)
         deleteCollection(userRef.collection("completedGames"), uid)
         deleteCollection(userRef.collection("sessions"), uid)
+        if (miniRepository != null) {
+            deleteCollection(userRef.collection("miniGames"), uid) { data ->
+                MiniDocument.fromMap(data).status != GameStatus.IN_PROGRESS
+            }
+        }
         checkpoint(uid) { partitionState.current == uid }
-        userRef.set(
-            mapOf(
-                "schemaVersion" to CloudCodec.SCHEMA_VERSION,
-                "updatedAt" to clock()
-            ),
-            SetOptions.merge()
-        ).awaitResult()
+        serverRequest("Confirm statistics reset") {
+            userRef.set(
+                mapOf("schemaVersion" to CloudCodec.SCHEMA_VERSION, "updatedAt" to clock()),
+                SetOptions.merge()
+            ).awaitResult()
+            Unit
+        }
     }
 
-    private suspend fun deleteCollection(collection: CollectionReference, uid: String) {
-        val documents = collection.get().awaitResult().documents
+    private suspend fun deleteCollection(
+        collection: CollectionReference,
+        uid: String,
+        shouldDelete: (Map<String, Any>) -> Boolean = { true }
+    ) {
+        val documents = serverRequest("Read ${collection.id} for reset") {
+            collection.get(Source.SERVER).awaitResult().documents.filter { shouldDelete(it.data.orEmpty()) }
+        }
         documents.chunked(MAX_BATCH_WRITES).forEach { chunk ->
             // Never commit a batch after the account or partition changed.
             checkpoint(uid) { partitionState.current == uid }
             val batch = firestore.batch()
             chunk.forEach { snapshot -> batch.delete(snapshot.reference) }
-            batch.commit().awaitResult()
+            serverRequest("Reset ${collection.id}") { batch.commit().awaitResult(); Unit }
         }
     }
 
@@ -344,7 +415,7 @@ class CloudSyncRepository(
     ) {
         guardAgainstPurchaseData(data)
         checkpoint(uid, isActive)
-        ref.set(data, SetOptions.merge()).awaitResult()
+        serverRequest("Write ${ref.parent.id}") { ref.set(data, SetOptions.merge()).awaitResult(); Unit }
     }
 
     private suspend fun writeDocuments(
@@ -366,7 +437,7 @@ class CloudSyncRepository(
                     SetOptions.merge()
                 )
             }
-            batch.commit().awaitResult()
+            serverRequest("Write ${collection.id}") { batch.commit().awaitResult(); Unit }
         }
     }
 
@@ -381,7 +452,7 @@ class CloudSyncRepository(
             checkpoint(uid, isActive)
             val batch = firestore.batch()
             chunk.forEach { id -> batch.delete(collection.document(id)) }
-            batch.commit().awaitResult()
+            serverRequest("Remove stale ${collection.id}") { batch.commit().awaitResult(); Unit }
         }
     }
 

@@ -31,6 +31,10 @@ sealed interface CloudSyncState {
     /** A local change is waiting for connectivity. Never blocks gameplay. */
     data object OfflinePending : CloudSyncState
 
+    data object AwaitingGuestChoice : CloudSyncState
+    data object Pending : CloudSyncState
+    data class AuthenticationRequired(val message: String) : CloudSyncState
+
     /** The last attempt failed; local play is unaffected and retry is available. */
     data class Failed(val message: String) : CloudSyncState
 }
@@ -132,9 +136,12 @@ object CloudSyncPolicy {
         CloudSyncState.SigningIn -> "Signing in…"
         CloudSyncState.InitialBackup -> "Uploading your local progress…"
         CloudSyncState.Restoring -> "Bringing your cloud progress to this device…"
-        CloudSyncState.Synchronizing -> "Synchronizing…"
-        CloudSyncState.FullySynchronized -> "Cloud backup is up to date."
-        CloudSyncState.OfflinePending -> "Offline. Changes will sync when you reconnect."
-        is CloudSyncState.Failed -> "Sync paused. Your local progress is safe."
+        CloudSyncState.Synchronizing -> "Syncing…"
+        CloudSyncState.FullySynchronized -> "Synced. Cloud backup is up to date."
+        CloudSyncState.OfflinePending -> "Waiting for network. Changes will sync when you reconnect."
+        CloudSyncState.AwaitingGuestChoice -> "Sync paused. Choose whether to import guest progress."
+        CloudSyncState.Pending -> "Changes saved locally. Sync scheduled."
+        is CloudSyncState.AuthenticationRequired -> "Authentication required. ${state.message}"
+        is CloudSyncState.Failed -> "Sync failed. ${state.message}"
     }
 }

@@ -21,6 +21,7 @@ import com.paper.sudoku.domain.model.PlayerProfile
 import com.paper.sudoku.domain.model.ProfileStatistics
 import com.paper.sudoku.domain.model.StatisticsOverview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -75,8 +76,12 @@ class ProfileViewModel(
         }
         viewModelScope.launch {
             authRepository.currentAccount.collect { account ->
-                val previousUid = _state.value.account?.uid
-                _state.update { it.copy(account = account) }
+                _state.update {
+                    if (it.account?.uid == account?.uid) it.copy(account = account)
+                    else it.copy(account = account, overview = null, stats = null, achievements = null, isLoading = true)
+                }
+                if (PartitionIds.normalize(account?.uid) == cloudSync.activePartition.value &&
+                    _state.value.overview == null) refresh()
                 // Account display updated; partition reload is driven by activePartition flow.
             }
         }
@@ -85,16 +90,16 @@ class ProfileViewModel(
                 // Reload only when the active partition owner actually changes.
                 // This runs after PartitionManager has switched the partition,
                 // avoiding the race where auth state fires before partition activation.
-                val previousUid = _state.value.account?.uid
-                val expectedUid = if (activeOwner == PartitionIds.GUEST) null else activeOwner
-                if (previousUid != expectedUid) {
-                    reloadForActivePartition()
-                }
+                reloadForActivePartition()
             }
         }
         viewModelScope.launch {
             cloudSync.state.collect { syncState ->
                 _state.update { it.copy(syncState = syncState) }
+                if (syncState == CloudSyncState.FullySynchronized) {
+                    loadJob?.cancel()
+                    refresh()
+                }
             }
         }
         viewModelScope.launch {
@@ -113,6 +118,7 @@ class ProfileViewModel(
     fun refresh() {
         if (loadJob?.isActive == true) return
         loadJob = viewModelScope.launch {
+            val owner = cloudSync.activePartition.value
             _state.update { it.copy(isLoading = it.overview == null, error = null) }
             try {
                 val overview = statisticsRepository.overview(LocalDate.now())
@@ -121,6 +127,9 @@ class ProfileViewModel(
                 val achievements = runCatching {
                     achievementsRepository.evaluate(LocalDate.now())
                 }.getOrNull()
+                ensureActive()
+                if (owner != cloudSync.activePartition.value ||
+                    owner != PartitionIds.normalize(authRepository.currentAccount.value?.uid)) return@launch
                 _state.update {
                     it.copy(
                         isLoading = false,
@@ -131,6 +140,7 @@ class ProfileViewModel(
                     )
                 }
             } catch (error: Exception) {
+                ensureActive()
                 _state.update {
                     it.copy(
                         isLoading = false,

@@ -1,6 +1,7 @@
 package com.paper.sudoku.domain.model
 
 import java.time.LocalDate
+import com.paper.sudoku.domain.game.PlaySnapshot
 
 /**
  * A generated puzzle and its verified solution.
@@ -45,9 +46,10 @@ data class SudokuCell(
     val locked: Boolean = false,
     val notes: Set<Int> = emptySet(),
     val isError: Boolean = false,
-    val isConflict: Boolean = false
+    val isConflict: Boolean = false,
+    val boardSize: Int = 9
 ) {
-    val index: Int get() = row * 9 + col
+    val index: Int get() = row * boardSize + col
     val isEditable: Boolean get() = !given && !hinted && !locked
 }
 
@@ -59,24 +61,24 @@ enum class GameStatus {
 
 data class GameSnapshot(
     val puzzle: SudokuPuzzle,
-    val grid: List<Int>,
+    override val grid: List<Int>,
     val notes: Map<Int, Set<Int>>,
     val hintedIndices: Set<Int>,
     /** Cells whose accepted correct values are locked and can never be edited. */
     val lockedIndices: Set<Int> = emptySet(),
-    val mistakes: Int,
-    val hintsUsed: Int,
-    val status: GameStatus,
+    override val mistakes: Int,
+    override val hintsUsed: Int,
+    override val status: GameStatus,
     val moveCount: Int,
     val score: Int = 0,
     val scoreBreakdown: ScoreBreakdown = ScoreBreakdown()
-) {
+) : PlaySnapshot {
     init {
         require(grid.size == 81)
         require(grid.indices.all { grid[it] == 0 || grid[it] in 1..9 })
     }
 
-    fun cell(index: Int): SudokuCell = SudokuCell(
+    override fun cell(index: Int): SudokuCell = SudokuCell(
         row = index / 9,
         col = index % 9,
         value = grid[index],

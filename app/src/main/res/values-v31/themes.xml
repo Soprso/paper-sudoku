@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12+ system splash. The Compose launch animation continues from
+         the same warm paper background once the first frame is drawn. -->
+    <style name="Theme.PaperSudoku" parent="Theme.PaperSudoku.Base">
+        <item name="android:windowSplashScreenBackground">@color/paper</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+    </style>
+</resources>

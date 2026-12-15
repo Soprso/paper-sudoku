@@ -85,7 +85,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -98,8 +102,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.paper.sudoku.R
 import com.paper.sudoku.domain.model.AppSettings
+import com.paper.sudoku.domain.model.BoardGeometry
 import com.paper.sudoku.domain.game.ScoreEvent
 import com.paper.sudoku.domain.hints.HintResult
 import com.paper.sudoku.domain.hints.SudokuHint
@@ -119,8 +123,10 @@ import com.paper.sudoku.presentation.components.paperTexture
 import com.paper.sudoku.presentation.profile.AchievementUnlockedDialog
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.PaperTypography
 import com.paper.sudoku.presentation.theme.difficultyColor
+import com.paper.sudoku.presentation.theme.opticalSp
 import com.paper.sudoku.util.formatDuration
 import com.paper.sudoku.util.rememberFeedbackController
 import kotlin.math.PI
@@ -198,6 +204,7 @@ fun GameScreen(
                 playCompletionWave(accepted, lineGlow, lineScale) { popup ->
                     if (seenScorePopupIds.add(popup.id)) scorePopups.add(popup)
                 }
+                if (accepted.celebrateBoard) viewModel.finishMiniAnimation(accepted.puzzleKey)
             }
         }
     }
@@ -353,6 +360,7 @@ fun GameScreen(
 
     BackHandler {
         when {
+            state.geometry == BoardGeometry.MINI && state.hintDialog != null -> viewModel.dismissHint()
             state.showCompletionOverlay -> viewModel.dismissCompletionOverlay()
             state.paused -> {
                 viewModel.onExit()
@@ -376,7 +384,8 @@ fun GameScreen(
         state.isReview
 
     // Only show gameplay UI when not completed and not in completion overlay state
-    val showGameplay = state.status == GameStatus.IN_PROGRESS && 
+    val showGameplay = (state.status == GameStatus.IN_PROGRESS ||
+        (state.geometry == BoardGeometry.MINI && state.isFinishing)) &&
         !state.paused && 
         !state.showCompletionOverlay &&
         !state.showGameOverOverlay
@@ -398,7 +407,8 @@ fun GameScreen(
                 onNext = {
                     feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
                     val next = completion.nextLevel
-                    if (next != null) onNextLevel(completion.difficulty, next) else onHome()
+                    if (completion.mini) viewModel.load()
+                    else if (next != null) onNextLevel(completion.difficulty, next) else onHome()
                 },
                 onHome = {
                     feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
@@ -452,7 +462,9 @@ fun GameScreen(
                 review = false,
                 lineGlow = lineGlow,
                 lineScale = lineScale,
-                scorePopups = scorePopups,
+                scorePopups = if (state.geometry == BoardGeometry.MINI)
+                    scorePopups.filterNot { it.type == com.paper.sudoku.domain.game.ScoreEventType.PUZZLE_COMPLETION }
+                else scorePopups,
                 onScorePopupFinished = { id -> scorePopups.removeAll { it.id == id } },
                 hintDialog = state.hintDialog,
                 onAdvanceHint = {
@@ -555,7 +567,7 @@ fun GameScreen(
                 }
             }
 
-        state.achievementUnlock?.let { unlocked ->
+        state.achievementUnlock?.takeUnless { state.geometry == BoardGeometry.MINI && state.isFinishing }?.let { unlocked ->
             AchievementUnlockedDialog(
                 progress = unlocked,
                 onDismiss = {
@@ -1150,6 +1162,7 @@ private fun BoardPane(
         // stay fully visible with the controls in landscape.
         val boardSize = minOf(maxWidth, maxHeight).coerceAtLeast(1.dp)
         SudokuBoard(
+            geometry = state.geometry,
             cells = state.cells,
             selectedIndex = if (review) null else state.selectedIndex,
             highlightedNumber = if (review) 0 else state.highlightedNumber,
@@ -1235,7 +1248,7 @@ private fun GameTopBar(
             )
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                DifficultyHeading(state, colors, compact)
+                DifficultyHeading(state, colors, compact, condensed = true)
             }
             PaperIconButton(
                 icon = Icons.Outlined.Settings,
@@ -1287,29 +1300,39 @@ private fun GameTopBar(
 private fun DifficultyHeading(
     state: GameUiState,
     colors: com.paper.sudoku.presentation.theme.SudokuColors,
-    compact: Boolean
+    compact: Boolean,
+    condensed: Boolean = false
 ) {
     Text(
-        text = state.difficulty.displayName,
+        text = if (state.geometry == BoardGeometry.MINI) "Mini Sudoku" else state.difficulty.displayName,
         style = PaperTypography.titleLarge.copy(
-            fontSize = 21.sp,
-            lineHeight = 27.sp
+            fontSize = opticalSp(21f, OpticalTier.Body),
+            lineHeight = opticalSp(27f, OpticalTier.Body)
         ),
-        color = difficultyColor(state.difficulty)
+        color = if (state.geometry == BoardGeometry.MINI) colors.sageAccent else difficultyColor(state.difficulty)
     )
     Spacer(Modifier.height(if (compact) 1.dp else 2.dp))
-    Text(
-        text = when {
+    val subtitle = when {
+            state.geometry == BoardGeometry.MINI -> if (condensed) "6 × 6" else "6 × 6 · 2 × 3 boxes"
             state.isDaily && state.dailyDate != null ->
                 "Daily puzzle · ${state.dailyDate.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()))}"
 
             state.shopTitle != null -> "${state.shopTitle} · Puzzle Shop"
             state.mode == GameMode.REPLAY -> "Level ${state.level} · replay"
             else -> "Level ${state.level ?: 1} · chapter ${(((state.level ?: 1) - 1) / 10) + 1}"
+        }
+    val accent = difficultyColor(state.difficulty)
+    Text(
+        text = buildAnnotatedString {
+            append(subtitle)
+            if (state.geometry == BoardGeometry.MINI) {
+                append(" · ")
+                withStyle(SpanStyle(color = accent)) { append(state.difficulty.displayName) }
+            }
         },
         style = PaperTypography.labelSmall.copy(
-            fontSize = 13.sp,
-            lineHeight = 17.sp
+            fontSize = opticalSp(13f, OpticalTier.Label),
+            lineHeight = opticalSp(17f, OpticalTier.Label)
         ),
         color = colors.inkSecondary
     )
@@ -1325,7 +1348,13 @@ private fun GameStatsRow(
     val colors = LocalSudokuColors.current
     // One reserved row for the caption so labelled and unlabelled counters share
     // the same baseline without growing the header more than the labels need.
-    val labelRowHeight = if (compact) 13.dp else 15.dp
+    // The row is derived from the caption's scaled line height so an optically
+    // enlarged font (or a large system font scale) cannot clip the caption.
+    val captionStyle = PaperTypography.labelSmall.copy(
+        fontSize = opticalSp(if (compact) 10f else 11f, OpticalTier.Label),
+        lineHeight = opticalSp(if (compact) 13f else 15f, OpticalTier.Label)
+    )
+    val labelRowHeight = with(LocalDensity.current) { captionStyle.lineHeight.toDp() }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 6.dp),
@@ -1344,7 +1373,7 @@ private fun GameStatsRow(
         }
         Box(Modifier.weight(1f), contentAlignment = Alignment.BottomCenter) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                StatsLabel("MISTAKES", colors.error, labelRowHeight, compact)
+                StatsLabel("MISTAKES", colors.error, captionStyle, labelRowHeight)
                 MetaPill(
                     icon = Icons.Outlined.ErrorOutline,
                     text = if (mistakeLimit > 0) "${state.mistakes} / $mistakeLimit" else "${state.mistakes}",
@@ -1368,7 +1397,7 @@ private fun GameStatsRow(
         }
         Box(Modifier.weight(1f), contentAlignment = Alignment.BottomCenter) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                StatsLabel("SCORES", colors.accent, labelRowHeight, compact)
+                StatsLabel("SCORES", colors.accent, captionStyle, labelRowHeight)
                 MetaPill(
                     icon = Icons.Outlined.Star,
                     text = "${state.currentScore}",
@@ -1387,17 +1416,14 @@ private fun GameStatsRow(
  * stays the prominent element.
  */
 @Composable
-private fun StatsLabel(text: String, color: Color, height: Dp, compact: Boolean) {
+private fun StatsLabel(text: String, color: Color, style: TextStyle, height: Dp) {
     Box(
         Modifier.height(height).fillMaxWidth(),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
-            style = PaperTypography.labelSmall.copy(
-                fontSize = if (compact) 10.sp else 11.sp,
-                lineHeight = if (compact) 13.sp else 15.sp
-            ),
+            style = style,
             color = color
         )
     }
@@ -1430,7 +1456,10 @@ private fun MetaPill(
         Text(
             text = text,
             style = if (compact) {
-                PaperTypography.labelMedium.copy(fontSize = 12.sp, lineHeight = 16.sp)
+                PaperTypography.labelMedium.copy(
+                    fontSize = opticalSp(12f, OpticalTier.Label),
+                    lineHeight = opticalSp(16f, OpticalTier.Label)
+                )
             } else {
                 PaperTypography.labelMedium
             },
@@ -1586,7 +1615,10 @@ private fun ToolButton(
         Spacer(Modifier.height(3.dp))
         Text(
             text = label,
-            style = PaperTypography.labelSmall.copy(letterSpacing = 0.3.sp, fontSize = 10.sp),
+            style = PaperTypography.labelSmall.copy(
+                letterSpacing = 0.3.sp,
+                fontSize = opticalSp(10f, OpticalTier.Label)
+            ),
             color = content
         )
     }
@@ -1604,19 +1636,19 @@ private fun NumberPad(
     val canEnterNumber = state.status == GameStatus.IN_PROGRESS && 
         !state.paused && selected != null && selected.isEditable
     
-    val PatrickHandFont = FontFamily(Font(R.font.patrick_hand_regular, FontWeight.Normal))
+    val keypadFont = HandwrittenFamily
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.paperSecondary.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+            .background(colors.paperSecondary.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
             .padding(
                 horizontal = if (sizing.compact) 6.dp else 8.dp,
                 vertical = sizing.keypadVerticalPadding
             ),
         horizontalArrangement = Arrangement.spacedBy(sizing.keypadSpacing)
     ) {
-        for (digit in 1..9) {
+        for (digit in state.geometry.digits) {
             val isCompleted = digit in state.completedNumbers
             val isHighlighted = state.highlightedNumber == digit
             
@@ -1627,7 +1659,7 @@ private fun NumberPad(
                 isCompleted = isCompleted,
                 isHighlighted = isHighlighted,
                 colors = colors,
-                font = PatrickHandFont,
+                font = keypadFont,
                 modifier = Modifier.weight(1f),
                 buttonHeight = sizing.keypadButtonHeight,
                 digitFontSize = sizing.keypadFontSize
@@ -1714,8 +1746,8 @@ private fun NumberPadButton(
     ) {
         Text(
             text = digit.toString(),
-            fontSize = digitFontSize,
-            lineHeight = digitFontSize * 1.15f,
+            fontSize = opticalSp(digitFontSize.value, OpticalTier.Display),
+            lineHeight = opticalSp(digitFontSize.value * 1.15f, OpticalTier.Display),
             fontWeight = FontWeight.SemiBold,
             fontFamily = font,
             color = buttonColor
@@ -1814,8 +1846,8 @@ private fun PauseOverlay(
             Text(
                 text = "A little pause",
                 fontFamily = HandwrittenFamily,
-                fontSize = 42.sp,
-                lineHeight = 46.sp,
+                fontSize = opticalSp(42f, OpticalTier.Display),
+                lineHeight = opticalSp(46f, OpticalTier.Display),
                 color = colors.ink
             )
             Spacer(Modifier.height(4.dp))
@@ -1829,7 +1861,7 @@ private fun PauseOverlay(
             Text(
                 text = formatDuration(elapsedMillis),
                 fontFamily = HandwrittenFamily,
-                fontSize = 34.sp,
+                fontSize = opticalSp(34f, OpticalTier.Display),
                 color = colors.accent
             )
             Spacer(Modifier.height(28.dp))
@@ -1887,7 +1919,7 @@ private fun GameOverOverlay(
                 style = PaperTypography.displaySmall,
                 color = colors.ink,
                 textAlign = TextAlign.Center,
-                lineHeight = 38.sp
+                lineHeight = opticalSp(38f, OpticalTier.Display)
             )
             Spacer(Modifier.height(10.dp))
             Text(
@@ -1931,8 +1963,8 @@ private fun CompletionStat(
         Text(
             text = value,
             fontFamily = HandwrittenFamily,
-            fontSize = 28.sp,
-            lineHeight = 30.sp,
+            fontSize = opticalSp(28f, OpticalTier.Display),
+            lineHeight = opticalSp(30f, OpticalTier.Display),
             color = colors.ink
         )
         Spacer(Modifier.height(2.dp))
@@ -2011,7 +2043,6 @@ private fun GameCompletedScreen(
     onViewBoard: () -> Unit = {}
 ) {
     val colors = LocalSudokuColors.current
-    val PatrickHandFont = FontFamily(Font(R.font.patrick_hand_regular, FontWeight.Normal))
     
     Box(
         modifier = Modifier
@@ -2034,8 +2065,8 @@ private fun GameCompletedScreen(
             Text(
                 text = "Beautifully solved!",
                 fontFamily = HandwrittenFamily,
-                fontSize = 44.sp,
-                lineHeight = 48.sp,
+                fontSize = opticalSp(44f, OpticalTier.Display),
+                lineHeight = opticalSp(48f, OpticalTier.Display),
                 color = colors.ink,
                 textAlign = TextAlign.Center
             )
@@ -2048,9 +2079,9 @@ private fun GameCompletedScreen(
             )
             Spacer(Modifier.height(18.dp))
             PaperPill(
-                text = summary.difficulty.displayName + if (summary.isDaily) " · Daily" else "",
-                containerColor = difficultyColor(summary.difficulty).copy(alpha = 0.12f),
-                contentColor = difficultyColor(summary.difficulty)
+                text = if (summary.mini) "Mini Sudoku" else summary.difficulty.displayName + if (summary.isDaily) " · Daily" else "",
+                containerColor = (if (summary.mini) colors.sageAccent else difficultyColor(summary.difficulty)).copy(alpha = 0.12f),
+                contentColor = if (summary.mini) colors.sageAccent else difficultyColor(summary.difficulty)
             )
             Spacer(Modifier.height(24.dp))
 
@@ -2096,8 +2127,8 @@ private fun GameCompletedScreen(
                             Text(
                                 text = summary.finalScore.toString(),
                                 fontFamily = HandwrittenFamily,
-                                fontSize = 32.sp,
-                                lineHeight = 34.sp,
+                                fontSize = opticalSp(32f, OpticalTier.Display),
+                                lineHeight = opticalSp(34f, OpticalTier.Display),
                                 color = colors.ink,
                                 modifier = Modifier.weight(0.8f)
                                     .align(Alignment.CenterVertically)
@@ -2118,8 +2149,8 @@ private fun GameCompletedScreen(
                             Text(
                                 text = summary.finalScore.toString(),
                                 fontFamily = HandwrittenFamily,
-                                fontSize = 32.sp,
-                                lineHeight = 34.sp,
+                                fontSize = opticalSp(32f, OpticalTier.Display),
+                                lineHeight = opticalSp(34f, OpticalTier.Display),
                                 color = colors.ink,
                                 modifier = Modifier.align(Alignment.CenterVertically)
                             )
@@ -2149,10 +2180,10 @@ private fun GameCompletedScreen(
 
             Spacer(Modifier.height(28.dp))
             PrimaryActionButton(
-                text = if (summary.nextLevel != null) "Next puzzle" else "Back to puzzles",
+                text = if (summary.mini || summary.nextLevel != null) "Next puzzle" else "Back to puzzles",
                 onClick = onNext,
                 modifier = Modifier.fillMaxWidth(),
-                leadingIcon = if (summary.nextLevel != null) Icons.Outlined.ArrowForward else Icons.Outlined.Home
+                leadingIcon = if (summary.mini || summary.nextLevel != null) Icons.Outlined.ArrowForward else Icons.Outlined.Home
             )
             Spacer(Modifier.height(4.dp))
             QuietActionButton(
@@ -2174,7 +2205,7 @@ private fun GameCompletedScreen(
             Text(
                 text = "A small victory, beautifully written.",
                 fontFamily = HandwrittenFamily,
-                fontSize = 19.sp,
+                fontSize = opticalSp(19f, OpticalTier.Body),
                 color = colors.inkFaint,
                 textAlign = TextAlign.Center
             )
@@ -2205,7 +2236,7 @@ private fun LoadingGame(onBack: () -> Unit) {
             Text(
                 text = "Sharpening a fresh pencil…",
                 fontFamily = HandwrittenFamily,
-                fontSize = 24.sp,
+                fontSize = opticalSp(24f, OpticalTier.Display),
                 color = colors.inkSecondary
             )
             Text(
@@ -2292,26 +2323,38 @@ private fun HintPanel(
     }
 
     val headingStyle = PaperTypography.titleSmall.copy(
-        fontSize = if (compact) 18.sp else 20.sp,
-        lineHeight = if (compact) 23.sp else 25.sp
+        fontSize = opticalSp(if (compact) 18f else 20f, OpticalTier.Body),
+        lineHeight = opticalSp(if (compact) 23f else 25f, OpticalTier.Body)
     )
     val techniqueStyle = PaperTypography.labelSmall.copy(
-        fontSize = 13.sp,
-        lineHeight = 17.sp,
+        fontSize = opticalSp(13f, OpticalTier.Label),
+        lineHeight = opticalSp(17f, OpticalTier.Label),
         letterSpacing = 0.3.sp
     )
-    val targetStyle = PaperTypography.titleSmall.copy(fontSize = 16.sp, lineHeight = 21.sp)
+    val targetStyle = PaperTypography.titleSmall.copy(
+        fontSize = opticalSp(16f, OpticalTier.Body),
+        lineHeight = opticalSp(21f, OpticalTier.Body)
+    )
     val explanationStyle = PaperTypography.bodyMedium.copy(
-        fontSize = if (compact) 16.sp else 17.sp,
-        lineHeight = if (compact) 22.sp else 23.sp
+        fontSize = opticalSp(if (compact) 16f else 17f, OpticalTier.Body),
+        lineHeight = opticalSp(if (compact) 22f else 23f, OpticalTier.Body)
     )
     val answerStyle = PaperTypography.bodyMedium.copy(
-        fontSize = if (compact) 17.sp else 18.sp,
-        lineHeight = if (compact) 23.sp else 24.sp
+        fontSize = opticalSp(if (compact) 17f else 18f, OpticalTier.Body),
+        lineHeight = opticalSp(if (compact) 23f else 24f, OpticalTier.Body)
     )
-    val supportStyle = PaperTypography.bodySmall.copy(fontSize = 14.sp, lineHeight = 19.sp)
-    val actionTextStyle = PaperTypography.labelLarge.copy(fontSize = 15.sp, lineHeight = 20.sp)
-    val quietTextStyle = PaperTypography.labelMedium.copy(fontSize = 14.sp, lineHeight = 19.sp)
+    val supportStyle = PaperTypography.bodySmall.copy(
+        fontSize = opticalSp(14f, OpticalTier.Body),
+        lineHeight = opticalSp(19f, OpticalTier.Body)
+    )
+    val actionTextStyle = PaperTypography.labelLarge.copy(
+        fontSize = opticalSp(15f, OpticalTier.Label),
+        lineHeight = opticalSp(20f, OpticalTier.Label)
+    )
+    val quietTextStyle = PaperTypography.labelMedium.copy(
+        fontSize = opticalSp(14f, OpticalTier.Label),
+        lineHeight = opticalSp(19f, OpticalTier.Label)
+    )
 
     PaperCard(
         modifier = modifier

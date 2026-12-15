@@ -24,7 +24,9 @@ enum class HintTechnique(val displayName: String) {
     HIDDEN_TRIPLE("Hidden Triple"),
     X_WING("X-Wing"),
     SWORDFISH("Swordfish"),
-    XY_WING("XY-Wing");
+    XY_WING("XY-Wing"),
+    MINI_BAND_TRANSFER("Two-row band transfer"),
+    MINI_CONTRADICTION("Proof by contradiction");
 
     val difficulty: Difficulty
         get() = when (this) {
@@ -32,7 +34,8 @@ enum class HintTechnique(val displayName: String) {
             NAKED_PAIR, HIDDEN_PAIR -> Difficulty.MEDIUM
             POINTING_PAIR, POINTING_TRIPLE, BOX_LINE_REDUCTION, NAKED_TRIPLE,
             HIDDEN_TRIPLE -> Difficulty.HARD
-            X_WING, SWORDFISH, XY_WING -> Difficulty.DIABOLICAL
+            MINI_BAND_TRANSFER -> Difficulty.HARD
+            X_WING, SWORDFISH, XY_WING, MINI_CONTRADICTION -> Difficulty.DIABOLICAL
         }
 }
 
@@ -207,11 +210,12 @@ sealed interface SudokuHint {
         override val focusUnits: List<HintUnit>,
         override val focusIndices: Set<Int>,
         override val patternIndices: Set<Int> = emptySet(),
-        override val presentation: HintPresentation
+        override val presentation: HintPresentation,
+        val boardSize: Int = 9
     ) : SudokuHint {
-        val row: Int get() = targetIndex / 9 + 1
-        val column: Int get() = targetIndex % 9 + 1
-        val cellName: String get() = cellDisplayName(targetIndex)
+        val row: Int get() = targetIndex / boardSize + 1
+        val column: Int get() = targetIndex % boardSize + 1
+        val cellName: String get() = "Row $row, Column $column"
         override val targetLabel: String get() = cellName
     }
 
@@ -234,7 +238,8 @@ sealed interface SudokuHint {
             eliminations.map { it.index }
         ),
         val patternDigits: Set<Int> = emptySet(),
-        val pivot: Int? = null
+        val pivot: Int? = null,
+        val boardSize: Int = 9
     ) : SudokuHint {
         init {
             require(eliminations.isNotEmpty()) {
@@ -247,7 +252,7 @@ sealed interface SudokuHint {
 
         /** Beginner-friendly per-cell list of the candidates being removed. */
         val eliminationSummary: String
-            get() = eliminationSentence(eliminations)
+            get() = if (boardSize == 9) eliminationSentence(eliminations) else presentation.answer
     }
 }
 
@@ -315,7 +320,7 @@ data class HintBoard(
     val values: List<Int>,
     val solution: List<Int>,
     val givenIndices: Set<Int> = emptySet()
-) {
+) : HintPosition {
     init {
         require(values.size == 81) { "A hint board needs 81 values." }
         require(solution.size == 81) { "A hint board needs an 81-cell solution." }
@@ -341,3 +346,6 @@ data class HintBoard(
 
     fun isSolved(): Boolean = values == solution
 }
+
+/** Immutable identity of the position that a progressive hint was computed for. */
+interface HintPosition

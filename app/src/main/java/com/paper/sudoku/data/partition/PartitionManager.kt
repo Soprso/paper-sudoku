@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.paper.sudoku.data.database.AppDatabase
 import com.paper.sudoku.data.preferences.LegacyPartitionMigration
 import com.paper.sudoku.data.preferences.SettingsRepository
+import com.paper.sudoku.data.repository.MiniRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -178,7 +179,8 @@ class PartitionManager(
     private val database: AppDatabase,
     private val settingsRepository: SettingsRepository,
     private val partitionState: PartitionState,
-    private val clock: () -> Long = System::currentTimeMillis
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val miniRepository: MiniRepository? = null
 ) : LocalPartitionController {
 
     private val initialization = Mutex()
@@ -276,7 +278,8 @@ class PartitionManager(
         val hasRows = database.completedGameDao().countForOwner(PartitionIds.GUEST) > 0 ||
             database.gameSessionDao().countForOwner(PartitionIds.GUEST) > 0 ||
             database.dailyPuzzleDao().countForOwner(PartitionIds.GUEST) > 0
-        return hasRows || settingsRepository.partitionHasData(PartitionIds.GUEST)
+        return hasRows || miniRepository?.hasGuestProgress() == true ||
+            settingsRepository.partitionHasData(PartitionIds.GUEST)
     }
 
     override suspend fun guestClaimOwner(): String? {
@@ -325,7 +328,7 @@ class PartitionManager(
                 return@withLock GuestImportResult.CLAIMED_BY_OTHER
             }
 
-            val imported = database.withTransaction {
+            val roomImported = database.withTransaction {
                 val before = localRecordCount(uid)
                 database.completedGameDao().copyPartition(PartitionIds.GUEST, uid)
                 database.gameSessionDao().copyPartition(PartitionIds.GUEST, uid)
@@ -333,6 +336,10 @@ class PartitionManager(
                 (localRecordCount(uid) - before).coerceAtLeast(0)
             }
             settingsRepository.copyPartition(PartitionIds.GUEST, uid)
+            val imported = roomImported + (miniRepository?.importGuest(uid) ?: 0)
+            val guestBadges = settingsRepository.achievementUnlockTimestampsFor(PartitionIds.GUEST)
+                .filterKeys { it.startsWith("mini_") }
+            settingsRepository.applySyncedAchievementsFor(uid, guestBadges)
             settingsRepository.completeGuestClaim(
                 uid = uid,
                 importedRecords = imported,

@@ -35,11 +35,12 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.paper.sudoku.domain.model.Difficulty
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.difficultyColor
+import com.paper.sudoku.presentation.theme.opticalSp
 import kotlin.random.Random
 
 /** A single handwritten digit placement inside the miniature grid. */
@@ -157,6 +158,10 @@ fun MiniSudokuIllustration(
     val spec = miniSketchSpecs.getValue(difficulty)
     val seed = difficulty.ordinal.toLong() + 7L
     val textMeasurer = rememberTextMeasurer()
+    val fontFamily = HandwrittenFamily
+    // Measured and drawn with the same optically scaled size so the digit stays
+    // centred in its cell for every font.
+    val digitSize = opticalSp(9f, OpticalTier.Display)
 
     // One-shot reveal progress for the entrance: 0 -> 1 over about 700 ms.
     val reveal = remember { mutableFloatStateOf(if (animate) 0f else 1f) }
@@ -245,8 +250,8 @@ fun MiniSudokuIllustration(
                 val layout = textMeasurer.measure(
                     text = sketchCell.digit.toString(),
                     style = androidx.compose.ui.text.TextStyle(
-                        fontFamily = HandwrittenFamily,
-                        fontSize = 9.sp,
+                        fontFamily = fontFamily,
+                        fontSize = digitSize,
                         color = colors.ink
                     )
                 )

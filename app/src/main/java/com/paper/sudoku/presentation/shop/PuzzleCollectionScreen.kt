@@ -55,8 +55,10 @@ import com.paper.sudoku.presentation.components.QuietActionButton
 import com.paper.sudoku.presentation.components.SectionLabel
 import com.paper.sudoku.presentation.components.paperTexture
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.PaperTypography
 import com.paper.sudoku.presentation.theme.difficultyColor
+import com.paper.sudoku.presentation.theme.opticalSp
 import com.paper.sudoku.util.rememberFeedbackController
 
 /**
@@ -286,8 +288,8 @@ private fun ShopPuzzleCard(
                         Text(
                             text = "Solved",
                             style = PaperTypography.labelSmall.copy(
-                                fontSize = 9.sp,
-                                lineHeight = 11.sp
+                                fontSize = opticalSp(9f, OpticalTier.Label),
+                                lineHeight = opticalSp(11f, OpticalTier.Label)
                             ),
                             color = colors.correct,
                             maxLines = 1
@@ -297,7 +299,10 @@ private fun ShopPuzzleCard(
             }
             Text(
                 text = puzzle.title,
-                style = PaperTypography.titleSmall.copy(fontSize = 15.sp, lineHeight = 19.sp),
+                style = PaperTypography.titleSmall.copy(
+                    fontSize = opticalSp(15f, OpticalTier.Body),
+                    lineHeight = opticalSp(19f, OpticalTier.Body)
+                ),
                 color = colors.ink,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -309,21 +314,29 @@ private fun ShopPuzzleCard(
             )
             Text(
                 text = puzzle.description,
-                style = PaperTypography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                style = PaperTypography.bodySmall.copy(
+                    fontSize = opticalSp(12f, OpticalTier.Body),
+                    lineHeight = opticalSp(16f, OpticalTier.Body)
+                ),
                 color = colors.inkSecondary,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = puzzle.advancedTechniques.joinToString(" · ") { it.displayName },
-                style = PaperTypography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
+                style = PaperTypography.labelSmall.copy(
+                    fontSize = opticalSp(10f, OpticalTier.Label),
+                    lineHeight = opticalSp(13f, OpticalTier.Label)
+                ),
                 color = colors.inkFaint,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = "${puzzle.clues} clues",
-                style = PaperTypography.labelSmall.copy(fontSize = 10.sp),
+                style = PaperTypography.labelSmall.copy(
+                    fontSize = opticalSp(10f, OpticalTier.Label)
+                ),
                 color = colors.inkFaint
             )
         }

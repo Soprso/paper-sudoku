@@ -6,9 +6,15 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.scaleIn
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import com.paper.sudoku.domain.model.BoardGeometry.MINI
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -23,7 +29,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,56 +42,56 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.LocalFireDepartment
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.paper.sudoku.R
 import com.paper.sudoku.domain.model.AppSettings
+import com.paper.sudoku.data.repository.MiniBoardHistory
+import com.paper.sudoku.data.repository.MiniBoardEntry
 import com.paper.sudoku.domain.model.ContinueInfo
 import com.paper.sudoku.domain.model.Difficulty
-import com.paper.sudoku.presentation.components.DifficultyMark
 import com.paper.sudoku.presentation.components.MiniSudokuIllustration
 import com.paper.sudoku.presentation.components.PaperCard
-import com.paper.sudoku.presentation.components.PaperPill
 import com.paper.sudoku.presentation.components.PrimaryActionButton
 import com.paper.sudoku.presentation.components.QuietActionButton
 import com.paper.sudoku.presentation.components.SectionLabel
 import com.paper.sudoku.presentation.components.paperTexture
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.PaperTypography
 import com.paper.sudoku.presentation.theme.difficultyColor
-import com.paper.sudoku.util.FeedbackController
+import com.paper.sudoku.presentation.theme.opticalSp
 import com.paper.sudoku.util.formatDate
 import com.paper.sudoku.util.formatDuration
 import com.paper.sudoku.util.rememberFeedbackController
@@ -98,6 +105,10 @@ fun HomeScreen(
     state: HomeUiState,
     settings: AppSettings,
     onPlayDaily: () -> Unit,
+    miniHistory: MiniBoardHistory?,
+    onPlayMini: () -> Unit,
+    onChooseMiniBoard: (MiniBoardEntry) -> Unit,
+    onAcknowledgeMini: () -> Unit,
     onPlayLevel: (Difficulty, Int, Boolean) -> Unit,
     onContinue: (ContinueInfo) -> Unit,
     onRetry: () -> Unit,
@@ -122,15 +133,40 @@ fun HomeScreen(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 24.dp, top = 18.dp, end = 24.dp, bottom = 32.dp),
+            contentPadding = PaddingValues(start = 20.dp, top = 18.dp, end = 20.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            item {
-                HomeHeader(
-                    date = state.date,
-                    streak = state.currentStreak,
-                    isRefreshing = state.isRefreshing
-                )
+            item(key = "heading") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Text(
+                        text = "Ready for a little brain exercise?",
+                        style = PaperTypography.headlineLarge,
+                        color = colors.ink,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                    IconButton(
+                        enabled = !state.isRefreshing && !state.isLoading,
+                        onClick = { soft(); onRefresh() },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        if (state.isRefreshing || state.isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.accent
+                            )
+                        } else {
+                            Icon(
+                                Icons.Outlined.Refresh,
+                                contentDescription = "Refresh puzzles",
+                                tint = colors.accent
+                            )
+                        }
+                    }
+                }
             }
 
             if (state.showInterruptionNotice) {
@@ -161,7 +197,29 @@ fun HomeScreen(
                     )
                 }
             } else {
-                item {
+                item(key = "classic-heading") {
+                    Text(
+                        text = "Classic Sudoku",
+                        style = PaperTypography.titleLarge,
+                        color = colors.ink
+                    )
+                }
+                item(key = "difficulties") {
+                    DifficultyGrid(
+                        state = state,
+                        onContinue = { info -> tap(); onContinue(info) },
+                        onPlayLevel = { difficulty, level, replay ->
+                            tap()
+                            onPlayLevel(difficulty, level, replay)
+                        },
+                        onChooseLevel = { difficulty ->
+                            soft()
+                            levelPickerDifficulty = difficulty
+                        }
+                    )
+                }
+
+                item(key = "daily") {
                     if (state.daily == null) {
                         LoadingDailyCard()
                     } else {
@@ -176,90 +234,22 @@ fun HomeScreen(
                     }
                 }
 
-                val activeGames = state.activeGames
-                if (activeGames.isNotEmpty()) {
-                    item {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            activeGames.entries.sortedBy { it.key.ordinal }.forEach { (difficulty, info) ->
-                                ContinueCard(
-                                    title = "Continue ${difficulty.displayName.lowercase()}",
-                                    difficulty = info.difficulty,
-                                    level = info.level,
-                                    elapsedMillis = info.elapsedMillis,
-                                    filledCells = info.filledCells,
-                                    onClick = {
-                                        tap()
-                                        onContinue(info)
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                    }
-                }
-
-                item {
-                    Column(Modifier.padding(top = 2.dp)) {
-                        SectionLabel("Choose your challenge")
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Pick up where you left off, or start a fresh page.",
-                            style = PaperTypography.bodyMedium,
-                            color = colors.inkSecondary
-                        )
-                    }
-                }
-
-                item {
-                    DifficultyGrid(
-                        state = state,
-                        onContinue = onContinue,
-                        onPlayLevel = { difficulty, level, replay ->
-                            tap()
-                            onPlayLevel(difficulty, level, replay)
-                        },
-                        onChooseLevel = { difficulty ->
-                            soft()
-                            levelPickerDifficulty = difficulty
-                        }
+                item(key = "game-modes") {
+                    MiniModeSection(
+                        history = miniHistory,
+                        onPlay = { onAcknowledgeMini(); tap(); onPlayMini() },
+                        onChooseBoard = { board -> tap(); onChooseMiniBoard(board) },
+                        onAcknowledge = { soft(); onAcknowledgeMini() }
                     )
                 }
 
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp, bottom = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = "One number at a time.",
-                            fontFamily = HandwrittenFamily,
-                            fontSize = 20.sp,
-                            color = colors.inkFaint
+                if (state.activeGames.isNotEmpty()) {
+                    item(key = "resume") {
+                        CollapsibleResumeSection(
+                            activeGames = state.activeGames.values.toList(),
+                            onToggle = { soft() },
+                            onContinue = { info -> tap(); onContinue(info) }
                         )
-                        if (state.error != null) {
-                            TextButton(onClick = {
-                                soft()
-                                onRefresh()
-                            }) {
-                                Icon(
-                                    Icons.Outlined.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = colors.inkSecondary
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Refresh",
-                                    style = PaperTypography.labelMedium,
-                                    color = colors.inkSecondary
-                                )
-                            }
-                        }
                     }
                 }
             }
@@ -304,107 +294,67 @@ fun HomeScreen(
 }
 
 @Composable
-private fun HomeHeader(
-    date: LocalDate,
-    streak: Int,
-    isRefreshing: Boolean
+private fun CollapsibleResumeSection(
+    activeGames: List<ContinueInfo>,
+    onToggle: () -> Unit,
+    onContinue: (ContinueInfo) -> Unit
 ) {
+    if (activeGames.isEmpty()) return
     val colors = LocalSudokuColors.current
-    Column {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(colors.sageAccentSoft)
+                .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = if (expanded) "Collapse unfinished puzzles" else "Expand unfinished puzzles"
+                ) { expanded = !expanded; onToggle() }
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            LogoMark()
-            Spacer(Modifier.width(10.dp))
-            Column {
-                Text(
-                    text = "PAPER SUDOKU",
-                    style = PaperTypography.labelSmall.copy(letterSpacing = 2.2.sp),
-                    color = colors.inkSecondary
-                )
-                Text(
-                    text = "a quiet little puzzle",
-                    fontFamily = HandwrittenFamily,
-                    fontSize = 16.sp,
-                    color = colors.inkSecondary.copy(alpha = 0.8f)
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            StreakPill(streak)
-        }
-        Spacer(Modifier.height(24.dp))
-        Text(
-            text = "Ready for a little\nbrain exercise?",
-            style = PaperTypography.headlineLarge,
-            color = colors.ink,
-            lineHeight = 37.sp
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = formatDate(date),
-                style = PaperTypography.bodyMedium,
-                color = colors.inkSecondary
+                text = "Continue Playing · ${activeGames.size}",
+                style = PaperTypography.titleMedium,
+                color = colors.ink,
+                modifier = Modifier.weight(1f)
             )
-            if (isRefreshing) {
-                Spacer(Modifier.width(8.dp))
-                CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp),
-                    strokeWidth = 1.5.dp,
-                    color = colors.inkSecondary
-                )
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                contentDescription = null,
+                tint = colors.ink,
+                modifier = Modifier.size(24.dp)
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(260)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(260)) + fadeOut(tween(180))
+        ) {
+            Column(
+                modifier = Modifier.padding(top = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                activeGames.sortedByDescending { it.lastPlayedAt }.forEach { info ->
+                    androidx.compose.runtime.key(info.sessionKey) {
+                        ContinueCard(
+                            title = "Resume board",
+                            difficulty = info.difficulty,
+                            level = info.level,
+                            elapsedMillis = info.elapsedMillis,
+                            filledCells = info.filledCells,
+                            onClick = { onContinue(info) }
+                        )
+                    }
+                }
             }
         }
     }
-}
-
-@Composable
-private fun LogoMark() {
-    val colors = LocalSudokuColors.current
-    Box(
-        modifier = Modifier
-            .size(42.dp)
-            .clip(RoundedCornerShape(13.dp))
-            .background(colors.paperSecondary)
-            .padding(9.dp)
-    ) {
-        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-            val cell = size.width / 3f
-            for (i in 0..3) {
-                val thick = i == 0 || i == 3 || i == 1 || i == 2
-                drawLine(
-                    color = if (thick) colors.ink else colors.inkSecondary,
-                    start = androidx.compose.ui.geometry.Offset(i * cell, 0f),
-                    end = androidx.compose.ui.geometry.Offset(i * cell, size.height),
-                    strokeWidth = if (i == 0 || i == 3) 1.5f else 1f
-                )
-                drawLine(
-                    color = if (thick) colors.ink else colors.inkSecondary,
-                    start = androidx.compose.ui.geometry.Offset(0f, i * cell),
-                    end = androidx.compose.ui.geometry.Offset(size.width, i * cell),
-                    strokeWidth = if (i == 0 || i == 3) 1.5f else 1f
-                )
-            }
-            drawCircle(
-                color = colors.accent,
-                radius = size.width * 0.035f,
-                center = androidx.compose.ui.geometry.Offset(cell * 1.5f, cell * 1.5f)
-            )
-        }
-    }
-}
-
-@Composable
-private fun StreakPill(streak: Int) {
-    val colors = LocalSudokuColors.current
-    val active = streak > 0
-    PaperPill(
-        text = if (active) "$streak day${if (streak == 1) "" else "s"}" else "New streak",
-        containerColor = if (active) colors.hint.copy(alpha = 0.14f) else colors.paperSecondary,
-        contentColor = if (active) colors.hint.copy(alpha = 0.95f) else colors.inkSecondary,
-        icon = Icons.Outlined.LocalFireDepartment
-    )
 }
 
 @Composable
@@ -415,112 +365,69 @@ private fun DailyCard(
 ) {
     val colors = LocalSudokuColors.current
     val difficultyTint = difficultyColor(daily.difficulty)
-    Box(modifier = Modifier.fillMaxWidth()) {
-        // Christmas hat decoration attached to top-left corner of the card border
-        // Placed as sibling of PaperCard so it overlaps the rounded corner without clipping
-        Image(
-            painter = painterResource(id = R.drawable.ic_christmas_hat),
-            contentDescription = "Christmas hat",
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .offset(x = 10.dp, y = -4.dp)
-                .size(36.dp)
-        )
-
-        PaperCard(modifier = Modifier.fillMaxWidth()) {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SectionLabel("Today's puzzle", modifier = Modifier.weight(1f))
-                    PaperPill(
-                        text = daily.difficulty.displayName,
-                        containerColor = difficultyTint.copy(alpha = 0.12f),
-                        contentColor = difficultyTint
+    PaperCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(16.dp)
+    ) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CalendarTile(date)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Daily Challenge", style = PaperTypography.titleLarge, color = colors.ink)
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        daily.difficulty.displayName,
+                        style = PaperTypography.labelMedium,
+                        color = difficultyTint
                     )
-                }
-                Spacer(Modifier.height(16.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CalendarTile(date)
-                    Spacer(Modifier.width(16.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "Daily Sudoku",
-                            style = PaperTypography.titleLarge,
-                            color = colors.ink
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = daily.difficulty.shortDescription,
-                            style = PaperTypography.bodyMedium,
-                            color = colors.inkSecondary
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        when {
-                            daily.completed -> {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        Icons.Outlined.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(15.dp),
-                                        tint = colors.correct
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(
-                                        text = "Solved in ${formatDuration(daily.elapsedMillis)}",
-                                        style = PaperTypography.labelMedium,
-                                        color = colors.correct
-                                    )
-                                }
-                            }
-
-                            daily.inProgress -> {
-                                Text(
-                                    text = "${formatDuration(daily.elapsedMillis)} · ${(daily.progress * 100).toInt()}% complete",
-                                    style = PaperTypography.labelMedium,
-                                    color = colors.inkSecondary
-                                )
-                            }
-
-                            else -> {
-                                Text(
-                                    text = "A fresh puzzle, just for today.",
-                                    style = PaperTypography.labelMedium,
-                                    color = colors.inkSecondary
-                                )
-                            }
+                    Spacer(Modifier.height(4.dp))
+                    val status = when {
+                        daily.completed -> "Solved in ${formatDuration(daily.elapsedMillis)}"
+                        daily.inProgress ->
+                            "${formatDuration(daily.elapsedMillis)} · ${(daily.progress * 100).toInt()}% complete"
+                        else -> "A fresh page for today."
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (daily.completed) {
+                            Icon(
+                                Icons.Outlined.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = colors.correct
+                            )
+                            Spacer(Modifier.width(5.dp))
                         }
+                        Text(
+                            status,
+                            style = PaperTypography.labelMedium,
+                            color = if (daily.completed) colors.correct else colors.inkSecondary
+                        )
                     }
                 }
-
-                if (daily.inProgress) {
-                    Spacer(Modifier.height(16.dp))
-                    LinearProgressIndicator(
-                        progress = { daily.progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(CircleShape),
-                        color = colors.accent,
-                        trackColor = colors.paperSecondary,
-                        strokeCap = StrokeCap.Round,
-                        gapSize = 0.dp,
-                        drawStopIndicator = {}
-                    )
-                }
-
-                Spacer(Modifier.height(18.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    PrimaryActionButton(
-                        text = when {
-                            daily.completed -> "Review puzzle"
-                            daily.inProgress -> "Continue"
-                            else -> "Play today's puzzle"
-                        },
-                        onClick = onPlay,
-                        modifier = Modifier.weight(1f),
-                        leadingIcon = if (daily.completed) Icons.Outlined.GridView else Icons.Outlined.PlayArrow
-                    )
-                }
             }
+            if (daily.inProgress) {
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    progress = { daily.progress },
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                    color = colors.accent,
+                    trackColor = colors.paperSecondary,
+                    strokeCap = StrokeCap.Round,
+                    gapSize = 0.dp,
+                    drawStopIndicator = {}
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            QuietActionButton(
+                text = when {
+                    daily.completed -> "Review puzzle"
+                    daily.inProgress -> "Continue"
+                    else -> "Play today's puzzle"
+                },
+                onClick = onPlay,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }
@@ -530,7 +437,7 @@ private fun CalendarTile(date: LocalDate) {
     val colors = LocalSudokuColors.current
     Column(
         modifier = Modifier
-            .size(width = 62.dp, height = 70.dp)
+            .size(width = 48.dp, height = 56.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(colors.paperSecondary),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -539,8 +446,8 @@ private fun CalendarTile(date: LocalDate) {
         Text(
             text = date.dayOfMonth.toString(),
             fontFamily = HandwrittenFamily,
-            fontSize = 34.sp,
-            lineHeight = 36.sp,
+            fontSize = opticalSp(26f, OpticalTier.Display),
+            lineHeight = opticalSp(29f, OpticalTier.Display),
             color = colors.accent
         )
         Text(
@@ -702,11 +609,10 @@ fun LevelPickerDialog(
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            text = "${difficulty.displayName.uppercase()} BOARD PROGRESS",
+                            text = "${difficulty.displayName} boards",
                             style = PaperTypography.titleLarge,
                             color = difficultyColor(difficulty),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            maxLines = 2
                         )
                         Text(
                             text = "${levelUi.completedLevels.size} boards completed · Board ${levelUi.currentLevel} is next",
@@ -781,7 +687,7 @@ fun LevelPickerDialog(
                             Text(
                                 text = "Board $level",
                                 fontFamily = HandwrittenFamily,
-                                fontSize = 21.sp,
+                                fontSize = opticalSp(21f, OpticalTier.Body),
                                 color = if (completed) colors.inkSecondary else colors.ink,
                                 modifier = Modifier.weight(1f).padding(start = 14.dp, top = 10.dp, bottom = 10.dp)
                             )
@@ -942,8 +848,8 @@ private fun DailyPromptDialog(
                     Text(
                         text = "A little puzzle for today",
                         fontFamily = HandwrittenFamily,
-                        fontSize = 28.sp,
-                        lineHeight = 32.sp,
+                        fontSize = opticalSp(28f, OpticalTier.Display),
+                        lineHeight = opticalSp(32f, OpticalTier.Display),
                         color = colors.ink,
                         textAlign = TextAlign.Center
                     )
@@ -981,7 +887,7 @@ private fun DailyPromptDialog(
                             Text(
                                 text = formatDate(date),
                                 fontFamily = HandwrittenFamily,
-                                fontSize = 18.sp,
+                                fontSize = opticalSp(18f, OpticalTier.Body),
                                 color = colors.ink
                             )
                         }
@@ -1026,8 +932,8 @@ private fun DailyPromptDialog(
 
 /** Arranges the four difficulty cards in a balanced 2x2 grid. Each card shows a
  *  hand-drawn miniature Sudoku, the difficulty name and description, the current
- *  level, and the progress percentage. Tapping a card plays it; tapping the
- *  percentage chip opens the level picker. */
+ *  level, and chapter progress. Tapping a card plays it; the board button
+ *  opens the level picker. */
 @Composable
 private fun DifficultyGrid(
     state: HomeUiState,
@@ -1040,10 +946,15 @@ private fun DifficultyGrid(
     val hard = Difficulty.HARD
     val diabolical = Difficulty.DIABOLICAL
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    // Equal-weight rows share the tallest intrinsic card height, without fixed
+    // heights that would clip when the font or system text scale changes.
+    Column(
+        modifier = Modifier.height(IntrinsicSize.Max),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.weight(1f).fillMaxWidth()
         ) {
             DifficultyCard(
                 difficulty = easy,
@@ -1054,7 +965,7 @@ private fun DifficultyGrid(
                         ?: onPlayLevel(easy, state.levels[easy]?.currentLevel ?: 1, false)
                 },
                 onChooseLevel = { onChooseLevel(easy) },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
             DifficultyCard(
                 difficulty = medium,
@@ -1065,12 +976,12 @@ private fun DifficultyGrid(
                         ?: onPlayLevel(medium, state.levels[medium]?.currentLevel ?: 1, false)
                 },
                 onChooseLevel = { onChooseLevel(medium) },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
         }
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.weight(1f).fillMaxWidth()
         ) {
             DifficultyCard(
                 difficulty = hard,
@@ -1081,7 +992,7 @@ private fun DifficultyGrid(
                         ?: onPlayLevel(hard, state.levels[hard]?.currentLevel ?: 1, false)
                 },
                 onChooseLevel = { onChooseLevel(hard) },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
             DifficultyCard(
                 difficulty = diabolical,
@@ -1092,14 +1003,35 @@ private fun DifficultyGrid(
                         ?: onPlayLevel(diabolical, state.levels[diabolical]?.currentLevel ?: 1, false)
                 },
                 onChooseLevel = { onChooseLevel(diabolical) },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
         }
     }
 }
 
-/** A difficulty card with a hand-drawn mini-Sudoku illustration. Tapping the card
- *  plays the current level; tapping the percentage chip opens the level picker. */
+@Composable
+internal fun MiniPreview(modifier: Modifier = Modifier.size(48.dp)) {
+    val colors = LocalSudokuColors.current
+    val measurer = rememberTextMeasurer()
+    val style = PaperTypography.labelSmall.copy(color = colors.sageAccent)
+    Canvas(modifier.clip(RoundedCornerShape(6.dp)).background(colors.paperSecondary)) {
+        val edge = size.width / MINI.size
+        fun stroke(major: Boolean) = if (major) 1.4.dp.toPx() else 0.5.dp.toPx()
+        for (i in 0..MINI.size) {
+            val x = edge * i
+            drawLine(colors.lineThick, Offset(x, 0f), Offset(x, size.height), stroke(i % MINI.boxWidth == 0))
+            drawLine(colors.lineThick, Offset(0f, x), Offset(size.width, x), stroke(i % MINI.boxHeight == 0))
+        }
+        for ((i, d) in mapOf(0 to 1, 4 to 5, 8 to 6, 13 to 3, 17 to 1, 21 to 2, 24 to 3, 34 to 4)) {
+            val text = measurer.measure(d.toString(), style.copy(fontSize = (edge * 0.83f).toSp()))
+            drawText(text, topLeft = Offset(
+                (MINI.col(i) + 0.5f) * edge - text.size.width / 2f,
+                (MINI.row(i) + 0.5f) * edge - text.size.height / 2f
+            ))
+        }
+    }
+}
+
 @Composable
 private fun DifficultyCard(
     difficulty: Difficulty,
@@ -1119,28 +1051,22 @@ private fun DifficultyCard(
             .scale(scale)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onPlay)
             .border(1.dp, tint.copy(alpha = 0.20f), RoundedCornerShape(22.dp)),
-        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 13.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp),
         containerColor = colors.paperElevated
     ) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                MiniSudokuIllustration(difficulty, Modifier.size(38.dp))
-                Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = difficulty.displayName,
-                        style = PaperTypography.titleMedium,
-                        color = tint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${levelUi?.completedLevels?.size ?: 0} boards completed",
-                        style = PaperTypography.labelSmall,
-                        color = colors.inkSecondary,
-                        maxLines = 1
-                    )
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                MiniSudokuIllustration(difficulty, Modifier.size(48.dp))
+                Text(
+                    text = difficulty.displayName,
+                    style = PaperTypography.titleMedium,
+                    color = tint
+                )
+                Text(
+                    text = "${levelUi?.completedLevels?.size ?: 0} completed",
+                    style = PaperTypography.bodySmall,
+                    color = colors.inkSecondary
+                )
             }
             val progress = (levelUi?.chapterPercent ?: 0) / 100f
             LinearProgressIndicator(
@@ -1153,7 +1079,7 @@ private fun DifficultyCard(
                 drawStopIndicator = {}
             )
             Text(
-                text = "Chapter ${levelUi?.chapter ?: 1} progress",
+                text = "Chapter ${levelUi?.chapter ?: 1} · ${levelUi?.chapterPercent ?: 0}%",
                 style = PaperTypography.labelSmall,
                 color = colors.inkSecondary
             )
@@ -1161,25 +1087,24 @@ private fun DifficultyCard(
                 Column(Modifier.weight(1f)) {
                     if (activeGame != null) {
                         Text(
-                            "Board ${activeGame.level} · In Progress",
+                            "Resume\nBoard ${activeGame.level}",
                             style = PaperTypography.labelMedium,
                             color = tint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            minLines = 2
                         )
                     } else {
                         Text(
-                            "Next: Board ${levelUi?.currentLevel ?: 1}",
+                            "Play\nBoard ${levelUi?.currentLevel ?: 1}",
                             style = PaperTypography.labelMedium,
                             color = colors.inkSecondary,
-                            maxLines = 1
+                            minLines = 2
                         )
                     }
                 }
                 IconButton(
                     onClick = onChooseLevel,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(tint.copy(alpha = 0.12f))
                 ) {
@@ -1192,26 +1117,5 @@ private fun DifficultyCard(
                 }
             }
         }
-    }
-}
-
-/** Shows the current level for a difficulty card. */
-@Composable
-private fun LevelIndicator(
-    level: Int
-) {
-    val colors = LocalSudokuColors.current
-
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(colors.paperSecondary)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-    ) {
-        Text(
-            text = "Board $level",
-            style = PaperTypography.labelMedium,
-            color = colors.accent
-        )
     }
 }

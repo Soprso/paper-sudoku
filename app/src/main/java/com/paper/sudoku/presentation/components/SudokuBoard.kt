@@ -60,12 +60,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
 import com.paper.sudoku.domain.model.SudokuCell
+import com.paper.sudoku.domain.model.BoardGeometry
 import com.paper.sudoku.domain.game.ScoreEvent
 import com.paper.sudoku.domain.game.ScoreEventType
 import com.paper.sudoku.presentation.game.LockBubbleEvent
 import com.paper.sudoku.presentation.game.HintBulbEvent
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import com.paper.sudoku.presentation.theme.OpticalTier
+import com.paper.sudoku.presentation.theme.opticalSp
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -134,21 +137,21 @@ fun SudokuBoard(
      * presented (recomposition, modal return, mid-session review entry).
      */
     onRevealStart: () -> Unit = {},
+    geometry: BoardGeometry = BoardGeometry.CLASSIC,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSudokuColors.current
-    val selectedRow = selectedIndex?.let { it / 9 }
-    val selectedCol = selectedIndex?.let { it % 9 }
-    val selectedBox = selectedRow?.let { row ->
-        selectedCol?.let { col -> (row / 3) * 3 + col / 3 }
-    }
+    val n = geometry.size
+    val selectedRow = selectedIndex?.let(geometry::row)
+    val selectedCol = selectedIndex?.let(geometry::col)
+    val selectedBox = selectedIndex?.let(geometry::box)
     val selectedValue = selectedIndex?.let { cells.getOrNull(it)?.value } ?: 0
     // The hint bulb anchors to the selected cell while its reminder is on
     // screen; that cell's content is briefly de-emphasised behind it.
     val hintIndex = hintBulb?.index
     val effectiveNumber = when {
-        selectedValue in 1..9 -> selectedValue
-        highlightedNumber in 1..9 -> highlightedNumber
+        selectedValue in geometry.digits -> selectedValue
+        highlightedNumber in geometry.digits -> highlightedNumber
         else -> 0
     }
 
@@ -163,7 +166,7 @@ fun SudokuBoard(
     ) {
         // The board fills the width its caller allows (call sites cap it on large
         // screens), so the drawn grid and the computed font sizes stay in sync.
-        val cellWidth = maxWidth / 9
+        val cellWidth = maxWidth / n
         val density = LocalDensity.current
         val cellPx = with(density) { cellWidth.toPx() }
         val numberSize = with(density) {
@@ -189,7 +192,7 @@ fun SudokuBoard(
         val spotlightIndices = when {
             hintPatternIndices.isNotEmpty() || hintEliminationIndices.isNotEmpty() ->
                 hintPatternIndices + hintEliminationIndices
-            hintTargetIndex != null && hintTargetIndex in 0 until 81 ->
+            hintTargetIndex != null && hintTargetIndex in geometry.indices ->
                 setOf(hintTargetIndex)
             else -> hintFocusIndices
         }
@@ -215,12 +218,13 @@ fun SudokuBoard(
         // loaded board re-snapshots from the current cells but presents it
         // as complete (see [revealed] below), so nothing replays.
         val revealOrder = remember(boardLoadId) {
-            (0 until 81)
+            val center = (n - 1) / 2f
+            geometry.indices
                 .filter { cells[it].value != 0 }
                 .sortedBy { index ->
-                    val row = index / 9
-                    val col = index % 9
-                    (row - 4).toFloat() * (row - 4) + (col - 4).toFloat() * (col - 4)
+                    val row = geometry.row(index) - center
+                    val col = geometry.col(index) - center
+                    row * row + col * col
                 }
         }
 
@@ -261,19 +265,26 @@ fun SudokuBoard(
             loadingComplete.value = true
         }
 
+        val selection = remember { Animatable(1f) }
+        LaunchedEffect(selectedIndex) {
+            if (geometry == BoardGeometry.MINI && selectedIndex != null) {
+                selection.snapTo(0f)
+                selection.animateTo(1f, tween(160, easing = FastOutSlowInEasing))
+            }
+        }
         androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-            val cell = size.width / 9f
+            val cell = size.width / n
             // Base wash.
             drawRect(colors.gridBackground)
 
-            for (index in 0 until 81) {
-                val row = index / 9
-                val col = index % 9
+            for (index in geometry.indices) {
+                val row = geometry.row(index)
+                val col = geometry.col(index)
                 val cellValue = cells[index].value
                 val isSelected = index == selectedIndex
                 val isRelated = selectedIndex != null &&
                     (row == selectedRow || col == selectedCol ||
-                        (row / 3) * 3 + col / 3 == selectedBox)
+                        geometry.box(index) == selectedBox)
                 val isMatching = highlightMatchingNumbers && effectiveNumber != 0 &&
                     cellValue == effectiveNumber
 
@@ -317,9 +328,9 @@ fun SudokuBoard(
             if (lineGlow.isNotEmpty()) {
                 for ((index, rawIntensity) in lineGlow) {
                     val intensity = rawIntensity.coerceIn(0f, 1f)
-                    if (intensity <= 0f || index !in 0 until 81) continue
-                    val row = index / 9
-                    val col = index % 9
+                    if (intensity <= 0f || index !in geometry.indices) continue
+                    val row = geometry.row(index)
+                    val col = geometry.col(index)
                     drawRect(
                         color = colors.completionHighlight.copy(alpha = 0.75f * intensity),
                         topLeft = Offset(col * cell, row * cell),
@@ -332,38 +343,40 @@ fun SudokuBoard(
             val thin = 0.6.dp.toPx().coerceAtLeast(0.8f)
             val thick = 2.2.dp.toPx().coerceAtLeast(1.8f)
             val outerStroke = 2.5.dp.toPx().coerceAtLeast(2.0f)
-            for (i in 0..9) {
-                val isThick = i % 3 == 0
-                val isOuter = i == 0 || i == 9
-                val stroke = when {
+            for (i in 0..n) {
+                val isOuter = i == 0 || i == n
+                fun stroke(isThick: Boolean) = when {
                     isOuter -> outerStroke
                     isThick -> thick
                     else -> thin
                 }
-                val color = when {
+                fun lineColor(isThick: Boolean) = when {
                     isOuter -> colors.outerLine
                     isThick -> colors.lineThick
                     else -> colors.lineThin.copy(alpha = 0.7f)
                 }
                 val pos = i * cell
+                val vertical = i % geometry.boxWidth == 0
+                val horizontal = i % geometry.boxHeight == 0
                 drawLine(
-                    color = color,
+                    color = lineColor(vertical),
                     start = Offset(pos, 0f),
                     end = Offset(pos, size.height),
-                    strokeWidth = stroke
+                    strokeWidth = stroke(vertical)
                 )
                 drawLine(
-                    color = color,
+                    color = lineColor(horizontal),
                     start = Offset(0f, pos),
                     end = Offset(size.width, pos),
-                    strokeWidth = stroke
+                    strokeWidth = stroke(horizontal)
                 )
             }
 
             // Selected outline with pink accent, drawn over the grid so it stays crisp.
-            if (selectedIndex != null) {                val row = selectedIndex / 9
-                val col = selectedIndex % 9
-                val inset = 1.5.dp.toPx()
+            if (selectedIndex != null) {
+                val row = geometry.row(selectedIndex)
+                val col = geometry.col(selectedIndex)
+                val inset = 1.5.dp.toPx() + (1f - selection.value) * cell * 0.08f
                 drawRect(
                     color = colors.pinkAccent,
                     topLeft = Offset(col * cell + inset, row * cell + inset),
@@ -382,9 +395,9 @@ fun SudokuBoard(
 
             // Hint target outline: a crisp blue frame on the deduced cell once
             // the reasoning level (or the revealed answer) is on screen.
-            if (hintTargetIndex != null && hintTargetIndex in 0 until 81) {
-                val row = hintTargetIndex / 9
-                val col = hintTargetIndex % 9
+            if (hintTargetIndex != null && hintTargetIndex in geometry.indices) {
+                val row = geometry.row(hintTargetIndex)
+                val col = geometry.col(hintTargetIndex)
                 val inset = 1.5.dp.toPx()
                 drawRect(
                     color = colors.accent,
@@ -398,9 +411,9 @@ fun SudokuBoard(
             // cells, and a softer red frame marks cells whose candidates are
             // removed. Cells that are both keep the stronger pattern frame.
             for (index in hintPatternIndices) {
-                if (index !in 0 until 81) continue
-                val row = index / 9
-                val col = index % 9
+                if (index !in geometry.indices) continue
+                val row = geometry.row(index)
+                val col = geometry.col(index)
                 val inset = 1.5.dp.toPx()
                 drawRect(
                     color = colors.accent,
@@ -410,9 +423,9 @@ fun SudokuBoard(
                 )
             }
             for (index in hintEliminationIndices) {
-                if (index !in 0 until 81 || index in hintPatternIndices) continue
-                val row = index / 9
-                val col = index % 9
+                if (index !in geometry.indices || index in hintPatternIndices) continue
+                val row = geometry.row(index)
+                val col = geometry.col(index)
                 val inset = 2.dp.toPx()
                 drawRect(
                     color = colors.error.copy(alpha = 0.65f),
@@ -425,9 +438,9 @@ fun SudokuBoard(
             // Conflict indicator: a small red tick in the lower-right corner.
             if (showConflictWarnings) {
                 for (index in conflictIndices) {
-                    if (index !in 0 until 81) continue
-                    val row = index / 9
-                    val col = index % 9
+                    if (index !in geometry.indices) continue
+                    val row = geometry.row(index)
+                    val col = geometry.col(index)
                     val center = Offset(
                         x = (col + 1) * cell - cell * 0.18f,
                         y = (row + 1) * cell - cell * 0.18f
@@ -442,14 +455,14 @@ fun SudokuBoard(
         }
 
         Column(Modifier.fillMaxSize()) {
-            for (row in 0 until 9) {
+            for (row in 0 until n) {
                 Row(
                     Modifier
                         .weight(1f)
                         .fillMaxSize()
                 ) {
-                    for (col in 0 until 9) {
-                        val index = row * 9 + col
+                    for (col in 0 until n) {
+                        val index = row * n + col
                         val cell = cells[index]
                         val isSelected = index == selectedIndex
                         val interactionSource = remember { MutableInteractionSource() }
@@ -486,6 +499,7 @@ fun SudokuBoard(
                             contentAlignment = Alignment.Center
                         ) {
                             CellContent(
+                                geometry = geometry,
                                 cell = cell,
                                 index = index,
                                 revealed = revealed,
@@ -513,7 +527,7 @@ fun SudokuBoard(
         // straight through to the cell grid below.
         if (currentSpotlight.isNotEmpty() || previousSpotlight.isNotEmpty()) {
             androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-                val cell = size.width / 9f
+                val cell = size.width / n
                 val fade = spotlightFade.value.coerceIn(0f, 1f)
                 val baseAlpha = 0.62f
                 val current = currentSpotlight
@@ -521,7 +535,7 @@ fun SudokuBoard(
                 val entering = previous.isEmpty() && current.isNotEmpty()
                 val exiting = current.isEmpty() && previous.isNotEmpty()
 
-                for (index in 0 until 81) {
+                for (index in geometry.indices) {
                     val inCurrent = index in current
                     val inPrevious = index in previous
                     val alpha = when {
@@ -533,8 +547,8 @@ fun SudokuBoard(
                         else -> baseAlpha
                     }
                     if (alpha <= 0.001f) continue
-                    val row = index / 9
-                    val col = index % 9
+                    val row = geometry.row(index)
+                    val col = geometry.col(index)
                     drawRect(
                         color = colors.paperElevated.copy(alpha = alpha),
                         topLeft = Offset(col * cell, row * cell),
@@ -547,7 +561,7 @@ fun SudokuBoard(
         // Board-local overlay uses the live board dimensions, so popup anchors
         // track responsive resizing without changing any cell layout.
         scorePopups.forEach { popup ->
-            val (rowFraction, columnFraction) = scorePopupAnchor(popup)
+            val (rowFraction, columnFraction) = scorePopupAnchor(popup, geometry)
             val centerY = (maxHeight * rowFraction)
                 .coerceIn(75.dp, (maxHeight - 40.dp).coerceAtLeast(75.dp))
             val centerX = (maxWidth * columnFraction)
@@ -567,6 +581,7 @@ fun SudokuBoard(
         // Locked-cell speech bubble overlay
         lockBubble?.let { event ->
             LockCellBubble(
+                geometry = geometry,
                 event = event,
                 boardSize = minOf(maxWidth, maxHeight),
                 onFinished = onLockBubbleFinished
@@ -578,6 +593,7 @@ fun SudokuBoard(
         // each new event and dismisses itself when its animation finishes.
         hintBulb?.let { event ->
             HintBulb(
+                geometry = geometry,
                 event = event,
                 boardSize = minOf(maxWidth, maxHeight),
                 onFinished = onHintBulbFinished
@@ -586,19 +602,20 @@ fun SudokuBoard(
     }
 }
 
-private fun scorePopupAnchor(event: ScoreEvent): Pair<Float, Float> {
+private fun scorePopupAnchor(event: ScoreEvent, geometry: BoardGeometry): Pair<Float, Float> {
+    val n = geometry.size
     val index = event.sourceCell
-    if (index != null && index in 0 until 81) {
-        return ((index / 9 + 0.5f) / 9f) to ((index % 9 + 0.5f) / 9f)
+    if (index != null && index in geometry.indices) {
+        return ((geometry.row(index) + 0.5f) / n) to ((geometry.col(index) + 0.5f) / n)
     }
-    val unit = event.structureIndex ?: 4
+    val unit = event.structureIndex ?: n / 2
     return when (event.type) {
-        ScoreEventType.ROW_COMPLETION -> ((unit + 0.5f) / 9f) to 0.5f
-        ScoreEventType.COLUMN_COMPLETION -> 0.5f to ((unit + 0.5f) / 9f)
+        ScoreEventType.ROW_COMPLETION -> ((unit + 0.5f) / n) to 0.5f
+        ScoreEventType.COLUMN_COMPLETION -> 0.5f to ((unit + 0.5f) / n)
         ScoreEventType.SUBGRID_COMPLETION -> {
-            val row = (unit / 3) * 3 + 1.5f
-            val col = (unit % 3) * 3 + 1.5f
-            (row / 9f) to (col / 9f)
+            val row = geometry.boxTop(unit) + geometry.boxHeight / 2f
+            val col = geometry.boxLeft(unit) + geometry.boxWidth / 2f
+            (row / n) to (col / n)
         }
         else -> 0.5f to 0.5f
     }
@@ -645,8 +662,8 @@ fun FloatingScorePopup(
                 color = colors.ink,
                 fontFamily = HandwrittenFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 28.sp,
-                lineHeight = 30.sp,
+                fontSize = opticalSp(28f, OpticalTier.Display),
+                lineHeight = opticalSp(30f, OpticalTier.Display),
                 maxLines = 1
             )
         } else {
@@ -656,8 +673,8 @@ fun FloatingScorePopup(
                 color = colors.accent,
                 fontFamily = HandwrittenFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 22.sp,
-                lineHeight = 24.sp,
+                fontSize = opticalSp(22f, OpticalTier.Display),
+                lineHeight = opticalSp(24f, OpticalTier.Display),
                 maxLines = 1
             )
         }
@@ -666,6 +683,7 @@ fun FloatingScorePopup(
 
 @Composable
 private fun CellContent(
+    geometry: BoardGeometry,
     cell: SudokuCell,
     index: Int,
     revealed: Set<Int>,
@@ -695,7 +713,7 @@ private fun CellContent(
         label = "cell-dim-$index"
     )
     LaunchedEffect(cell.value) {
-        if (!cell.given && !cell.hinted && cell.value != 0 && !isError) {
+        if (!cell.given && !cell.hinted && cell.value != 0 && !isError && !cell.isError) {
             flashCorrect = true
             delay(360)
             flashCorrect = false
@@ -744,6 +762,7 @@ private fun CellContent(
                 val baseScale = if (isRevealTarget && !isGameplayValue) 0.8f + 0.2f * revealProgress else 1f
                 Text(
                     text = value.toString(),
+                    fontFamily = if (geometry == BoardGeometry.MINI) HandwrittenFamily else null,
                     modifier = Modifier
                         .graphicsLayer {
                             alpha = dimAlpha * (if (isRevealTarget && !isGameplayValue) revealProgress else 1f)
@@ -767,6 +786,7 @@ private fun CellContent(
                     .graphicsLayer { alpha = dimAlpha }
             ) {
                 CandidateHintGrid(
+                    geometry = geometry,
                     digits = candidateOverlay,
                     eliminated = eliminatedCandidates,
                     emphasized = emphasizedCandidates,
@@ -781,7 +801,7 @@ private fun CellContent(
                     .fillMaxSize()
                     .graphicsLayer { alpha = dimAlpha }
             ) {
-                NoteGrid(notes = cell.notes, fontSize = noteSize)
+                NoteGrid(geometry, notes = cell.notes, fontSize = noteSize)
             }
         }
     }
@@ -789,6 +809,7 @@ private fun CellContent(
 
 @Composable
 private fun NoteGrid(
+    geometry: BoardGeometry,
     notes: Set<Int>,
     fontSize: androidx.compose.ui.unit.TextUnit
 ) {
@@ -798,10 +819,10 @@ private fun NoteGrid(
             .fillMaxSize()
             .padding(1.5.dp)
     ) {
-        for (row in 0 until 3) {
+        for (row in 0 until geometry.boxHeight) {
             Row(Modifier.weight(1f)) {
-                for (col in 0 until 3) {
-                    val digit = row * 3 + col + 1
+                for (col in 0 until geometry.boxWidth) {
+                    val digit = row * geometry.boxWidth + col + 1
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -827,6 +848,7 @@ private fun NoteGrid(
 
 @Composable
 private fun CandidateHintGrid(
+    geometry: BoardGeometry,
     digits: Set<Int>,
     eliminated: Set<Int>,
     emphasized: Boolean,
@@ -838,10 +860,10 @@ private fun CandidateHintGrid(
             .fillMaxSize()
             .padding(1.5.dp)
     ) {
-        for (row in 0 until 3) {
+        for (row in 0 until geometry.boxHeight) {
             Row(Modifier.weight(1f)) {
-                for (col in 0 until 3) {
-                    val digit = row * 3 + col + 1
+                for (col in 0 until geometry.boxWidth) {
+                    val digit = row * geometry.boxWidth + col + 1
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -901,19 +923,20 @@ private fun blend(base: Color, overlay: Color, amount: Float): Color {
 fun LockCellBubble(
     event: LockBubbleEvent,
     boardSize: Dp,
+    geometry: BoardGeometry = BoardGeometry.CLASSIC,
     onFinished: () -> Unit
 ) {
     val index = event.index
-    if (index !in 0 until 81) return
+    if (index !in geometry.indices) return
 
     val colors = LocalSudokuColors.current
     val density = LocalDensity.current
 
     // All board geometry stays in Dp; no pixel round-tripping, so the bubble
     // tracks responsive resizing without density-dependent drift.
-    val cell = boardSize / 9
-    val row = index / 9
-    val col = index % 9
+    val cell = boardSize / geometry.size
+    val row = geometry.row(index)
+    val col = geometry.col(index)
     val cellCenterX = ((col + 0.5f) * cell.value).dp
     val cellTopY = (row * cell.value).dp
     val cellBottomY = ((row + 1f) * cell.value).dp
@@ -985,8 +1008,8 @@ fun LockCellBubble(
                 color = colors.ink,
                 fontFamily = HandwrittenFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 13.sp,
-                lineHeight = 20.sp,
+                fontSize = opticalSp(13f, OpticalTier.Label),
+                lineHeight = opticalSp(20f, OpticalTier.Label),
                 maxLines = 2,
                 textAlign = TextAlign.Center
             )
@@ -1051,16 +1074,17 @@ fun LockCellBubble(
 fun HintBulb(
     event: HintBulbEvent,
     boardSize: Dp,
+    geometry: BoardGeometry = BoardGeometry.CLASSIC,
     onFinished: () -> Unit
 ) {
     val index = event.index
-    if (index !in 0 until 81) return
+    if (index !in geometry.indices) return
 
     // All geometry stays in Dp, so the bulb tracks responsive resizing
     // without density-dependent drift.
-    val cell = boardSize / 9
-    val row = index / 9
-    val col = index % 9
+    val cell = boardSize / geometry.size
+    val row = geometry.row(index)
+    val col = geometry.col(index)
     val cellLeft = cell * col.toFloat()
     val cellTop = cell * row.toFloat()
 

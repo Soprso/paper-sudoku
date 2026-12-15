@@ -28,7 +28,8 @@ data class ContinueInfo(
     val level: Int?,
     val mode: GameMode,
     val elapsedMillis: Long,
-    val filledCells: Int
+    val filledCells: Int,
+    val lastPlayedAt: Long = 0L
 )
 
 data class StatisticsOverview(
@@ -47,7 +48,8 @@ data class StatisticsOverview(
     val averageScore: Int = 0,
     val scoreByDifficulty: Map<Difficulty, ScoreAggregate> = emptyMap(),
     val dailyScore: ScoreAggregate = ScoreAggregate(),
-    val normalScore: ScoreAggregate = ScoreAggregate()
+    val normalScore: ScoreAggregate = ScoreAggregate(),
+    val mini: com.paper.sudoku.domain.mini.MiniStatistics = com.paper.sudoku.domain.mini.MiniStatistics()
 ) {
     data class DayCount(val date: LocalDate, val count: Int)
 }

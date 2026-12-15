@@ -9,6 +9,19 @@ enum class ThemeMode {
     }
 }
 
+/** Device-local appearance preference; deliberately excluded from cloud settings. */
+enum class AppFont(val displayName: String, val description: String) {
+    PATRICK_HAND("Patrick Hand", "Handwritten & playful"),
+    MANROPE("Manrope", "Clean & modern"),
+    NUNITO("Nunito", "Friendly & rounded"),
+    LORA("Lora", "Elegant & literary");
+
+    companion object {
+        fun fromStorage(value: String?): AppFont =
+            entries.firstOrNull { it.name == value } ?: PATRICK_HAND
+    }
+}
+
 data class AppSettings(
     val soundEnabled: Boolean = true,
     val hapticsEnabled: Boolean = true,
@@ -17,7 +30,8 @@ data class AppSettings(
     val immediateConflictWarnings: Boolean = true,
     val autoRemoveConflictingNotes: Boolean = true,
     val mistakeLimit: Int = 3,
-    val themeMode: ThemeMode = ThemeMode.LIGHT
+    val themeMode: ThemeMode = ThemeMode.LIGHT,
+    val fontStyle: AppFont = AppFont.PATRICK_HAND
 ) {
     val mistakeLimitIsUnlimited: Boolean get() = mistakeLimit == 0
 }

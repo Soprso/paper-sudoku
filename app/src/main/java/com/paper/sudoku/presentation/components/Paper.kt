@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,8 +48,10 @@ import androidx.compose.ui.unit.sp
 import com.paper.sudoku.domain.model.Difficulty
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.PaperTypography
 import com.paper.sudoku.presentation.theme.difficultyColor
+import com.paper.sudoku.presentation.theme.opticalSp
 
 /** Paper texture overlay with subtle dots and ruled lines. */
 fun Modifier.paperTexture(colors: com.paper.sudoku.presentation.theme.SudokuColors): Modifier =
@@ -117,7 +120,7 @@ fun SectionLabel(
         style = PaperTypography.labelSmall.copy(
             letterSpacing = 1.8.sp,
             fontWeight = FontWeight.Bold,
-            fontSize = 11.sp
+            fontSize = opticalSp(11f, OpticalTier.Label)
         ),
         color = color,
         maxLines = 1,
@@ -247,7 +250,7 @@ fun PrimaryActionButton(
     )
     Button(
         onClick = onClick,
-        modifier = modifier.height(52.dp).scale(pressScale),
+        modifier = modifier.heightIn(min = 52.dp).scale(pressScale),
         enabled = enabled,
         interactionSource = interaction,
         shape = RoundedCornerShape(16.dp),
@@ -289,7 +292,7 @@ fun QuietActionButton(
     )
     TextButton(
         onClick = onClick,
-        modifier = modifier.height(52.dp).scale(pressScale),
+        modifier = modifier.heightIn(min = 52.dp).scale(pressScale),
         enabled = enabled,
         interactionSource = interaction
     ) {
@@ -312,8 +315,8 @@ fun HandwrittenNumber(
         text = value.toString(),
         modifier = modifier,
         fontFamily = HandwrittenFamily,
-        fontSize = fontSize.sp,
-        lineHeight = (fontSize + 2).sp,
+        fontSize = opticalSp(fontSize.toFloat(), OpticalTier.Display),
+        lineHeight = opticalSp(fontSize + 2f, OpticalTier.Display),
         color = color
     )
 }

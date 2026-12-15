@@ -9,6 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.paper.sudoku.domain.game.ScoreEvent
 import com.paper.sudoku.domain.game.ScoreEventType
+import com.paper.sudoku.domain.model.BoardGeometry
 
 /**
  * A validated unit completion emitted by the game state machine: a row, a
@@ -24,29 +25,36 @@ data class LineCompletionEvent(
     val row: Int? = null,
     val column: Int? = null,
     val subgrid: Int? = null,
-    val scoreEvents: List<ScoreEvent> = emptyList()
+    val scoreEvents: List<ScoreEvent> = emptyList(),
+    val geometry: BoardGeometry = BoardGeometry.CLASSIC,
+    val celebrateBoard: Boolean = false
 ) {
     fun rowCells(): List<Int> =
-        row?.takeIf { it in 0..8 }?.let { r -> (0..8).map { r * 9 + it } }.orEmpty()
+        row?.let { geometry.rows.getOrNull(it) }.orEmpty()
 
     fun columnCells(): List<Int> =
-        column?.takeIf { it in 0..8 }?.let { c -> (0..8).map { it * 9 + c } }.orEmpty()
+        column?.let { geometry.columns.getOrNull(it) }.orEmpty()
 
     /**
      * The nine cells of the completed subgrid in the exact spiral order:
      * centre → middle-left → top-left → top-middle → top-right →
      * middle-right → bottom-right → bottom-middle → bottom-left.
      */
-    fun subgridCells(): List<Int> = subgridSpiralCells(subgrid)
+    fun subgridCells(): List<Int> {
+        if (geometry == BoardGeometry.CLASSIC) return subgridSpiralCells(subgrid)
+        val cells = subgrid?.let { geometry.boxes.getOrNull(it) } ?: return emptyList()
+        // Start at the lower middle and curl clockwise around the 2×3 box.
+        return listOf(4, 3, 0, 1, 2, 5).map { cells[it] }
+    }
 
     /**
      * Returns a copy containing only the units that have not been animated yet
      * for this puzzle, and records the accepted units in [seen].
      */
     fun takeUnseen(seen: MutableSet<String>): LineCompletionEvent? {
-        val newRow = row?.takeIf { it in 0..8 && seen.add("$puzzleKey:row:$it") }
-        val newColumn = column?.takeIf { it in 0..8 && seen.add("$puzzleKey:col:$it") }
-        val newSubgrid = subgrid?.takeIf { it in 0..8 && seen.add("$puzzleKey:box:$it") }
+        val newRow = row?.takeIf { it in geometry.rows.indices && seen.add("$puzzleKey:row:$it") }
+        val newColumn = column?.takeIf { it in geometry.columns.indices && seen.add("$puzzleKey:col:$it") }
+        val newSubgrid = subgrid?.takeIf { it in geometry.boxes.indices && seen.add("$puzzleKey:box:$it") }
         return if (newRow == null && newColumn == null && newSubgrid == null) {
             null
         } else {
@@ -222,8 +230,21 @@ internal suspend fun playCompletionWave(
             )
             event.scoreEvents.filter { it.type == completedType }.forEach { onScorePopup(it) }
         }
+        if (event.celebrateBoard) {
+            event.scoreEvents.filter { it.type == ScoreEventType.PUZZLE_COMPLETION }.forEach { onScorePopup(it) }
+            coroutineScope {
+                val geometry = event.geometry
+                val start = withFrameNanos { it }
+                for (i in geometry.indices) launch {
+                    val diagonal = geometry.row(i) + geometry.col(i)
+                    animateCell(i, start + diagonal * 45_000_000L, glow, scale)
+                }
+            }
+            delay(300)
+        }
     } finally {
         LinkedHashSet<Int>().apply {
+            if (event.celebrateBoard) addAll(event.geometry.indices)
             addAll(event.rowCells())
             addAll(event.columnCells())
             addAll(event.subgridCells())
@@ -257,10 +278,10 @@ private suspend fun playPhase(
                     onStarted = if (phaseName == "BOX_SPIRAL") {
                         {
                             val box = event.subgrid ?: -1
-                            val boxRow = (box / 3) * 3
-                            val boxCol = (box % 3) * 3
-                            val absoluteRow = cell / 9
-                            val absoluteCol = cell % 9
+                            val boxRow = event.geometry.boxTop(box)
+                            val boxCol = event.geometry.boxLeft(box)
+                            val absoluteRow = event.geometry.row(cell)
+                            val absoluteCol = event.geometry.col(cell)
                             if (Log.isLoggable("SudokuWave", Log.DEBUG)) {
                                 Log.d(
                                     "SudokuWave",

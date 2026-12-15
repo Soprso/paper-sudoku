@@ -16,6 +16,11 @@ interface AuthSession {
     /** Null while signed out. Never changes without a user action. */
     val currentAccount: StateFlow<CloudAccount?>
 
+    /** Check the SDK session for this UID, refreshing once if Firebase rejects it. */
+    suspend fun ensureAuthenticated(uid: String, refresh: Boolean) {
+        if (currentAccount.value?.uid != uid) throw StaleSyncException(uid)
+    }
+
     /** Only invoked from the explicit Profile sign-in tap. */
     suspend fun signIn(activityContext: Context): Result<CloudAccount>
 

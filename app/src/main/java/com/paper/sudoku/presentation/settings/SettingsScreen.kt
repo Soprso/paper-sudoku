@@ -1,7 +1,11 @@
 package com.paper.sudoku.presentation.settings
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +37,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,15 +51,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
-import com.paper.sudoku.domain.model.AppSettings
-import com.paper.sudoku.domain.model.ThemeMode
+import com.paper.sudoku.R
+import com.paper.sudoku.domain.model.AppFont
 import com.paper.sudoku.presentation.components.HandDrawnDivider
 import com.paper.sudoku.presentation.components.PaperCard
 import com.paper.sudoku.presentation.components.PrimaryActionButton
@@ -64,8 +71,11 @@ import com.paper.sudoku.presentation.components.paperTexture
 import com.paper.sudoku.presentation.navigation.Routes
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.util.rememberFeedbackController
 import com.paper.sudoku.presentation.theme.PaperTypography
+import com.paper.sudoku.presentation.theme.opticalSp
+import com.paper.sudoku.presentation.theme.paperTypography
 
 @Composable
 fun SettingsScreen(
@@ -202,8 +212,12 @@ fun SettingsScreen(
                         color = colors.inkSecondary
                     )
                     Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         LimitChoice(
+                            modifier = Modifier.weight(1f),
                             label = "3",
                             selected = settings.mistakeLimit == 3,
                             onClick = {
@@ -212,6 +226,7 @@ fun SettingsScreen(
                             }
                         )
                         LimitChoice(
+                            modifier = Modifier.weight(1f),
                             label = "5",
                             selected = settings.mistakeLimit == 5,
                             onClick = {
@@ -220,6 +235,7 @@ fun SettingsScreen(
                             }
                         )
                         LimitChoice(
+                            modifier = Modifier.weight(1f),
                             label = "No limit",
                             selected = settings.mistakeLimit == 0,
                             onClick = {
@@ -232,22 +248,24 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsGroup(title = "Appearance") {
+                SettingsGroup(title = "Appearance & Typography") {
                     Text(
-                        text = "The paper theme restores a warm, off-white page.",
+                        text = "Warm paper, your kind of type. This choice stays on this device across accounts.",
                         style = PaperTypography.bodySmall,
                         color = colors.inkSecondary
                     )
                     Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ThemeChoice(
-                            label = "Light",
-                            selected = settings.themeMode == ThemeMode.LIGHT,
-                            onClick = {
-                                feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
-                                viewModel.setThemeMode(ThemeMode.LIGHT)
-                            }
-                        )
+                    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AppFont.entries.forEach { font ->
+                            FontChoice(
+                                font = font,
+                                selected = settings.fontStyle == font,
+                                onClick = {
+                                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                                    viewModel.setFontStyle(font)
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -274,7 +292,7 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            text = "Everything stays on this device.",
+                            text = "Play offline, or sign in for cloud backup.",
                             style = PaperTypography.bodySmall,
                             color = colors.inkFaint
                         )
@@ -297,7 +315,7 @@ fun SettingsScreen(
                     ActionRow(
                         icon = Icons.Outlined.Shield,
                         title = "Privacy policy",
-                        description = "How this quiet, offline app treats your data.",
+                        description = "Local saves, optional accounts and online services.",
                         onClick = {
                             feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
                             showPrivacy = true
@@ -324,8 +342,8 @@ fun SettingsScreen(
                     Text(
                         text = "Made for the joy of a pencil,\na quiet room, and one more page.",
                         fontFamily = HandwrittenFamily,
-                        fontSize = 19.sp,
-                        lineHeight = 24.sp,
+                        fontSize = opticalSp(19f, OpticalTier.Body),
+                        lineHeight = opticalSp(24f, OpticalTier.Body),
                         color = colors.inkFaint,
                         textAlign = TextAlign.Center
                     )
@@ -369,11 +387,11 @@ fun SettingsScreen(
         InfoDialog(
             title = "Privacy policy",
             lines = listOf(
-                "Paper Sudoku is designed to work entirely offline.",
-                "No account is required. No personal information is collected, sold, or shared.",
-                "Your puzzles, progress, streaks, and settings are stored only in the app's local database and preferences on this device.",
-                "This release contains no advertising SDK and makes no network requests.",
-                "If you clear the app's data or uninstall it, the saved games and statistics are removed with it."
+                "Sudoku puzzles can be played offline.",
+                "No account is required to play. Signing in with Google enables optional cloud backup of your account's progress and settings.",
+                "Games are saved locally. If you sign in, account data can also be synchronized with Firebase. Your font choice stays on this device.",
+                "Online features include Google sign-in, cloud synchronization and optional rewarded ads for hints. These services may make network requests.",
+                "Clearing app data or uninstalling removes local saves and preferences. Account data already backed up to the cloud may be restored after sign-in."
             ),
             onDismiss = {
                 feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
@@ -389,9 +407,10 @@ fun SettingsScreen(
                 "Version 1.0.0",
                 "A small, offline Sudoku notebook built with Kotlin and Jetpack Compose.",
                 "Every puzzle is generated on device, verified to have exactly one solution, and classified by the logic it asks of you.",
-                "Typography: Patrick Hand and Manrope, both licensed under the SIL Open Font License.",
+                "Typography: Patrick Hand, Manrope, Nunito and Lora, licensed under the SIL Open Font License. License copies are bundled with the app.",
                 "Set the pencil down whenever you like. Your page will be waiting."
             ),
+            showMark = true,
             onDismiss = {
                 feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
                 showAbout = false
@@ -427,7 +446,8 @@ private fun ToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .heightIn(min = 48.dp)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -446,7 +466,7 @@ private fun ToggleRow(
         Spacer(Modifier.width(12.dp))
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color(0xFFFFFDF8),
                 checkedTrackColor = colors.accent,
@@ -460,14 +480,21 @@ private fun ToggleRow(
 }
 
 @Composable
-private fun LimitChoice(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun LimitChoice(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val colors = LocalSudokuColors.current
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) colors.accent else colors.paperSecondary)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 9.dp)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
@@ -478,20 +505,29 @@ private fun LimitChoice(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ThemeChoice(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun FontChoice(font: AppFont, selected: Boolean, onClick: () -> Unit) {
     val colors = LocalSudokuColors.current
-    Box(
+    Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) colors.accent else colors.paperSecondary)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 9.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) colors.sageAccentSoft else colors.paperSecondary.copy(alpha = 0.5f))
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = 72.dp)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = label,
-            style = PaperTypography.labelMedium,
-            color = if (selected) Color(0xFFFFFDF8) else colors.inkSecondary
-        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(font.displayName, style = PaperTypography.titleMedium, color = colors.ink)
+            Text(
+                "${font.description} · 123",
+                // Sample each family at its own optical size so the picker
+                // compares like with like instead of borrowing the current font.
+                style = remember(font) { paperTypography(font).bodyMedium },
+                color = colors.ink
+            )
+        }
+        RadioButton(selected = selected, onClick = null)
     }
 }
 
@@ -510,6 +546,7 @@ private fun ActionRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
+            .heightIn(min = 48.dp)
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -526,11 +563,13 @@ private fun ActionRow(
                 style = PaperTypography.titleSmall,
                 color = if (tint == colors.error) colors.error else colors.ink
             )
-            Text(
-                text = description,
-                style = PaperTypography.bodySmall,
-                color = colors.inkSecondary
-            )
+            if (description.isNotBlank()) {
+                Text(
+                    text = description,
+                    style = PaperTypography.bodySmall,
+                    color = colors.inkSecondary
+                )
+            }
             subtitle?.let {
                 Text(
                     text = it,
@@ -608,7 +647,8 @@ private fun ConfirmDialog(
 private fun InfoDialog(
     title: String,
     lines: List<String>,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    showMark: Boolean = false
 ) {
     Dialog(onDismissRequest = onDismiss) {
         val colors = LocalSudokuColors.current
@@ -621,6 +661,16 @@ private fun InfoDialog(
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState())
             ) {
+                if (showMark) {
+                    Image(
+                        painter = painterResource(R.drawable.paper_logo_mark),
+                        contentDescription = "Paper Sudoku logo",
+                        modifier = Modifier
+                            .size(96.dp)
+                            .align(Alignment.CenterHorizontally)
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
                 Text(
                     text = title,
                     style = PaperTypography.titleLarge,

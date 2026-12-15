@@ -1,5 +1,7 @@
 package com.paper.sudoku.domain.model
 
+import com.paper.sudoku.domain.mini.MiniStatistics
+
 /**
  * Per-mode statistics for the Profile page.
  *
@@ -36,9 +38,10 @@ data class DifficultyStatistics(
 data class ProfileStatistics(
     val classic: ModeStatistics = ModeStatistics(),
     val daily: ModeStatistics = ModeStatistics(),
-    val shop: ModeStatistics = ModeStatistics()
+    val shop: ModeStatistics = ModeStatistics(),
+    val mini: MiniStatistics = MiniStatistics()
 ) {
-    /** Equals the existing lifetime total because every row is classic, daily or shop. */
+    /** Includes each mode exactly once. */
     val combinedLifetimeScore: Int
-        get() = classic.lifetimeScore + daily.lifetimeScore + shop.lifetimeScore
+        get() = classic.lifetimeScore + daily.lifetimeScore + shop.lifetimeScore + mini.points
 }

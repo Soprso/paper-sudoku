@@ -1,5 +1,7 @@
 package com.paper.sudoku.presentation
 
+import kotlinx.coroutines.launch
+
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -32,7 +34,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,11 +79,14 @@ import com.paper.sudoku.presentation.shop.PuzzleCollectionScreen
 import com.paper.sudoku.presentation.shop.PuzzleShopScreen
 import com.paper.sudoku.presentation.shop.PuzzleShopViewModel
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.PaperTypography
+import com.paper.sudoku.presentation.theme.opticalSp
+import com.paper.sudoku.presentation.components.PaperLaunchScreen
 import com.paper.sudoku.util.rememberFeedbackController
 
 @Composable
-fun SudokuApp(app: SudokuApplication) {
+fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -103,6 +110,12 @@ fun SudokuApp(app: SudokuApplication) {
     }
 
     val backgroundPainter = painterResource(id = R.drawable.background)
+    var launchVisible by remember(showLaunchAnimation) {
+        mutableStateOf(showLaunchAnimation)
+    }
+    var homeReady by remember(showLaunchAnimation) {
+        mutableStateOf(!showLaunchAnimation)
+    }
 
     Box(
         modifier = Modifier.fillMaxSize()
@@ -141,13 +154,32 @@ fun SudokuApp(app: SudokuApplication) {
             ) {
                 composable(Routes.HOME) {
                     val viewModel: HomeViewModel = viewModel(factory = HomeViewModel.factory(app))
+                    val miniHistory by app.miniRepository.boardHistory.collectAsStateWithLifecycle(null)
                     val state by viewModel.state.collectAsStateWithLifecycle()
+                    LaunchedEffect(state.isLoading) {
+                        if (!state.isLoading) {
+                            homeReady = true
+                        }
+                    }
                     // Stop auto-refresh when a database error is present; user must manually retry.
                     RefreshOnResume(
                         allowAutoRefresh = state.dbError == null,
                         onResume = { viewModel.refresh() }
                     )
                     HomeScreen(
+                        miniHistory = miniHistory,
+                        onChooseMiniBoard = { board ->
+                            miniHistory?.let { history ->
+                                app.applicationScope.launch { app.miniRepository.acknowledgeAnnouncement(history.owner) }
+                                navController.navigate(Routes.mini(board.key, history.owner)) { launchSingleTop = true }
+                            }
+                        },
+                        onAcknowledgeMini = {
+                            miniHistory?.let { history ->
+                                app.applicationScope.launch { app.miniRepository.acknowledgeAnnouncement(history.owner) }
+                            }
+                        },
+                        onPlayMini = { navController.navigate(Routes.MINI) { launchSingleTop = true } },
                         modifier = Modifier.padding(innerPadding),
                         state = state,
                         settings = settings,
@@ -295,6 +327,14 @@ fun SudokuApp(app: SudokuApplication) {
                         navArgument("shop") {
                             type = NavType.StringType
                             defaultValue = ""
+                        },
+                        navArgument("miniBoard") {
+                            type = NavType.StringType
+                            defaultValue = ""
+                        },
+                        navArgument("miniOwner") {
+                            type = NavType.StringType
+                            defaultValue = ""
                         }
                     )
                 ) { entry ->
@@ -303,6 +343,8 @@ fun SudokuApp(app: SudokuApplication) {
                         @Suppress("UNCHECKED_CAST")
                         override fun <T : ViewModel> create(modelClass: Class<T>): T {
                             return GameViewModel(
+                                miniRepository = if (entry.arguments?.getString("mode") == Routes.MINI_MODE)
+                                    app.miniRepository else null,
                                 puzzleRepository = app.puzzleRepository,
                                 gameRepository = app.gameRepository,
                                 statisticsRepository = app.statisticsRepository,
@@ -348,6 +390,13 @@ fun SudokuApp(app: SudokuApplication) {
                 }
             }
         }
+
+        // Purely visual: Home and navigation are already composed underneath.
+        PaperLaunchScreen(
+            visible = launchVisible,
+            appReady = homeReady,
+            onDismiss = { launchVisible = false }
+        )
     }
 }
 
@@ -472,7 +521,7 @@ private fun BottomBarItem(
         Text(
             text = label,
             style = PaperTypography.labelSmall.copy(
-                fontSize = 10.sp,
+                fontSize = opticalSp(10f, OpticalTier.Label),
                 letterSpacing = 0.4.sp
             ),
             color = if (selected) colors.accent else colors.inkSecondary,

@@ -13,7 +13,10 @@ suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { continu
     addOnCompleteListener { task ->
         if (!continuation.isActive) return@addOnCompleteListener
         val error = task.exception
-        if (error != null) {
+        if (task.isCanceled) {
+            // A cancelled SDK Task is not cancellation of the coordinator.
+            continuation.resumeWithException(java.io.InterruptedIOException("Firebase cancelled the request"))
+        } else if (error != null) {
             continuation.resumeWithException(error)
         } else {
             @Suppress("UNCHECKED_CAST")

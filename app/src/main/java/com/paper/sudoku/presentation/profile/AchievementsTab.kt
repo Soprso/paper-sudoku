@@ -1,6 +1,7 @@
 package com.paper.sudoku.presentation.profile
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -10,6 +11,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,6 +29,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +49,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,7 +71,9 @@ import com.paper.sudoku.presentation.components.SectionLabel
 import com.paper.sudoku.presentation.components.paperTexture
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.PaperTypography
+import com.paper.sudoku.presentation.theme.opticalSp
 import com.paper.sudoku.presentation.theme.SudokuColors
 import com.paper.sudoku.util.formatDuration
 import java.text.NumberFormat
@@ -140,7 +151,7 @@ private fun RankCarousel(
     val density = LocalDensity.current
 
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val cardWidth = maxWidth - 44.dp
+        val cardWidth = if (maxWidth < 340.dp) maxWidth else (maxWidth - 32.dp).coerceAtMost(440.dp)
         val gap = 12.dp
         val stepPx = with(density) { (cardWidth + gap).toPx() }
 
@@ -157,14 +168,14 @@ private fun RankCarousel(
         }
 
         Column {
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 SectionLabel("Rank journey")
-                Spacer(Modifier.weight(1f))
                 Text(
                     text = "Swipe · 6 ranks",
                     style = PaperTypography.labelSmall,
@@ -207,7 +218,7 @@ private fun CurrentRankCard(rank: RankProgress, cardWidth: androidx.compose.ui.u
     PaperCard(
         modifier = Modifier
             .width(cardWidth)
-            .height(228.dp),
+            .heightIn(min = 228.dp),
         containerColor = colors.paperElevated,
         borderColor = accent.copy(alpha = 0.34f),
         contentPadding = PaddingValues(0.dp),
@@ -215,60 +226,31 @@ private fun CurrentRankCard(rank: RankProgress, cardWidth: androidx.compose.ui.u
     ) {
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
                 .paperTexture(colors)
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
                     .padding(18.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RankMedallion(
-                        letter = rank.rank.letter,
-                        accent = accent,
-                        modifier = Modifier.size(66.dp)
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        SectionLabel("Current rank", color = accent)
-                        Text(
-                            text = rank.rank.title,
-                            style = PaperTypography.headlineSmall,
-                            color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Required ${formatPoints(rank.rank.minScore)} points",
-                            style = PaperTypography.bodySmall,
-                            color = colors.inkSecondary,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = "${formatPoints(rank.score)} lifetime points",
-                            style = PaperTypography.bodySmall,
-                            color = colors.inkSecondary,
-                            maxLines = 1
-                        )
-                    }
-                }
+                RankIdentity(rank.rank, "Current rank", accent)
+                Spacer(Modifier.height(6.dp))
+                Text("${formatPoints(rank.score)} lifetime points",
+                    style = PaperTypography.bodySmall, color = colors.inkSecondary)
 
-                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.height(20.dp))
                 if (rank.nextRank != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = "Next: ${rank.nextRank.title}",
                             style = PaperTypography.bodySmall,
-                            color = colors.ink,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1
+                            color = colors.ink
                         )
                         Text(
                             text = "${formatPoints(rank.pointsToNext)} to go",
                             style = PaperTypography.labelMedium,
-                            color = accent,
-                            maxLines = 1
+                            color = accent
                         )
                     }
                     Spacer(Modifier.height(6.dp))
@@ -326,18 +308,16 @@ private fun CurrentRankCard(rank: RankProgress, cardWidth: androidx.compose.ui.u
                             )
                         }
                         Spacer(Modifier.width(10.dp))
-                        Column {
+                        Column(Modifier.weight(1f)) {
                             Text(
                                 text = "Grandmaster · highest rank",
                                 style = PaperTypography.bodyMedium,
-                                color = colors.ink,
-                                maxLines = 1
+                                color = colors.ink
                             )
                             Text(
                                 text = "Every point from here is a victory lap.",
                                 style = PaperTypography.bodySmall,
-                                color = colors.inkSecondary,
-                                maxLines = 1
+                                color = colors.inkSecondary
                             )
                         }
                     }
@@ -355,7 +335,7 @@ private fun AchievedRankCard(candidate: PlayerRank, cardWidth: androidx.compose.
     PaperCard(
         modifier = Modifier
             .width(cardWidth)
-            .height(228.dp),
+            .heightIn(min = 228.dp),
         containerColor = colors.paperElevated,
         borderColor = accent.copy(alpha = 0.22f),
         contentPadding = PaddingValues(0.dp),
@@ -363,52 +343,17 @@ private fun AchievedRankCard(candidate: PlayerRank, cardWidth: androidx.compose.
     ) {
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
                 .paperTexture(colors)
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
                     .padding(18.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RankMedallion(
-                        letter = candidate.letter,
-                        accent = accent,
-                        modifier = Modifier.size(66.dp)
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        SectionLabel("Rank achieved", color = accent)
-                        Text(
-                            text = candidate.title,
-                            style = PaperTypography.headlineSmall,
-                            color = colors.ink,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = "Required ${formatPoints(candidate.minScore)} points",
-                            style = PaperTypography.bodySmall,
-                            color = colors.inkSecondary,
-                            maxLines = 1
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .background(accent.copy(alpha = 0.14f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Check,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-                }
+                RankIdentity(candidate, "Rank achieved", accent)
 
-                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.height(20.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -431,18 +376,16 @@ private fun AchievedRankCard(candidate: PlayerRank, cardWidth: androidx.compose.
                         )
                     }
                     Spacer(Modifier.width(10.dp))
-                    Column {
+                    Column(Modifier.weight(1f)) {
                         Text(
                             text = "Already earned",
                             style = PaperTypography.bodyMedium,
-                            color = colors.ink,
-                            maxLines = 1
+                            color = colors.ink
                         )
                         Text(
                             text = "Every rank below yours stays unlocked.",
                             style = PaperTypography.bodySmall,
-                            color = colors.inkSecondary,
-                            maxLines = 1
+                            color = colors.inkSecondary
                         )
                     }
                 }
@@ -459,7 +402,7 @@ private fun LockedRankCard(candidate: PlayerRank, cardWidth: androidx.compose.ui
     PaperCard(
         modifier = Modifier
             .width(cardWidth)
-            .height(228.dp),
+            .heightIn(min = 228.dp),
         containerColor = colors.paperSecondary,
         borderColor = colors.border,
         contentPadding = PaddingValues(0.dp),
@@ -467,53 +410,17 @@ private fun LockedRankCard(candidate: PlayerRank, cardWidth: androidx.compose.ui
     ) {
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
                 .paperTexture(colors)
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
                     .padding(18.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    RankMedallion(
-                        letter = candidate.letter,
-                        accent = accent,
-                        modifier = Modifier.size(66.dp),
-                        locked = true
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        SectionLabel("Locked rank", color = colors.inkFaint)
-                        Text(
-                            text = candidate.title,
-                            style = PaperTypography.headlineSmall,
-                            color = colors.inkSecondary,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = "Requires ${formatPoints(candidate.minScore)} points",
-                            style = PaperTypography.bodySmall,
-                            color = colors.inkSecondary,
-                            maxLines = 1
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .background(colors.inkFaint.copy(alpha = 0.14f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Lock,
-                            contentDescription = "Locked rank",
-                            tint = colors.inkSecondary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                }
+                RankIdentity(candidate, "Locked rank", accent, locked = true)
 
-                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.height(20.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -533,9 +440,42 @@ private fun LockedRankCard(candidate: PlayerRank, cardWidth: androidx.compose.ui
                         text = "Unlock at ${formatPoints(candidate.minScore)} points",
                         style = PaperTypography.bodyMedium,
                         color = colors.inkSecondary,
-                        maxLines = 1
+                        modifier = Modifier.weight(1f)
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RankIdentity(
+    rank: PlayerRank,
+    label: String,
+    accent: Color,
+    locked: Boolean = false
+) {
+    val colors = LocalSudokuColors.current
+    val details: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(label, style = PaperTypography.labelMedium, color = accent)
+            Text(rank.title, style = PaperTypography.headlineSmall,
+                color = if (locked) colors.inkSecondary else colors.ink)
+            Text("Required ${formatPoints(rank.minScore)} points",
+                style = PaperTypography.bodySmall, color = colors.inkSecondary)
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth < 280.dp * LocalDensity.current.fontScale) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                RankMedallion(rank.letter, accent, Modifier.size(66.dp), locked)
+                details()
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                RankMedallion(rank.letter, accent, Modifier.size(66.dp), locked)
+                Box(Modifier.weight(1f)) { details() }
             }
         }
     }
@@ -599,11 +539,20 @@ private fun RankMedallion(
         Text(
             text = letter,
             fontFamily = HandwrittenFamily,
-            fontSize = 34.sp,
-            lineHeight = 36.sp,
+            fontSize = opticalSp(34f, OpticalTier.Display),
+            lineHeight = opticalSp(36f, OpticalTier.Display),
             color = if (locked) accent.copy(alpha = 0.85f) else accent
         )
     }
+}
+
+@Composable
+internal fun MiniBadges(state: AchievementUiState?) {
+    val items = state?.achievements.orEmpty().filter { it.definition.category == AchievementCategory.MINI }
+    if (items.isEmpty()) return
+    var selected by remember { mutableStateOf<AchievementProgress?>(null) }
+    CategorySection(AchievementCategory.MINI, items) { selected = it }
+    selected?.let { AchievementDetailDialog(progress = it, onDismiss = { selected = null }) }
 }
 
 @Composable
@@ -613,8 +562,21 @@ private fun CategorySection(
     onBadgeClick: (AchievementProgress) -> Unit
 ) {
     val colors = LocalSudokuColors.current
-    Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    var expanded by rememberSaveable(category.name) { mutableStateOf(true) }
+    Column(Modifier.animateContentSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.paperSecondary)
+                .clickable(role = Role.Button,
+                    onClickLabel = if (expanded) "Collapse category" else "Expand category") {
+                    expanded = !expanded
+                }
+                .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
                 text = category.title,
                 style = PaperTypography.titleMedium,
@@ -626,15 +588,20 @@ private fun CategorySection(
                 style = PaperTypography.labelSmall,
                 color = colors.inkSecondary
             )
+            Spacer(Modifier.width(8.dp))
+            Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                null, tint = colors.inkSecondary, modifier = Modifier.size(22.dp))
         }
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = category.subtitle,
-            style = PaperTypography.bodySmall,
-            color = colors.inkFaint
-        )
-        Spacer(Modifier.height(8.dp))
-        AchievementGrid(items = items, onBadgeClick = onBadgeClick)
+        if (expanded) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = category.subtitle,
+                style = PaperTypography.bodySmall,
+                color = colors.inkFaint
+            )
+            Spacer(Modifier.height(8.dp))
+            AchievementGrid(items = items, onBadgeClick = onBadgeClick)
+        }
     }
 }
 
@@ -644,17 +611,18 @@ private fun AchievementGrid(
     onBadgeClick: (AchievementProgress) -> Unit
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val columns = if (maxWidth >= 420.dp) 3 else 2
+        val minimumWidth = 144.dp * LocalDensity.current.fontScale
+        val columns = profileGridColumns(maxWidth, minimumWidth, maximumColumns = 3)
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items.chunked(columns).forEach { rowItems ->
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     rowItems.forEach { progress ->
                         AchievementBadgeCard(
                             progress = progress,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
                             onClick = { onBadgeClick(progress) }
                         )
                     }
@@ -678,8 +646,9 @@ private fun AchievementBadgeCard(
     PaperCard(
         modifier = modifier
             .heightIn(min = 158.dp)
-            .clickable(onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick),
         containerColor = if (progress.unlocked) colors.paperElevated else colors.paperSecondary,
+        borderColor = if (progress.unlocked) accent.copy(alpha = 0.4f) else colors.border,
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
         cornerRadius = 18.dp
     ) {
@@ -718,20 +687,16 @@ private fun AchievementBadgeCard(
             Spacer(Modifier.height(6.dp))
             Text(
                 text = progress.definition.name,
-                style = PaperTypography.labelLarge.copy(fontSize = 13.sp, lineHeight = 17.sp),
+                style = PaperTypography.labelLarge,
                 color = if (progress.unlocked) colors.ink else colors.inkSecondary,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(2.dp))
             Text(
                 text = if (progress.unlocked) "Unlocked" else shortProgress(progress),
-                style = PaperTypography.bodySmall.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                style = PaperTypography.bodySmall,
                 color = if (progress.unlocked) accent else colors.inkFaint,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                textAlign = TextAlign.Center
             )
         }
     }
@@ -955,4 +920,5 @@ private fun achievementAccent(category: AchievementCategory, colors: SudokuColor
     AchievementCategory.SPEED -> Color(0xFF4A82C5)
     AchievementCategory.PRECISION -> colors.sageAccent
     AchievementCategory.MASTERY -> Color(0xFF8C7BB8)
+    AchievementCategory.MINI -> colors.sageAccent
 }

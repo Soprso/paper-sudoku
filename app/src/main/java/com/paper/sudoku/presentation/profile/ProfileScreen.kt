@@ -12,14 +12,19 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +32,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -42,9 +48,13 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import com.paper.sudoku.domain.mini.MiniStatistics
+import com.paper.sudoku.util.formatDuration
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,10 +76,19 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.paper.sudoku.data.cloud.CloudAccount
@@ -89,15 +108,19 @@ import com.paper.sudoku.presentation.components.SectionLabel
 import com.paper.sudoku.presentation.components.paperTexture
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.PaperTypography
 import com.paper.sudoku.presentation.theme.difficultyColor
+import com.paper.sudoku.presentation.theme.opticalSp
 import com.paper.sudoku.util.formatDifficultyTime
 import java.text.NumberFormat
+import java.time.format.DateTimeFormatter
 
 private val TabLabels = listOf(
     "Classic Mode",
     "Daily Challenge",
     "Achievements",
+    "Mini Sudoku",
     "Puzzle Shop"
 )
 
@@ -240,7 +263,8 @@ private fun ProfileContent(
         item {
             StreakCard(
                 currentStreak = overview.currentStreak,
-                longestStreak = overview.longestStreak
+                longestStreak = overview.longestStreak,
+                activity = overview.lastSevenDays
             )
         }
 
@@ -266,7 +290,8 @@ private fun ProfileContent(
                         positionedRankOrdinal = positionedRankOrdinal,
                         onRankPositioned = { positionedRankOrdinal = it }
                     )
-                    3 -> ShopTab(stats.shop)
+                    3 -> MiniTab(stats.mini, achievements)
+                    4 -> ShopTab(stats.shop)
                     else -> ClassicTab(stats.classic)
                 }
             }
@@ -321,120 +346,42 @@ private fun ProfileHeader(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(18.dp)
     ) {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(84.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape)
-                            .clickable(onClick = onAvatarClick)
-                    ) {
-                        PlayerAvatar(
-                            avatarId = profile.avatarId,
-                            photoUrl = profile.photoUrl,
-                            modifier = Modifier.fillMaxSize()
-                        )
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val stacked = maxWidth < 300.dp * LocalDensity.current.fontScale
+                if (stacked) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ProfileAvatar(profile, onAvatarClick)
+                        ProfileIdentity(profile, account, onEditName)
                     }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .size(26.dp)
-                            .background(colors.accent, CircleShape)
-                            .border(2.dp, colors.paperElevated, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Person,
-                            contentDescription = null,
-                            tint = colors.paperElevated,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                }
-
-                Spacer(Modifier.width(16.dp))
-
-                Column(Modifier.weight(1f)) {
+                } else {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        Text(
-                            text = profile.name,
-                            style = PaperTypography.headlineMedium,
-                            color = colors.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(onClick = onEditName)
-                        )
-                        if (account != null) {
-                            Spacer(Modifier.width(7.dp))
-                            GoogleSignedInBadge()
-                        }
-                    }
-                    account?.email?.let { email ->
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = email,
-                            style = PaperTypography.bodySmall,
-                            color = colors.inkSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            HeaderAction(
-                                label = "Edit name",
-                                icon = Icons.Outlined.Edit,
-                                onClick = onEditName
-                            )
-                            HeaderAction(
-                                label = "Change avatar",
-                                icon = Icons.Outlined.Person,
-                                onClick = onAvatarClick
-                            )
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .height(44.dp)
-                                .background(
-                                    colors.sageAccent.copy(alpha = 0.8f),
-                                    RoundedCornerShape(1.dp)
-                                )
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Box(Modifier.weight(0.9f)) {
-                            HeaderStats(
-                                totalPoints = totalPoints,
-                                badgesEarned = badgesEarned
-                            )
-                        }
+                        ProfileAvatar(profile, onAvatarClick)
+                        ProfileIdentity(profile, account, onEditName, Modifier.weight(1f))
                     }
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            // Actions use their natural width and flow onto another row, never
+            // sharing the small space beside the avatar with numeric totals.
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                HeaderAction("Edit name", Icons.Outlined.Edit, onEditName)
+                HeaderAction("Change avatar", Icons.Outlined.Person, onAvatarClick)
+            }
+            HeaderStats(totalPoints, badgesEarned)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(1.dp)
                     .background(colors.border)
             )
-            Spacer(Modifier.height(10.dp))
             ProfileCloudSection(
                 state = syncState,
                 account = account,
@@ -448,6 +395,62 @@ private fun ProfileHeader(
 }
 
 @Composable
+private fun ProfileAvatar(profile: PlayerProfile, onClick: () -> Unit) {
+    val colors = LocalSudokuColors.current
+    Box(Modifier.size(84.dp)) {
+        PlayerAvatar(
+            avatarId = profile.avatarId,
+            photoUrl = profile.photoUrl,
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+                .clickable(
+                    onClickLabel = "Change avatar",
+                    role = Role.Button,
+                    onClick = onClick
+                )
+                .semantics { contentDescription = "Profile avatar" }
+        )
+        Box(
+            modifier = Modifier.align(Alignment.BottomEnd)
+                .size(26.dp)
+                .background(colors.accent, CircleShape)
+                .border(2.dp, colors.paperElevated, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Outlined.Person, null, tint = colors.paperElevated, modifier = Modifier.size(14.dp))
+        }
+    }
+}
+
+@Composable
+private fun ProfileIdentity(
+    profile: PlayerProfile,
+    account: CloudAccount?,
+    onEditName: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalSudokuColors.current
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = profile.name,
+            style = PaperTypography.headlineMedium,
+            color = colors.ink,
+            modifier = Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClickLabel = "Edit name", role = Role.Button, onClick = onEditName)
+                .heightIn(min = 48.dp)
+        )
+        account?.email?.let { email ->
+            Text(email, style = PaperTypography.bodySmall, color = colors.inkSecondary,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        // A separate line keeps the badge visible even for a long profile name.
+        if (account != null) GoogleSignedInBadge()
+    }
+}
+
+@Composable
 private fun HeaderAction(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -456,9 +459,11 @@ private fun HeaderAction(
     val colors = LocalSudokuColors.current
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 2.dp),
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.sageAccentSoft)
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
@@ -472,8 +477,7 @@ private fun HeaderAction(
             text = label,
             style = PaperTypography.labelLarge,
             color = colors.accent,
-            maxLines = 1,
-            softWrap = false
+            softWrap = true
         )
     }
 }
@@ -484,22 +488,22 @@ private fun HeaderStats(
     badgesEarned: Int
 ) {
     val colors = LocalSudokuColors.current
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        CompactStat(
-            icon = Icons.Outlined.Star,
-            iconTint = colors.hint,
-            label = "Total Points",
-            value = formatHeaderPoints(totalPoints)
-        )
-        CompactStat(
-            icon = Icons.Outlined.MilitaryTech,
-            iconTint = colors.correct,
-            label = "Badges Earned",
-            value = formatHeaderPoints(badgesEarned)
-        )
+    val items = listOf(
+        "Total points" to formatHeaderPoints(totalPoints),
+        "Badges earned" to formatHeaderPoints(badgesEarned)
+    )
+    ProfileMetricGrid(items) { label, value, modifier ->
+        Box(
+            modifier.clip(RoundedCornerShape(14.dp))
+                .background(colors.paperSecondary).padding(12.dp)
+        ) {
+            CompactStat(
+                icon = if (label == "Total points") Icons.Outlined.Star else Icons.Outlined.MilitaryTech,
+                iconTint = if (label == "Total points") colors.hint else colors.correct,
+                label = label,
+                value = value
+            )
+        }
     }
 }
 
@@ -527,26 +531,18 @@ private fun CompactStat(
             horizontalAlignment = Alignment.Start
         ) {
             Text(
-                text = label,
-                style = PaperTypography.labelMedium.copy(
-                fontSize = 11.5.sp,
-                lineHeight = 13.sp,
-                    letterSpacing = 0.3.sp
-                ),
-                color = colors.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(1.dp))
-            Text(
                 text = value,
                 fontFamily = HandwrittenFamily,
-                fontSize = 22.sp,
-                lineHeight = 24.sp,
+                fontSize = opticalSp(22f, OpticalTier.Display),
+                lineHeight = opticalSp(29f, OpticalTier.Display),
                 fontWeight = FontWeight.Bold,
-                color = colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                color = colors.ink
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = label,
+                style = PaperTypography.labelMedium,
+                color = colors.inkSecondary
             )
         }
     }
@@ -556,61 +552,67 @@ private fun formatHeaderPoints(value: Int): String =
     NumberFormat.getIntegerInstance().format(value.coerceAtLeast(0))
 
 @Composable
-private fun StreakCard(currentStreak: Int, longestStreak: Int) {
+private fun StreakCard(
+    currentStreak: Int,
+    longestStreak: Int,
+    activity: List<StatisticsOverview.DayCount>
+) {
     val colors = LocalSudokuColors.current
     PaperCard(modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(52.dp)
-                    .background(colors.hint.copy(alpha = 0.14f), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.LocalFireDepartment,
-                    contentDescription = null,
-                    tint = colors.hint,
-                    modifier = Modifier.size(27.dp)
-                )
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.LocalFireDepartment, null,
+                    tint = colors.hint, modifier = Modifier.size(28.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("Daily streak", style = PaperTypography.titleMedium, color = colors.ink)
             }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                SectionLabel("Daily streak")
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(
-                        text = currentStreak.toString(),
-                        fontFamily = HandwrittenFamily,
-                        fontSize = 36.sp,
-                        lineHeight = 38.sp,
-                        color = colors.ink
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = if (currentStreak == 1) "day" else "days",
-                        style = PaperTypography.bodyMedium,
-                        color = colors.inkSecondary,
-                        modifier = Modifier.padding(bottom = 4.dp)
-                    )
+            ProfileMetricGrid(listOf(
+                (if (currentStreak == 1) "Day in a row" else "Days in a row") to currentStreak.toString(),
+                "Longest streak" to longestStreak.toString()
+            )) { label, value, modifier ->
+                Column(modifier) {
+                    Text(value, style = PaperTypography.headlineLarge, color = colors.accent)
+                    Text(label, style = PaperTypography.bodySmall, color = colors.inkSecondary)
                 }
             }
-            Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = if (currentStreak > 0) "Keep it going with a Daily Challenge."
+                    else "A Daily Challenge starts your next streak.",
+                style = PaperTypography.bodySmall,
+                color = colors.inkSecondary
+            )
+            if (activity.isNotEmpty()) {
+                Box(Modifier.fillMaxWidth().height(1.dp).background(colors.border))
                 Text(
-                    text = "Longest",
-                    style = PaperTypography.labelSmall,
+                    "Last seven days · all puzzles",
+                    style = PaperTypography.labelMedium,
                     color = colors.inkSecondary
                 )
-                Text(
-                    text = longestStreak.toString(),
-                    fontFamily = HandwrittenFamily,
-                    fontSize = 25.sp,
-                    lineHeight = 28.sp,
-                    color = colors.accent
-                )
-                Text(
-                    text = if (currentStreak > 0) "Keep it going" else "Start today",
-                    style = PaperTypography.bodySmall,
-                    color = colors.inkFaint
-                )
+                // Scroll rather than squeeze seven columns at large font scales.
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    activity.forEach { day ->
+                        Column(
+                            modifier = Modifier
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "${day.date}: ${day.count} puzzles completed"
+                                }
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (day.count > 0) colors.sageAccentSoft else colors.paperSecondary)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(day.date.format(DateTimeFormatter.ofPattern("EE")),
+                                style = PaperTypography.labelSmall, color = colors.inkSecondary)
+                            Text(day.date.dayOfMonth.toString(),
+                                style = PaperTypography.titleMedium, color = colors.ink)
+                            Box(Modifier.size(5.dp).background(
+                                if (day.count > 0) colors.correct else colors.border, CircleShape))
+                        }
+                    }
+                }
             }
         }
     }
@@ -645,7 +647,8 @@ private fun ProfileTabs(selected: Int, onSelect: (Int) -> Unit) {
                     modifier = Modifier
                         .bringIntoViewRequester(bringIntoViewRequesters[index])
                         .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
-                        .clickable { onSelect(index) }
+                        .selectable(selected = isSelected, role = Role.Tab, onClick = { onSelect(index) })
+                        .heightIn(min = 48.dp)
                         .padding(horizontal = 18.dp, vertical = 9.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -657,8 +660,8 @@ private fun ProfileTabs(selected: Int, onSelect: (Int) -> Unit) {
                         Text(
                             text = label,
                             style = PaperTypography.labelLarge.copy(
-                                fontSize = 17.sp,
-                                lineHeight = 23.sp
+                                fontSize = opticalSp(17f, OpticalTier.Body),
+                                lineHeight = opticalSp(23f, OpticalTier.Body)
                             ),
                             color = if (isSelected) colors.accent else colors.inkSecondary,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
@@ -737,6 +740,60 @@ private fun ClassicTab(stats: ModeStatistics) {
 }
 
 @Composable
+private fun MiniTab(stats: MiniStatistics, achievements: AchievementUiState?) {
+    val colors = LocalSudokuColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        val tracked = stats.results.size
+        val finished = stats.completed - stats.legacyCompleted
+        val legacy = stats.legacyCompleted > 0
+        ProfileMetricGrid(buildList {
+            add("Puzzles completed" to formatHeaderPoints(stats.completed))
+            add("Lifetime score" to formatHeaderPoints(stats.points))
+            add("Best time" to formatDifficultyTime(stats.best))
+            if (tracked > 0 || !legacy) {
+                add((if (legacy) "Tracked puzzles" else "Puzzles played") to formatHeaderPoints(tracked))
+                add("Time played" to formatDuration(stats.timePlayed))
+                add("Average finish" to formatDifficultyTime(stats.average))
+                add("Current streak" to "${stats.currentStreak} days")
+                add("Longest streak" to "${stats.longestStreak} days")
+            }
+        }) { label, value, modifier -> ProfileStatTile(label, value, modifier) }
+        if (legacy) {
+            EmptyNote("Includes ${stats.legacyCompleted} earlier solves in completed puzzles, points and best time. " +
+                "Other figures cover puzzles tracked since the update.")
+        }
+        if (tracked == 0) {
+            EmptyNote("Play a Mini Sudoku to see your progress by difficulty.")
+        } else {
+            SectionLabel("Mini progress by difficulty")
+            PaperCard(Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("${finished * 100 / tracked}% complete · $finished of $tracked",
+                        style = PaperTypography.titleMedium, color = colors.ink)
+                    Text("Completed / Played", style = PaperTypography.bodySmall, color = colors.inkSecondary)
+                    for (difficulty in Difficulty.entries) {
+                        val played = stats.playedByDifficulty[difficulty] ?: 0
+                        val completed = stats.completedByDifficulty[difficulty] ?: 0
+                        val tint = difficultyColor(difficulty)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(difficulty.displayName, Modifier.weight(1f),
+                                style = PaperTypography.labelLarge, color = tint)
+                            Text("$completed / $played", style = PaperTypography.bodyMedium, color = colors.ink)
+                        }
+                        LinearProgressIndicator(
+                            progress = { completed.toFloat() / maxOf(1, played) },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = tint, trackColor = colors.paperSecondary
+                        )
+                    }
+                }
+            }
+        }
+        MiniBadges(achievements)
+    }
+}
+
+@Composable
 private fun ShopTab(stats: ModeStatistics) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         SummaryGrid(stats)
@@ -773,7 +830,7 @@ private fun DailyTab(stats: ModeStatistics) {
         )
         Text(
             text = "Daily Challenges rotate through Easy, Medium and Hard. " +
-                "Diabolical remains a Classic-only difficulty, so no Daily history is invented for it.",
+                "Diabolical is available in Classic and Mini Sudoku.",
             style = PaperTypography.bodySmall,
             color = LocalSudokuColors.current.inkFaint
         )
@@ -782,64 +839,93 @@ private fun DailyTab(stats: ModeStatistics) {
 
 @Composable
 private fun SummaryGrid(stats: ModeStatistics) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ProfileStatTile(
-                label = "Puzzles completed",
-                value = stats.totalPuzzles.toString(),
-                modifier = Modifier.weight(1f)
-            )
-            ProfileStatTile(
-                label = "Lifetime score",
-                value = stats.lifetimeScore.toString(),
-                modifier = Modifier.weight(1f)
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ProfileStatTile(
-                label = "Highest score",
-                value = stats.highestScore.toString(),
-                modifier = Modifier.weight(1f)
-            )
-            ProfileStatTile(
-                label = "Average score",
-                value = stats.averageScore.toString(),
-                modifier = Modifier.weight(1f)
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ProfileStatTile(
-                label = "Perfect wins",
-                value = stats.perfectWins.toString(),
-                modifier = Modifier.weight(1f)
-            )
-            ProfileStatTile(
-                label = "Best time",
-                value = formatDifficultyTime(stats.bestTimeMillis),
-                modifier = Modifier.weight(1f)
-            )
+    ProfileMetricGrid(listOf(
+        "Puzzles completed" to formatHeaderPoints(stats.totalPuzzles),
+        "Lifetime score" to formatHeaderPoints(stats.lifetimeScore),
+        "Highest score" to formatHeaderPoints(stats.highestScore),
+        "Average score" to formatHeaderPoints(stats.averageScore),
+        "Perfect wins" to formatHeaderPoints(stats.perfectWins),
+        "Best time" to formatDifficultyTime(stats.bestTimeMillis)
+    )) { label, value, modifier ->
+        ProfileStatTile(label, value, modifier)
+    }
+}
+
+/**
+ * Two columns only when the selected font, font scale and longest number fit.
+ * Intrinsic row height aligns the numbers without imposing a fixed card height.
+ */
+@Composable
+private fun ProfileMetricGrid(
+    items: List<Pair<String, String>>,
+    content: @Composable (String, String, Modifier) -> Unit
+) {
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    // Match the largest numeric style, including bold header totals. Both the
+    // measurement and the tile below read this style, so the scaled size for the
+    // selected font stays in sync.
+    val numberStyle = profileMetricNumberStyle(PaperTypography, HandwrittenFamily)
+    val numberWidth = items.maxOfOrNull {
+        measurer.measure(it.second, numberStyle, softWrap = false).size.width
+    } ?: 0
+    val cellWidth = maxOf(132.dp * density.fontScale,
+        with(density) { numberWidth.toDp() } + 56.dp)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = profileGridColumns(maxWidth, cellWidth)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items.chunked(columns).forEach { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    row.forEach { (label, value) ->
+                        content(label, value, Modifier.weight(1f).fillMaxHeight())
+                    }
+                    if (row.size < columns) Spacer(Modifier.weight(1f))
+                }
+            }
         }
     }
 }
+
+/** UI sizing policy shared by the metric and achievement grids. */
+internal fun profileGridColumns(
+    availableWidth: Dp,
+    minimumCellWidth: Dp,
+    maximumColumns: Int = 2
+): Int = ((availableWidth + 10.dp) / (minimumCellWidth + 10.dp))
+    .toInt().coerceIn(1, maximumColumns)
+
+/**
+ * The single style for large profile numbers. Rendered and measured through the
+ * same function so the font's optical size can never drift between the tile and
+ * the column-width calculation. `letterSpacing` is reset because the original
+ * tile did not use the headline tracking on figures.
+ */
+internal fun profileMetricNumberStyle(
+    typography: Typography,
+    family: FontFamily
+): TextStyle = typography.headlineMedium.copy(
+    fontFamily = family,
+    letterSpacing = 0.sp,
+    fontFeatureSettings = "tnum"
+)
 
 @Composable
 private fun ProfileStatTile(label: String, value: String, modifier: Modifier = Modifier) {
     val colors = LocalSudokuColors.current
     PaperCard(
         modifier = modifier,
-        containerColor = colors.sageAccentSoft,
+        containerColor = if (label == "Lifetime score") colors.sageAccentSoft else colors.paperElevated,
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
         cornerRadius = 18.dp
     ) {
         Column {
             Text(
                 text = value,
-                fontFamily = HandwrittenFamily,
-                fontSize = 26.sp,
-                lineHeight = 29.sp,
-                color = colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                style = profileMetricNumberStyle(PaperTypography, HandwrittenFamily),
+                color = colors.ink
             )
             Spacer(Modifier.height(2.dp))
             Text(
@@ -892,11 +978,17 @@ private fun DifficultyStatsCard(
         contentPadding = PaddingValues(14.dp),
         cornerRadius = 20.dp
     ) {
-        Column {
+        Column(Modifier.animateContentSize()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { expanded = !expanded },
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClickLabel = if (expanded) "Collapse" else "Expand") {
+                        expanded = !expanded
+                    }
+                    .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+                    .heightIn(min = 48.dp)
+                    .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 DifficultyMark(difficulty, size = 40.dp)
@@ -934,52 +1026,15 @@ private fun DifficultyStatsCard(
                         color = colors.inkFaint
                     )
                 } else {
-                    Column(
-                        modifier = Modifier.animateContentSize(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            DifficultyMetric(
-                                label = "Puzzles",
-                                value = stats.puzzles.toString(),
-                                accent = accent,
-                                modifier = Modifier.weight(1f)
-                            )
-                            DifficultyMetric(
-                                label = "Total points",
-                                value = stats.totalScore.toString(),
-                                accent = accent,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            DifficultyMetric(
-                                label = "Average",
-                                value = stats.averageScore.toString(),
-                                accent = accent,
-                                modifier = Modifier.weight(1f)
-                            )
-                            DifficultyMetric(
-                                label = "Highest",
-                                value = stats.highestScore.toString(),
-                                accent = accent,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            DifficultyMetric(
-                                label = "Best time",
-                                value = formatDifficultyTime(stats.bestTimeMillis),
-                                accent = accent,
-                                modifier = Modifier.weight(1f)
-                            )
-                            DifficultyMetric(
-                                label = "Perfect wins",
-                                value = stats.perfectWins.toString(),
-                                accent = accent,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
+                    ProfileMetricGrid(listOf(
+                        "Puzzles" to formatHeaderPoints(stats.puzzles),
+                        "Total points" to formatHeaderPoints(stats.totalScore),
+                        "Average" to formatHeaderPoints(stats.averageScore),
+                        "Highest" to formatHeaderPoints(stats.highestScore),
+                        "Best time" to formatDifficultyTime(stats.bestTimeMillis),
+                        "Perfect wins" to formatHeaderPoints(stats.perfectWins)
+                    )) { label, value, modifier ->
+                        DifficultyMetric(label, value, accent, modifier)
                     }
                 }
             }
@@ -999,24 +1054,21 @@ private fun DifficultyMetric(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(accent.copy(alpha = 0.10f))
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 12.dp)
     ) {
         Column {
             Text(
                 text = value,
                 fontFamily = HandwrittenFamily,
-                fontSize = 22.sp,
-                lineHeight = 25.sp,
-                color = colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                fontSize = opticalSp(22f, OpticalTier.Display),
+                lineHeight = opticalSp(29f, OpticalTier.Display),
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                color = colors.ink
             )
             Text(
                 text = label,
                 style = PaperTypography.bodySmall,
-                color = colors.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                color = colors.inkSecondary
             )
         }
     }

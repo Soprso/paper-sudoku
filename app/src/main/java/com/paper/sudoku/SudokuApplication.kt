@@ -16,6 +16,7 @@ import com.paper.sudoku.data.preferences.SettingsRepository
 import com.paper.sudoku.data.preferences.sudokuSettingsDataStore
 import com.paper.sudoku.data.repository.AchievementsRepository
 import com.paper.sudoku.data.repository.GameRepository
+import com.paper.sudoku.data.repository.MiniRepository
 import com.paper.sudoku.data.repository.PuzzleRepository
 import com.paper.sudoku.data.repository.StatisticsRepository
 import com.paper.sudoku.domain.engine.SudokuGenerator
@@ -98,6 +99,7 @@ class SudokuApplication : Application() {
 
     val partitionManager: PartitionManager by lazy {
         PartitionManager(
+            miniRepository = miniRepository,
             database = database,
             settingsRepository = settingsRepository,
             partitionState = partitionState
@@ -113,12 +115,14 @@ class SudokuApplication : Application() {
         )
     }
 
+    val miniRepository by lazy { MiniRepository(this, partitionState) }
+
     val gameRepository: GameRepository by lazy {
         GameRepository(database = database, partitionState = partitionState)
     }
 
     val statisticsRepository: StatisticsRepository by lazy {
-        StatisticsRepository(database = database, partitionState = partitionState)
+        StatisticsRepository(database = database, partitionState = partitionState, miniRepository = miniRepository)
     }
 
     val achievementsRepository: AchievementsRepository by lazy {
@@ -136,6 +140,8 @@ class SudokuApplication : Application() {
 
     val cloudSyncRepository: CloudSyncRepository by lazy {
         CloudSyncRepository(
+            miniRepository = miniRepository,
+            achievementsRepository = achievementsRepository,
             database = database,
             settingsRepository = settingsRepository,
             statisticsRepository = statisticsRepository,

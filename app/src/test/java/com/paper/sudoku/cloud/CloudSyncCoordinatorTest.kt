@@ -3,6 +3,14 @@ package com.paper.sudoku.cloud
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.FirebaseFirestoreException.Code
+import com.paper.sudoku.data.cloud.CloudSyncPolicy
+import com.paper.sudoku.data.cloud.SyncOperationException
+import com.paper.sudoku.data.cloud.syncMiniPartition
+import com.paper.sudoku.data.cloud.serverRequest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.test.advanceTimeBy
 import com.paper.sudoku.data.cloud.AuthSession
 import com.paper.sudoku.data.cloud.CloudAccount
 import com.paper.sudoku.data.cloud.CloudSyncCoordinator
@@ -61,6 +69,117 @@ class CloudSyncCoordinatorTest {
     fun tearDown() {
         if (::coordinatorScope.isInitialized) coordinatorScope.cancel()
         database.close()
+    }
+
+    @Test
+    fun `Mini permission denial survives shared writes and retry requires server confirmation`() = runTest {
+        val auth = FakeAuth()
+        val engine = FakeEngine()
+        val coordinator = coordinator(auth, engine)
+        coordinator.start()
+        val denied = FirebaseFirestoreException("Missing or insufficient permissions.", Code.PERMISSION_DENIED)
+        val failure = syncMiniPartition {
+            serverRequest("Read Mini Sudoku (miniGames)") { throw denied }
+        }
+        assertEquals(denied, failure?.cause)
+        engine.failNext = failure
+        auth.setAccount(account("uid-1"))
+        advanceUntilIdle()
+        val message = CloudSyncPolicy.statusMessage(coordinator.state.value)
+        assertTrue(message, message.contains("miniGames") && message.contains("PERMISSION_DENIED"))
+        assertTrue(engine.syncedUids.isEmpty())
+        val ack = CompletableDeferred<Unit>()
+        engine.confirmation = ack
+        coordinator.retry()
+        runCurrent()
+        assertEquals(CloudSyncState.Synchronizing, coordinator.state.value)
+        ack.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(CloudSyncState.FullySynchronized, coordinator.state.value)
+        assertEquals(listOf("uid-1"), engine.syncedUids)
+    }
+
+    @Test
+    fun `rejected session refreshes only once and reports persistent authentication failure`() = runTest {
+        val auth = FakeAuth()
+        val engine = FakeEngine()
+        val coordinator = coordinator(auth, engine)
+        coordinator.start()
+        auth.reject = true
+        auth.setAccount(account("uid-1"))
+        advanceUntilIdle()
+        assertEquals(listOf(false, true), auth.checks)
+        assertTrue(coordinator.state.value is CloudSyncState.AuthenticationRequired)
+        assertTrue(engine.syncedUids.isEmpty())
+        auth.reject = false
+        engine.failNext = FirebaseFirestoreException("Expired", Code.UNAUTHENTICATED)
+        coordinator.retry()
+        advanceUntilIdle()
+        assertEquals(listOf(false, true, false, true), auth.checks)
+        assertEquals(listOf("uid-1"), engine.syncedUids)
+        assertEquals(CloudSyncState.FullySynchronized, coordinator.state.value)
+    }
+
+    @Test
+    fun `retry bypasses delayed autosave and transient outage recovers without network callback`() = runTest {
+        val auth = FakeAuth()
+        val engine = FakeEngine()
+        val coordinator = coordinator(auth, engine)
+        coordinator.start()
+        auth.setAccount(account("uid-1"))
+        runCurrent()
+        coordinator.requestSync()
+        assertEquals(CloudSyncState.Pending, coordinator.state.value)
+        engine.failNext = SyncOperationException("Write sessions",
+            FirebaseFirestoreException("Service unavailable", Code.UNAVAILABLE))
+        coordinator.retry()
+        runCurrent()
+        assertTrue(CloudSyncPolicy.statusMessage(coordinator.state.value).contains("UNAVAILABLE"))
+        advanceTimeBy(5001)
+        assertEquals(CloudSyncState.FullySynchronized, coordinator.state.value)
+        advanceUntilIdle()
+        assertEquals(listOf("uid-1", "uid-1"), engine.syncedUids)
+    }
+
+    @Test
+    fun `change during upload stays pending through disconnect and reconnect`() = runTest {
+        val auth = FakeAuth()
+        val engine = FakeEngine()
+        val connectivity = FakeConnectivity(true)
+        val coordinator = coordinator(auth, engine, connectivity)
+        val ack = CompletableDeferred<Unit>()
+        engine.confirmation = ack
+        coordinator.start()
+        auth.setAccount(account("uid-1"))
+        runCurrent()
+        connectivity.setOnline(false)
+        coordinator.requestSync()
+        ack.complete(Unit)
+        runCurrent()
+        assertEquals(CloudSyncState.OfflinePending, coordinator.state.value)
+        connectivity.setOnline(true)
+        advanceUntilIdle()
+        assertEquals(CloudSyncState.FullySynchronized, coordinator.state.value)
+        assertEquals(listOf("uid-1", "uid-1"), engine.syncedUids)
+    }
+
+    @Test
+    fun `missing UID never syncs guest and stale timers cannot retry for another account`() = runTest {
+        val auth = FakeAuth()
+        val engine = FakeEngine()
+        val coordinator = coordinator(auth, engine)
+        coordinator.start()
+        auth.setAccount(account(""))
+        runCurrent()
+        assertTrue(coordinator.state.value is CloudSyncState.AuthenticationRequired)
+        assertTrue(engine.syncedUids.isEmpty())
+        auth.setAccount(account("uid-a"))
+        runCurrent()
+        coordinator.requestSync()
+        auth.setAccount(account("uid-b"))
+        advanceUntilIdle()
+        assertEquals(listOf("uid-a", "uid-b"), engine.syncedUids)
+        assertEquals(CloudSyncState.FullySynchronized, coordinator.state.value)
     }
 
     @Test
@@ -283,6 +402,13 @@ class CloudSyncCoordinatorTest {
     )
 
     private class FakeAuth(initial: CloudAccount? = null) : AuthSession {
+        var reject = false
+        val checks = mutableListOf<Boolean>()
+        override suspend fun ensureAuthenticated(uid: String, refresh: Boolean) {
+            super.ensureAuthenticated(uid, refresh)
+            checks += refresh
+            if (reject) throw FirebaseFirestoreException("Expired", Code.UNAUTHENTICATED)
+        }
         private val account = MutableStateFlow(initial)
         override val currentAccount: StateFlow<CloudAccount?> = account
 
@@ -302,6 +428,7 @@ class CloudSyncCoordinatorTest {
         val syncedUids = mutableListOf<String>()
         val clearedUids = mutableListOf<String>()
         var failNext: Exception? = null
+        var confirmation: CompletableDeferred<Unit>? = null
 
         override suspend fun sync(
             uid: String,
@@ -313,6 +440,7 @@ class CloudSyncCoordinatorTest {
                 failNext = null
                 throw error
             }
+            confirmation?.await()
             syncedUids += uid
             return SyncOutcome(initialBackup = syncedUids.size == 1, restored = false)
         }

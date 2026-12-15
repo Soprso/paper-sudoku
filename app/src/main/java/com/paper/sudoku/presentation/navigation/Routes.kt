@@ -6,6 +6,9 @@ import java.time.LocalDate
 
 object Routes {
     const val HOME = "home"
+    // Navigation only: keep the Classic Room/cloud GameMode values unchanged.
+    const val MINI_MODE = "MINI"
+    const val MINI = "game?mode=$MINI_MODE"
     const val PROFILE = "profile"
     const val SETTINGS = "settings"
     const val HOW_TO_PLAY = "how_to_play"
@@ -14,7 +17,10 @@ object Routes {
     const val PUZZLE_COLLECTION = "puzzle_collection"
 
     const val GAME_PATTERN =
-        "game?mode={mode}&difficulty={difficulty}&level={level}&date={date}&replay={replay}&shop={shop}"
+        "game?mode={mode}&difficulty={difficulty}&level={level}&date={date}&replay={replay}&shop={shop}&miniBoard={miniBoard}&miniOwner={miniOwner}"
+
+    fun mini(boardKey: String, owner: String): String =
+        "$MINI&miniBoard=${android.net.Uri.encode(boardKey)}&miniOwner=${android.net.Uri.encode(owner)}"
 
     fun game(
         mode: GameMode,
