@@ -49,7 +49,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
-import com.paper.sudoku.domain.mini.MiniStatistics
+import com.paper.sudoku.domain.board.BoardStatistics
 import com.paper.sudoku.util.formatDuration
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -121,6 +121,7 @@ private val TabLabels = listOf(
     "Daily Challenge",
     "Achievements",
     "Mini Sudoku",
+    "16×16 Sudoku",
     "Puzzle Shop"
 )
 
@@ -284,14 +285,16 @@ private fun ProfileContent(
                 when (tab) {
                     1 -> DailyTab(stats.daily)
                     2 -> AchievementsTab(
+                        owner = account?.uid,
                         state = achievements,
                         fallbackScore = overview.totalScore,
                         rankScrollState = rankScrollState,
                         positionedRankOrdinal = positionedRankOrdinal,
                         onRankPositioned = { positionedRankOrdinal = it }
                     )
-                    3 -> MiniTab(stats.mini, achievements)
-                    4 -> ShopTab(stats.shop)
+                    3 -> NumberedBoardTab(stats.mini, achievements)
+                    4 -> NumberedBoardTab(stats.hex, achievements, hex = true)
+                    5 -> ShopTab(stats.shop)
                     else -> ClassicTab(stats.classic)
                 }
             }
@@ -740,7 +743,8 @@ private fun ClassicTab(stats: ModeStatistics) {
 }
 
 @Composable
-private fun MiniTab(stats: MiniStatistics, achievements: AchievementUiState?) {
+private fun NumberedBoardTab(stats: BoardStatistics, achievements: AchievementUiState?, hex: Boolean = false) {
+    val mode = if (hex) "16×16" else "Mini"
     val colors = LocalSudokuColors.current
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         val tracked = stats.results.size
@@ -763,9 +767,9 @@ private fun MiniTab(stats: MiniStatistics, achievements: AchievementUiState?) {
                 "Other figures cover puzzles tracked since the update.")
         }
         if (tracked == 0) {
-            EmptyNote("Play a Mini Sudoku to see your progress by difficulty.")
+            EmptyNote("Play a $mode Sudoku to see your progress by difficulty.")
         } else {
-            SectionLabel("Mini progress by difficulty")
+            SectionLabel("$mode progress by difficulty")
             PaperCard(Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("${finished * 100 / tracked}% complete · $finished of $tracked",
@@ -778,7 +782,8 @@ private fun MiniTab(stats: MiniStatistics, achievements: AchievementUiState?) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(difficulty.displayName, Modifier.weight(1f),
                                 style = PaperTypography.labelLarge, color = tint)
-                            Text("$completed / $played", style = PaperTypography.bodyMedium, color = colors.ink)
+                            val points = if (hex) " · ${formatHeaderPoints(stats.pointsByDifficulty[difficulty] ?: 0)} pts" else ""
+                            Text("$completed / $played$points", style = PaperTypography.bodyMedium, color = colors.ink)
                         }
                         LinearProgressIndicator(
                             progress = { completed.toFloat() / maxOf(1, played) },
@@ -789,7 +794,7 @@ private fun MiniTab(stats: MiniStatistics, achievements: AchievementUiState?) {
                 }
             }
         }
-        MiniBadges(achievements)
+        BoardBadges(achievements, hex)
     }
 }
 
@@ -830,7 +835,7 @@ private fun DailyTab(stats: ModeStatistics) {
         )
         Text(
             text = "Daily Challenges rotate through Easy, Medium and Hard. " +
-                "Diabolical is available in Classic and Mini Sudoku.",
+                "Diabolical is available in Classic, Mini and 16×16 Sudoku.",
             style = PaperTypography.bodySmall,
             color = LocalSudokuColors.current.inkFaint
         )

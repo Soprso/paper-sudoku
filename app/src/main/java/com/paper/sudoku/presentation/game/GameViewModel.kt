@@ -5,10 +5,13 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.paper.sudoku.data.preferences.SettingsRepository
+import com.paper.sudoku.data.retention.GameplayActivityTracker
 import com.paper.sudoku.data.repository.AchievementsRepository
 import com.paper.sudoku.data.repository.GameRepository
-import com.paper.sudoku.data.repository.MiniAttempt
+import com.paper.sudoku.data.repository.BoardAttempt
+import com.paper.sudoku.data.repository.BoardRepository
 import com.paper.sudoku.data.repository.MiniRepository
+import com.paper.sudoku.data.repository.HexRepository
 import com.paper.sudoku.data.partition.PartitionIds
 import com.paper.sudoku.domain.achievements.AchievementCategory
 import com.paper.sudoku.data.repository.PuzzleRepository
@@ -31,8 +34,8 @@ import com.paper.sudoku.domain.hints.HintSessionIdentity
 import com.paper.sudoku.domain.hints.SudokuHint
 import com.paper.sudoku.domain.hints.SudokuHintEngine
 import com.paper.sudoku.domain.hints.TemporaryHintState
-import com.paper.sudoku.domain.mini.MiniPosition
-import com.paper.sudoku.domain.mini.MiniSession
+import com.paper.sudoku.domain.board.BoardPosition
+import com.paper.sudoku.domain.board.BoardSession
 import com.paper.sudoku.domain.model.AppSettings
 import com.paper.sudoku.domain.model.BoardGeometry
 import com.paper.sudoku.domain.model.Difficulty
@@ -71,7 +74,7 @@ data class CompletionSummary(
     val finalScore: Int = 0,
     val baseScore: Int = 0,
     val difficultyMultiplier: Double = 1.0,
-    val mini: Boolean = false
+    val geometry: BoardGeometry = BoardGeometry.CLASSIC
 )
 
 /**
@@ -241,10 +244,14 @@ class GameViewModel(
      * Optional hook used to request a background cloud merge after a local
      * save. It is ignored when signed out and never blocks gameplay.
      */
-    private val onCloudSyncRequested: (Boolean) -> Unit = {},
-    private val miniRepository: MiniRepository? = null
+     private val onCloudSyncRequested: (Boolean) -> Unit = {},
+     miniRepository: MiniRepository? = null,
+     hexRepository: HexRepository? = null,
+     private val gameplayActivityTracker: GameplayActivityTracker? = null
 ) : ViewModel() {
 
+    private val boardRepository: BoardRepository? = hexRepository ?: miniRepository
+    private val routePrefix = if (hexRepository != null) "hex" else "mini"
     private val _state = MutableStateFlow(GameUiState())
     val state: StateFlow<GameUiState> = _state.asStateFlow()
 
@@ -272,9 +279,10 @@ class GameViewModel(
 
     private var storedGame: StoredGame? = null
     private var session: PlaySession? = null
-    private var miniAttempt: MiniAttempt? = null
-    private var miniRouteConsumed = false
-    private val geometry = if (miniRepository == null) BoardGeometry.CLASSIC else BoardGeometry.MINI
+    private var boardAttempt: BoardAttempt? = null
+    private var completionAnimationKey: String? = null
+    private var boardRouteConsumed = false
+    private val geometry = boardRepository?.geometry ?: BoardGeometry.CLASSIC
     private val hintEngine = SudokuHintEngine()
     /** Per-attempt free hints and rewarded-ad callbacks. */
     private val rewardedHintAllowance = RewardedHintAllowance()
@@ -303,6 +311,12 @@ class GameViewModel(
     private var saveFailureWarningShown = false
     private val replay: Boolean = savedStateHandle.get<Boolean>("replay") ?: false
     private val routeMode: GameMode = GameMode.fromStorage(savedStateHandle.get<String>("mode"))
+    private val activityMode = when {
+        hexRepository != null -> "HEX"
+        miniRepository != null -> "MINI"
+        routeMode == GameMode.DAILY -> "DAILY"
+        else -> "CLASSIC"
+    }
     private val routeDifficulty: Difficulty =
         Difficulty.fromStorage(savedStateHandle.get<String>("difficulty"))
     private val routeLevel: Int = (savedStateHandle.get<Int>("level") ?: 0).takeIf { it > 0 } ?: 1
@@ -343,13 +357,13 @@ class GameViewModel(
                 }
             }
         }
-        if (miniRepository == null) load()
+        if (boardRepository == null) load()
         else viewModelScope.launch {
-            miniRepository.active.collect {
+            boardRepository.active.collect {
                 loadJob?.cancel()
                 pauseTimer()
                 session = null
-                miniAttempt = null
+                boardAttempt = null
                 loadGame()
             }
         }
@@ -357,30 +371,30 @@ class GameViewModel(
 
     fun load() = loadGame()
 
-    private fun loadGame(restart: MiniAttempt? = null) {
+    private fun loadGame(restart: BoardAttempt? = null) {
         if (loadJob?.isActive == true) return
         loadJob = viewModelScope.launch {
-            if (miniRepository != null) _state.value = GameUiState(geometry = geometry)
+            if (boardRepository != null) _state.value = GameUiState(geometry = geometry)
             else _state.update { it.copy(isLoading = true, error = null) }
             try {
-                if (miniRepository != null) {
-                    val boardKey = if (miniRouteConsumed) null else
-                        (savedStateHandle.get<String>("miniActiveBoard") ?: savedStateHandle.get<String>("miniBoard"))
+                if (boardRepository != null) {
+                    val boardKey = if (boardRouteConsumed) null else
+                        (savedStateHandle.get<String>("${routePrefix}ActiveBoard") ?: savedStateHandle.get<String>("${routePrefix}Board"))
                             ?.takeIf { it.isNotBlank() }
-                    val owner = if (miniRouteConsumed) null else
-                        (savedStateHandle.get<String>("miniActiveOwner") ?: savedStateHandle.get<String>("miniOwner"))
+                    val owner = if (boardRouteConsumed) null else
+                        (savedStateHandle.get<String>("${routePrefix}ActiveOwner") ?: savedStateHandle.get<String>("${routePrefix}Owner"))
                             ?.takeIf { it.isNotBlank() }
                     val next = restart == null && boardKey == null &&
                         session?.currentStatus == GameStatus.COMPLETED
-                    val attempt = miniRepository.open(restart, boardKey = boardKey, next = next, expectedOwner = owner)
-                    miniRouteConsumed = true
-                    if (attempt.owner != miniRepository.active.value) return@launch
-                    savedStateHandle["miniActiveBoard"] = attempt.snapshot.puzzle.key
-                    savedStateHandle["miniActiveOwner"] = attempt.owner
+                    val attempt = boardRepository.open(restart, boardKey = boardKey, next = next, expectedOwner = owner)
+                    boardRouteConsumed = true
+                    if (attempt.owner != boardRepository.active.value) return@launch
+                    savedStateHandle["${routePrefix}ActiveBoard"] = attempt.snapshot.puzzle.key
+                    savedStateHandle["${routePrefix}ActiveOwner"] = attempt.owner
                     runCatching { achievementsRepository.initialize() }
-                    if (!isActive || attempt.owner != miniRepository.active.value) return@launch
-                    miniAttempt = attempt
-                    session = MiniSession(attempt.snapshot, settingsFlow.value.mistakeLimit,
+                    if (!isActive || attempt.owner != boardRepository.active.value) return@launch
+                    boardAttempt = attempt
+                    session = BoardSession(attempt.snapshot, settingsFlow.value.mistakeLimit,
                         settingsFlow.value.autoRemoveConflictingNotes)
                     baseElapsed = attempt.elapsed
                     _elapsedMillis.value = baseElapsed
@@ -388,9 +402,11 @@ class GameViewModel(
                     completionStarted = false
                     pendingPuzzleScoreEvent = null
                     rewardedHintAllowance.reset()
-                    _state.value = GameUiState(isLoading = false, geometry = geometry, difficulty = attempt.difficulty,
-                        showGameOverOverlay = attempt.snapshot.status == GameStatus.FAILED)
-                    syncBoard(boardLoadId = ++boardLoadCounter)
+                    // Publish readiness together with all cells, never an empty playable board.
+                    syncBoard(boardLoadId = ++boardLoadCounter, initial = GameUiState(
+                        isLoading = false, geometry = geometry, difficulty = attempt.difficulty,
+                        showGameOverOverlay = attempt.snapshot.status == GameStatus.FAILED
+                    ))
                     if (attempt.snapshot.status == GameStatus.IN_PROGRESS) startTimer()
                     if (attempt.owner != PartitionIds.GUEST) onCloudSyncRequested(false)
                     return@launch
@@ -418,6 +434,9 @@ class GameViewModel(
                 }
                 val stored = gameRepository.ensureSession(puzzle, mode, replay = replay)
                 storedGame = stored
+                if (stored.isNew && stored.snapshot.status == GameStatus.IN_PROGRESS) {
+                    gameplayActivityTracker?.record(activityMode)
+                }
                 baseElapsed = stored.elapsedMillis
                 _elapsedMillis.value = baseElapsed
                 val gameSession = SudokuGameSession(
@@ -518,7 +537,7 @@ class GameViewModel(
 
     fun onCellSelected(index: Int) {
         val current = _state.value
-        if (miniRepository != null && (current.hintDialog != null || current.isFinishing)) return
+        if (boardRepository != null && (current.hintDialog != null || current.isFinishing)) return
         if (current.paused || current.isLoading) return
         val game = session ?: return
         game.selectCell(index)
@@ -539,6 +558,7 @@ class GameViewModel(
     }
 
     fun onNumberPressed(digit: Int) {
+        if (digit !in geometry.digits) return
         val current = _state.value
         if (current.paused || current.isLoading || current.status != GameStatus.IN_PROGRESS) return
         val game = session ?: return
@@ -577,6 +597,7 @@ class GameViewModel(
             }
             emitCompletionWave(outcome)
         }
+        gameplayActivityTracker?.record(activityMode)
         handleOutcome(outcome, noteAction = current.pencilMode)
     }
 
@@ -592,6 +613,7 @@ class GameViewModel(
             return
         }
         _state.update { it.copy(highlightedNumber = 0) }
+        gameplayActivityTracker?.record(activityMode)
         handleOutcome(outcome)
     }
 
@@ -631,9 +653,11 @@ class GameViewModel(
         if (rewardedHintAllowance.requiresReward(current.hintsUsed)) {
             _state.update { it.copy(rewardedHintOffer = RewardedHintOfferState()) }
             _feedback.tryEmit(FeedbackEvent.SOFT)
+            gameplayActivityTracker?.record(activityMode)
             return
         }
         openHintConversation()
+        gameplayActivityTracker?.record(activityMode)
     }
 
     /** Opens the existing four-step hint conversation for the current board. */
@@ -797,7 +821,7 @@ class GameViewModel(
     /**
      * Applies a revealed elimination to the logical candidate state only.
      *
-     * The board and the player's pencil notes are untouched. Mini also retains
+     * The board and the player's pencil notes are untouched. Numbered boards also retain
      * the deduction across resumes, since it belongs to this exact attempt.
      * The hint counter is incremented here, exactly once, because this is the
      * moment the player explicitly accepts the deduction. Merely opening or
@@ -813,8 +837,8 @@ class GameViewModel(
             replaceWithFreshHint(board)
             return
         }
-        val outcome = if (board is MiniPosition) {
-            (session as MiniSession).eliminate(hint)
+        val outcome = if (board is BoardPosition) {
+            (session as BoardSession).eliminate(hint)
         } else {
             val classic = board as HintBoard
             val state = logicalStateFor(classic) ?: return
@@ -868,7 +892,7 @@ class GameViewModel(
 
     /** Runs the engine against the current board and logical eliminations. */
     private fun findHintFor(board: HintPosition): HintResult =
-        if (board is MiniPosition) (session as MiniSession).hint()
+        if (board is BoardPosition) (session as BoardSession).hint()
         else hintEngine.findHint(
             board = board as HintBoard,
             eliminatedCandidates = logicalEliminations(board),
@@ -911,7 +935,7 @@ class GameViewModel(
      * never as the source of a deduction.
      */
     private fun currentHintBoard(): HintPosition? {
-        (session as? MiniSession)?.let { return it.position() }
+        (session as? BoardSession)?.let { return it.position() }
         val game = session as? SudokuGameSession ?: return null
         val snapshot = game.snapshot()
         val givens = (0 until 81).filter { game.puzzle.isGiven(it) }.toSet()
@@ -1012,9 +1036,9 @@ class GameViewModel(
     }
 
     fun onExit() {
-        if (miniRepository != null) {
+        if (boardRepository != null) {
             pauseTimer()
-            saveMini()
+            saveBoard()
             return
         }
         temporaryHintState = null
@@ -1078,7 +1102,7 @@ class GameViewModel(
     }
 
     fun restart() {
-        miniAttempt?.let { return loadGame(it) }
+        boardAttempt?.let { return loadGame(it) }
         val stored = storedGame ?: return
         viewModelScope.launch {
             try {
@@ -1129,14 +1153,14 @@ class GameViewModel(
         ) {
             return
         }
-        val puzzleKey = miniAttempt?.id ?: storedGame?.entity?.sessionKey ?: return
+        val puzzleKey = boardAttempt?.id ?: storedGame?.entity?.sessionKey ?: return
         // One entry can finish at most one row, one column and one subgrid.
         // Keep them in a single event so the UI can merge overlapping cells.
         _lineCompletionEvents.tryEmit(
             LineCompletionEvent(
                 puzzleKey = puzzleKey,
                 geometry = geometry,
-                celebrateBoard = outcome.completed && geometry == BoardGeometry.MINI,
+                celebrateBoard = outcome.completed,
                 row = outcome.completedRows.firstOrNull(),
                 column = outcome.completedColumns.firstOrNull(),
                 subgrid = outcome.completedSubgrids.firstOrNull(),
@@ -1144,7 +1168,7 @@ class GameViewModel(
                     it.type == ScoreEventType.ROW_COMPLETION ||
                         it.type == ScoreEventType.COLUMN_COMPLETION ||
                         it.type == ScoreEventType.SUBGRID_COMPLETION ||
-                        (geometry == BoardGeometry.MINI && it.type == ScoreEventType.PUZZLE_COMPLETION)
+                        (geometry != BoardGeometry.CLASSIC && it.type == ScoreEventType.PUZZLE_COMPLETION)
                 }
             )
         )
@@ -1156,7 +1180,7 @@ class GameViewModel(
         hintAction: Boolean = false
     ) {
         syncBoard()
-        if (miniRepository != null && !hintAction) {
+        if (boardRepository != null && !hintAction) {
             dismissedHint = null
             _state.update { it.copy(hintDialog = null, hintHighlight = null) }
         }
@@ -1185,7 +1209,7 @@ class GameViewModel(
                 )
             }
             _feedback.tryEmit(FeedbackEvent.ERROR)
-            if (miniRepository != null) saveMini() else viewModelScope.launch { persistNow() }
+            if (boardRepository != null) saveBoard() else viewModelScope.launch { persistNow() }
             return
         }
         when {
@@ -1193,14 +1217,14 @@ class GameViewModel(
             noteAction || hintAction -> _feedback.tryEmit(FeedbackEvent.SOFT)
             else -> _feedback.tryEmit(FeedbackEvent.TAP)
         }
-        if (miniRepository != null) saveMini() else saveSignal.tryEmit(Unit)
+        if (boardRepository != null) saveBoard() else saveSignal.tryEmit(Unit)
     }
 
     // Enqueue the immutable snapshot before navigation can clear this VM.
-    private fun saveMini() {
-        val repository = miniRepository ?: return
-        val attempt = miniAttempt ?: return
-        val snapshot = (session as? MiniSession)?.snapshot() ?: return
+    private fun saveBoard() {
+        val repository = boardRepository ?: return
+        val attempt = boardAttempt ?: return
+        val snapshot = (session as? BoardSession)?.snapshot() ?: return
         val elapsed = currentElapsed()
         applicationScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
@@ -1212,10 +1236,11 @@ class GameViewModel(
                     val pending = runCatching {
                         achievementsRepository.evaluate(expectedOwner = attempt.owner).pendingNotifications
                     }.getOrDefault(emptyList())
-                    val badge = pending.firstOrNull { it.definition.category == AchievementCategory.MINI }
+                    val category = if (geometry == BoardGeometry.HEX) AchievementCategory.HEX else AchievementCategory.MINI
+                    val badge = pending.firstOrNull { it.definition.category == category }
                         ?: pending.firstOrNull()
                     if (badge != null) viewModelScope.launch {
-                        if (miniAttempt?.id == attempt.id && repository.active.value == attempt.owner) {
+                        if (boardAttempt?.id == attempt.id && repository.active.value == attempt.owner) {
                             _state.update { it.copy(achievementUnlock = badge) }
                         }
                     }
@@ -1229,18 +1254,22 @@ class GameViewModel(
         }
     }
 
-    fun finishMiniAnimation(attemptId: String) {
-        if (miniAttempt?.id != attemptId || !_state.value.isFinishing) return
+    fun finishBoardAnimation(animationKey: String) {
+        if (completionAnimationKey != animationKey || !_state.value.isFinishing) return
         _state.update { it.copy(isFinishing = false, showCompletionOverlay = true, isReview = true) }
     }
+
+    /** Compatibility name for the existing numbered-board call sites. */
+    fun finishMiniAnimation(attemptId: String) = finishBoardAnimation(attemptId)
 
     private fun finishCompleted() {
         if (completionStarted) return
         completionStarted = true
         temporaryHintState = null
-        miniAttempt?.let { attempt ->
+        boardAttempt?.let { attempt ->
+            completionAnimationKey = attempt.id
             pauseTimer()
-            saveMini()
+            saveBoard()
             val duration = currentElapsed()
             _state.update {
                 it.copy(isFinishing = true, hintDialog = null, hintHighlight = null,
@@ -1249,13 +1278,13 @@ class GameViewModel(
                         difficulty = it.difficulty,
                         mistakes = it.mistakes,
                         hintsUsed = it.hintsUsed,
-                        isPersonalBest = attempt.previousBest?.let { best -> duration < best } ?: true,
-                        bestMillis = minOf(duration, attempt.previousBest ?: duration),
+                        isPersonalBest = !attempt.replay && (attempt.previousBest?.let { best -> duration < best } ?: true),
+                        bestMillis = if (attempt.replay) attempt.previousBest else minOf(duration, attempt.previousBest ?: duration),
                         nextLevel = null,
                         isDaily = false,
                         finalScore = it.currentScore,
                         baseScore = it.currentScore,
-                        mini = true
+                        geometry = geometry
                     )
                 )
             }
@@ -1269,6 +1298,7 @@ class GameViewModel(
         val stored = storedGame ?: return
         val game = session as? SudokuGameSession ?: return
         pauseTimer()
+        completionAnimationKey = stored.entity.sessionKey
         val snapshot = game.snapshot()
         val duration = currentElapsed()
         val baseScore = game.currentScore
@@ -1314,11 +1344,11 @@ class GameViewModel(
                 )
                 _state.update {
                     it.copy(
-                        isFinishing = false,
+                        isFinishing = true,
                         status = GameStatus.COMPLETED,
-                        isReview = true,
+                        isReview = false,
                         completion = summary,
-                        showCompletionOverlay = true,
+                        showCompletionOverlay = false,
                         paused = false,
                         canUndo = false,
                         hintDialog = null,
@@ -1339,6 +1369,13 @@ class GameViewModel(
                 // A completed puzzle changes scores, levels, streaks and
                 // achievements, so back it up promptly when signed in.
                 onCloudSyncRequested(true)
+                // The shared completion wave normally advances the screen
+                // sooner. This is only a safety net for a paused/recreated
+                // collector and does not act as the startup/completion timer.
+                viewModelScope.launch {
+                    delay(6500)
+                    finishBoardAnimation(stored.entity.sessionKey)
+                }
             } catch (error: Exception) {
                 completionStarted = false
                 _state.update {
@@ -1360,7 +1397,7 @@ class GameViewModel(
      * reveal sound) plays for exactly this load. Move-by-move and
      * completion syncs pass no id and never retrigger it.
      */
-    private fun syncBoard(boardLoadId: Int? = null) {
+    private fun syncBoard(boardLoadId: Int? = null, initial: GameUiState? = null) {
         val game = session ?: return
         val snapshot = game.snapshot()
         val errors = game.incorrectIndices()
@@ -1368,7 +1405,7 @@ class GameViewModel(
         val cells = geometry.indices.map { snapshot.cell(it) }
         val completed = geometry.digits.filter { game.isNumberComplete(it) }.toSet()
         _state.update {
-            it.copy(
+            (initial ?: it).copy(
                 cells = cells,
                 selectedIndex = game.selectedIndex,
                 mistakes = snapshot.mistakes,
@@ -1386,7 +1423,7 @@ class GameViewModel(
     }
 
     private suspend fun persistNow() {
-        if (miniRepository != null) return saveMini()
+        if (boardRepository != null) return saveBoard()
         val stored = storedGame ?: return
         val game = session as? SudokuGameSession ?: return
         if (game.currentStatus != GameStatus.IN_PROGRESS &&

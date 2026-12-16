@@ -29,13 +29,6 @@ data class SudokuPuzzle(
     fun solutionAt(index: Int): Int = solution[index]
 }
 
-data class GeneratedPuzzle(
-    val initial: SudokuBoard,
-    val solution: SudokuBoard,
-    val difficulty: Difficulty,
-    val classifiedDifficulty: Difficulty?
-)
-
 data class SudokuCell(
     val row: Int,
     val col: Int,

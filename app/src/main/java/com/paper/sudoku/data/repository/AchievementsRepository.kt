@@ -8,6 +8,7 @@ import com.paper.sudoku.domain.achievements.AchievementEvaluator
 import com.paper.sudoku.domain.achievements.AchievementSnapshot
 import com.paper.sudoku.domain.achievements.AchievementUiState
 import com.paper.sudoku.domain.achievements.RankProgress
+import com.paper.sudoku.domain.championship.displayedLifetime
 import com.paper.sudoku.domain.model.Difficulty
 import com.paper.sudoku.domain.model.StatisticsOverview
 import kotlinx.coroutines.flow.first
@@ -19,8 +20,8 @@ import java.time.LocalDate
  * Evaluates player rank and achievement badges from the existing completion
  * records and statistics aggregate.
  *
- * Rank and score milestones read [StatisticsOverview.totalScore], the same
- * aggregate the Profile page already displays. Nothing here writes, recalculates
+ * Rank and score milestones use the gameplay baseline plus the owner's separate
+ * confirmed credit projection. Nothing here writes, recalculates
  * or awards score. Unlock IDs and pending notifications live in DataStore, which
  * keeps unlocking idempotent without a database migration.
  */
@@ -28,7 +29,8 @@ class AchievementsRepository(
     private val database: AppDatabase,
     private val statisticsRepository: StatisticsRepository,
     private val settingsRepository: SettingsRepository,
-    private val partitionState: PartitionState = PartitionState.readyGuest()
+    private val partitionState: PartitionState = PartitionState.readyGuest(),
+    private val credits: suspend (String, Boolean) -> Long = { _, _ -> 0L }
 ) {
     private val completedDao = database.completedGameDao()
 
@@ -46,12 +48,14 @@ class AchievementsRepository(
     }
 
     suspend fun evaluate(today: LocalDate = LocalDate.now(), notify: Boolean = true,
-                         expectedOwner: String? = null): AchievementUiState =
+                         expectedOwner: String? = null, refreshCredits: Boolean = false): AchievementUiState =
         evaluationMutex.withLock {
             partitionState.awaitReady()
             val owner = partitionState.current
             check(expectedOwner == null || expectedOwner == owner)
-            val overview = statisticsRepository.overview(today)
+            val gameplay = statisticsRepository.overview(today)
+            val overview = gameplay.copy(totalScore = displayedLifetime(gameplay.totalScore.toLong(),
+                credits(owner, refreshCredits || expectedOwner != null)))
             val games = completedDao.getAllForOwner(owner)
             check(partitionState.current == owner)
             val snapshot = buildSnapshot(overview, games)
@@ -88,6 +92,7 @@ class AchievementsRepository(
 
         return AchievementSnapshot(
             mini = overview.mini,
+            hex = overview.hex,
             lifetimeScore = overview.totalScore,
             distinctPuzzles = games.map { puzzleKey(it) }.toSet().size,
             currentStreak = overview.currentStreak,

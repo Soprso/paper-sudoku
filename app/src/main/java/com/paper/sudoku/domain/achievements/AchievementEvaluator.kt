@@ -13,13 +13,19 @@ object AchievementEvaluator {
         snapshot: AchievementSnapshot,
         previouslyUnlocked: Set<String> = emptySet()
     ): List<AchievementProgress> {
-        val mini = with(snapshot.mini) {
+        fun mode(stats: com.paper.sudoku.domain.board.BoardStatistics) = with(stats) {
             AchievementSnapshot(distinctPuzzles = completed, currentStreak = currentStreak,
                 longestStreak = longestStreak, bestTimeMillis = best, flawlessPuzzles = flawless,
                 noHintPuzzles = noHints, perfectPuzzles = perfectRun, difficultyCounts = completedByDifficulty)
         }
+        val mini = mode(snapshot.mini)
+        val hex = mode(snapshot.hex)
         return AchievementCatalog.all.map { definition ->
-            progress(definition, if (definition.category == AchievementCategory.MINI) mini else snapshot,
+            progress(definition, when (definition.category) {
+                AchievementCategory.MINI -> mini
+                AchievementCategory.HEX -> hex
+                else -> snapshot
+            },
                 previouslyUnlocked)
         }
     }

@@ -4,8 +4,7 @@ rules_version = '2';
 // Paper Sudoku — Cloud Firestore security rules (AUDITED PROPOSAL — NOT DEPLOYED)
 // =============================================================================
 // Scope:
-//   Only the optional Google backup feature writes here. Each user can read and
-//   write only their own `users/{uid}` tree. No collection is world-readable.
+//   Private backup and opt-in Global. Only participants can read globalPlayers.
 //
 // This file is intentionally inert until it is published in the Firebase
 // Console (Firestore → Rules) or with `firebase deploy --only firestore:rules`.
@@ -25,6 +24,7 @@ rules_version = '2';
 //   users/{uid}/completedGames/{hash}    one document per completed sessionKey
 //   users/{uid}/sessions/{hash}          live/failed sessions only
 //   users/{uid}/miniGames/{hash}         one Mini puzzle or frozen legacy totals
+//   users/{uid}/hexGames/{hash}          one 16×16 puzzle (0, 1–9, A–G)
 //
 // `{hash}` is the lowercase hex SHA-256 of `sessionKey` (64 characters).
 // =============================================================================
@@ -38,6 +38,83 @@ service cloud.firestore {
     // declared below.
     match /{document=**} {
       allow read, write: if false;
+    }
+
+    // Championship is server-only, including drafts, clocks, standings and
+    // ledger entries. A trusted host must project participant-safe responses.
+    match /championships/{path=**} {
+      allow read, write: if false;
+    }
+    match /users/{uid}/championship/{path=**} {
+      allow read, write: if false;
+    }
+    match /users/{uid}/championshipSummary/current {
+      allow get: if googlePlayer() && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+
+    // Server-created, one document per Saturday. These are not part of the
+    // owner-writable achievement map or the owner's Global publication.
+    match /users/{uid}/championshipMedals/{event} {
+      allow read: if googlePlayer() && request.auth.uid == uid;
+      allow write: if false;
+    }
+    match /globalMedals/{id}/events/{event} {
+      allow read: if googlePlayer() && exists(membership()) && exists(publicEntry(id));
+      allow write: if false;
+    }
+
+    function googlePlayer() {
+      return request.auth != null && request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
+    function membership() {
+      return /databases/$(database)/documents/users/$(request.auth.uid)/global/member;
+    }
+
+    function publicEntry(id) {
+      return /databases/$(database)/documents/globalPlayers/$(id);
+    }
+
+    function leaderboardTotal(uid, gameplay) {
+      let summary = /databases/$(database)/documents/users/$(uid)/championshipSummary/current;
+      let total = gameplay + (exists(summary) ? get(summary).data.total : 0);
+      return total > 2147483647 ? 2147483647 : total;
+    }
+
+    function validPublication(id) {
+      let uid = request.auth.uid;
+      let member = getAfter(membership()).data;
+      let entry = request.resource.data;
+      let stats = getAfter(/databases/$(database)/documents/users/$(uid)/meta/statistics).data;
+      let earned = getAfter(/databases/$(database)/documents/users/$(uid)/achievements/main).data.unlocked;
+      return member.id == id && entry.keys().hasOnly(['name', 'score', 'badges'])
+        && entry.name == member.name
+        && entry.score is int && entry.score >= 0 && entry.score <= 2147483647
+        && stats.totalScore is int && stats.totalScore >= 0 && stats.totalScore <= 2147483647
+        && entry.score == leaderboardTotal(uid, stats.totalScore)
+        && entry.badges is list && entry.badges.size() <= 100
+        && entry.badges.toSet().size() == entry.badges.size()
+        && entry.badges.hasOnly(earned.keys())
+        && entry.badges.hasOnly([
+          'score_1000','score_10000','score_50000','score_100000','score_250000','score_500000','score_1000000',
+          'puzzles_1','puzzles_10','puzzles_50','puzzles_100','puzzles_250','puzzles_500',
+          'streak_3','streak_7','streak_14','streak_30','streak_60','streak_100',
+          'speed_10','speed_5','speed_3','precision_flawless','precision_no_hints','precision_perfect',
+          'precision_consistent','mastery_easy','mastery_medium','mastery_hard','mastery_diabolical',
+          'mini_solves_1','mini_solves_5','mini_solves_10','mini_solves_25','mini_solves_50','mini_solves_100',
+          'mini_easy','mini_medium','mini_hard','mini_diabolical','mini_flawless','mini_no_hints',
+          'mini_speed','mini_perfect_run','mini_days_3','mini_days_7','mini_days_14',
+          'hex_solves_1','hex_solves_5','hex_solves_25','hex_solves_100','hex_easy','hex_medium',
+          'hex_hard','hex_diabolical','hex_flawless','hex_no_hints'
+        ]);
+    }
+
+    match /globalPlayers/{id} {
+      allow read: if googlePlayer() && exists(membership());
+      allow create: if googlePlayer() && validPublication(id);
+      allow update: if googlePlayer() && get(membership()).data.id == id && validPublication(id);
+      allow delete: if googlePlayer() && get(membership()).data.id == id && !existsAfter(membership());
     }
 
     match /users/{uid} {
@@ -310,7 +387,8 @@ service cloud.firestore {
             'updatedAt'
           ])
           && request.resource.data.schemaVersion == 1
-          && request.resource.data.totalScore is number
+          && request.resource.data.totalScore is int
+          && request.resource.data.totalScore >= 0 && request.resource.data.totalScore <= 2147483647
           && request.resource.data.totalCompleted is number
           && request.resource.data.totalGamesPlayed is number
           && request.resource.data.winRatePercent is number
@@ -336,6 +414,22 @@ service cloud.firestore {
       allow read: if owner();
       allow create, update: if owner() && rootShape() && noPurchaseKeys();
       allow delete: if false;
+
+      // Immutable binding. Join and leave must each change both documents atomically.
+      match /global/member {
+        allow read: if owner();
+        allow create: if owner() && request.resource.data.keys().hasOnly(['id', 'name'])
+          && request.resource.data.id is string && request.resource.data.id.matches('[A-Za-z0-9]{20}')
+          && request.resource.data.id != uid
+          && request.resource.data.name is string && request.resource.data.name != uid
+          && request.resource.data.name.matches("[\\p{L}\\p{M}\\p{N} '_-]{1,24}")
+          && request.resource.data.name.matches('.*[^ ].*')
+          && !exists(publicEntry(request.resource.data.id))
+          // The Admin publisher reserves a medal-bearing ID permanently.
+          && !exists(/databases/$(database)/documents/globalMedals/$(request.resource.data.id))
+          && existsAfter(publicEntry(request.resource.data.id));
+        allow delete: if owner() && !existsAfter(publicEntry(resource.data.id));
+      }
 
       // ---------------------------------------------------------------------
       // Completion history: one document per sessionKey hash.
@@ -376,6 +470,19 @@ service cloud.firestore {
           && request.resource.data.schemaVersion == 1
           && request.resource.data.key is string
           && request.resource.data.key.matches('([0-6]{36}|legacy:[a-f0-9-]{36})')
+          && request.resource.data.updatedAt is int && request.resource.data.updatedAt >= 0
+          && request.resource.data.payload is string && request.resource.data.payload.size() <= 65536
+          && noPurchaseKeys();
+      }
+
+      match /hexGames/{documentId} {
+        allow read: if owner();
+        allow delete: if owner();
+        allow create, update: if owner() && documentIdIsHash(documentId)
+          && request.resource.data.keys().hasOnly(['key', 'updatedAt', 'payload', 'schemaVersion'])
+          && request.resource.data.schemaVersion == 1
+          && request.resource.data.key is string
+          && request.resource.data.key.matches('[0-9A-G]{256}')
           && request.resource.data.updatedAt is int && request.resource.data.updatedAt >= 0
           && request.resource.data.payload is string && request.resource.data.payload.size() <= 65536
           && noPurchaseKeys();

@@ -1,7 +1,19 @@
 package com.paper.sudoku.domain.model
 
+private const val SYMBOLS = "0123456789ABCDEFG"
+
 enum class BoardGeometry(val boxHeight: Int, val boxWidth: Int) {
-    CLASSIC(3, 3), MINI(2, 3);
+    CLASSIC(3, 3), MINI(2, 3), HEX(4, 4);
+
+    fun symbol(value: Int): String {
+        require(value in 0..size)
+        return SYMBOLS[value].toString()
+    }
+
+    fun encode(values: Iterable<Int>) = values.joinToString("") { symbol(it) }
+    fun decode(text: String) = text.map { char ->
+        SYMBOLS.indexOf(char).also { require(it in 0..size) }
+    }
 
     val size = boxHeight * boxWidth
     val across = size / boxWidth

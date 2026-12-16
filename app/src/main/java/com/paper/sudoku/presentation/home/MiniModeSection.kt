@@ -2,6 +2,8 @@ package com.paper.sudoku.presentation.home
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,8 +36,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.paper.sudoku.data.repository.MiniBoardEntry
-import com.paper.sudoku.data.repository.MiniBoardHistory
+import com.paper.sudoku.data.repository.BoardEntry
+import com.paper.sudoku.data.repository.BoardHistory
 import com.paper.sudoku.domain.model.GameStatus
 import com.paper.sudoku.presentation.components.PaperCard
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
@@ -43,24 +45,37 @@ import com.paper.sudoku.presentation.theme.PaperTypography
 import com.paper.sudoku.presentation.theme.difficultyColor
 
 /** Exactly the Classic grid's two weights, 12dp gutter and intrinsic sizing.
- * The second slot deliberately has no surface, label or interaction. */
+ */
 @Composable
-internal fun MiniModeSection(
-    history: MiniBoardHistory?,
+internal fun NumberedModesSection(
+    hexHistory: BoardHistory?,
+    onChooseHex: (BoardEntry) -> Unit,
+    onExpandHex: () -> Unit,
+    history: BoardHistory?,
     onPlay: () -> Unit,
-    onChooseBoard: (MiniBoardEntry) -> Unit,
+    onChooseBoard: (BoardEntry) -> Unit,
     onAcknowledge: () -> Unit
 ) {
+    var hexExpanded by rememberSaveable(hexHistory?.owner) { mutableStateOf(false) }
     var expanded by rememberSaveable(history?.owner) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        MiniModeCard(history, expanded, onPlay, {
+        NumberedModeCard(history, expanded, onPlay, {
             expanded = true
             onAcknowledge()
         }, Modifier.weight(1f).fillMaxHeight())
-        Spacer(Modifier.weight(1f).testTag("future-mode-space"))
+        NumberedModeCard(hexHistory, hexExpanded, { hexHistory?.current?.let(onChooseHex) }, {
+            hexExpanded = true
+            onExpandHex()
+        }, Modifier.weight(1f).fillMaxHeight(), hex = true)
+    }
+    if (hexExpanded && hexHistory != null) {
+        BoardPicker(hexHistory, onDismiss = { hexExpanded = false }, onSelect = {
+            hexExpanded = false
+            onChooseHex(it)
+        }, hex = true)
     }
     if (expanded && history != null) {
-        MiniBoardPicker(history, onDismiss = { expanded = false }, onSelect = {
+        BoardPicker(history, onDismiss = { expanded = false }, onSelect = {
             expanded = false
             onChooseBoard(it)
         })
@@ -68,20 +83,22 @@ internal fun MiniModeSection(
 }
 
 @Composable
-private fun MiniModeCard(
-    history: MiniBoardHistory?,
+private fun NumberedModeCard(
+    history: BoardHistory?,
     expanded: Boolean,
     onPlay: () -> Unit,
     onExpand: () -> Unit,
-    modifier: Modifier
+    modifier: Modifier,
+    hex: Boolean = false
 ) {
+    val title = if (hex) "16×16 Sudoku" else "Mini Sudoku"
     val colors = LocalSudokuColors.current
-    val tint = colors.sageAccent
+    val tint = colors.ink
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.985f else 1f, tween(120), label = "mini-card-scale")
     PaperCard(
-        modifier = modifier.testTag("mini-mode-card").scale(scale)
+        modifier = modifier.testTag(if (hex) "hex-mode-card" else "mini-mode-card").scale(scale)
             .clickable(enabled = history != null, interactionSource = source, indication = null,
                 role = Role.Button, onClick = onPlay)
             .border(1.dp, tint.copy(alpha = 0.20f), RoundedCornerShape(22.dp)),
@@ -94,9 +111,9 @@ private fun MiniModeCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    MiniPreview()
-                    Text("Mini Sudoku", style = PaperTypography.titleMedium, color = tint)
-                    Text("6 × 6 · Digits 1–6", style = PaperTypography.bodySmall, color = colors.inkSecondary)
+                    if (hex) HexPreview() else MiniPreview()
+                    Text(title, style = PaperTypography.titleMedium, color = tint)
+                    Text(if (hex) "4 × 4 boxes · 1–9, A–G" else "6 × 6 · Digits 1–6", style = PaperTypography.bodySmall, color = colors.inkSecondary)
                     Text(history?.let { "${it.completed} completed" } ?: "Loading progress…",
                         style = PaperTypography.bodySmall, color = colors.inkSecondary)
                 }
@@ -126,7 +143,7 @@ private fun MiniModeCard(
                             .background(tint.copy(alpha = 0.12f))
                             .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
                     ) {
-                        Icon(Icons.Outlined.KeyboardArrowDown, "Expand Mini Sudoku board progress",
+                        Icon(Icons.Outlined.KeyboardArrowDown, "Expand $title board progress",
                             tint = tint, modifier = Modifier.size(26.dp))
                     }
                 }
@@ -156,25 +173,26 @@ private fun NewRibbon(modifier: Modifier) {
 }
 
 @Composable
-private fun MiniBoardPicker(
-    history: MiniBoardHistory,
+private fun BoardPicker(
+    history: BoardHistory,
     onDismiss: () -> Unit,
-    onSelect: (MiniBoardEntry) -> Unit
+    onSelect: (BoardEntry) -> Unit,
+    hex: Boolean = false
 ) {
     val colors = LocalSudokuColors.current
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         PaperCard(Modifier.fillMaxWidth().padding(horizontal = 20.dp), contentPadding = PaddingValues(20.dp)) {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    MiniPreview(Modifier.size(46.dp))
+                    if (hex) HexPreview() else MiniPreview(Modifier.size(46.dp))
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Mini Sudoku boards", style = PaperTypography.titleLarge, color = colors.sageAccent)
+                        Text(if (hex) "16×16 Sudoku boards" else "Mini Sudoku boards", style = PaperTypography.titleLarge, color = colors.sageAccent)
                         Text("${history.completed} completed · One collection",
                             style = PaperTypography.bodySmall, color = colors.inkSecondary)
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(44.dp)) {
-                        Icon(Icons.Outlined.Close, "Close Mini board progress", tint = colors.inkSecondary)
+                        Icon(Icons.Outlined.Close, if (hex) "Close 16×16 board progress" else "Close Mini board progress", tint = colors.inkSecondary)
                     }
                 }
                 if (history.legacyCompleted > 0) {
@@ -187,7 +205,7 @@ private fun MiniBoardPicker(
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 390.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items((history.boards + history.next).asReversed(), key = { it.key }) { board ->
-                        MiniBoardRow(board) { onSelect(board) }
+                        BoardRow(board) { onSelect(board) }
                     }
                 }
             }
@@ -196,7 +214,7 @@ private fun MiniBoardPicker(
 }
 
 @Composable
-private fun MiniBoardRow(board: MiniBoardEntry, onSelect: () -> Unit) {
+private fun BoardRow(board: BoardEntry, onSelect: () -> Unit) {
     val colors = LocalSudokuColors.current
     val tint = difficultyColor(board.difficulty)
     val completed = board.status == GameStatus.COMPLETED
@@ -229,5 +247,21 @@ private fun MiniBoardRow(board: MiniBoardEntry, onSelect: () -> Unit) {
             Text("$it points${if (completed) " · Replay does not add points" else " so far"}",
                 style = PaperTypography.labelSmall, color = colors.inkSecondary)
         }
+    }
+}
+
+@Composable
+private fun HexPreview() {
+    val colors = LocalSudokuColors.current
+    Box(Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)).background(colors.paperSecondary)) {
+        Canvas(Modifier.matchParentSize()) {
+            for (i in 0..4) {
+                val pos = size.width * i / 4
+                drawLine(colors.lineThin, Offset(pos, 0f), Offset(pos, size.height), 0.8.dp.toPx())
+                drawLine(colors.lineThin, Offset(0f, pos), Offset(size.width, pos), 0.8.dp.toPx())
+            }
+        }
+        Text("A–G", Modifier.align(Alignment.Center).background(colors.paperSecondary),
+            color = colors.sageAccent, style = PaperTypography.labelLarge)
     }
 }

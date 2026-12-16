@@ -14,9 +14,12 @@ import com.paper.sudoku.data.partition.PartitionManager
 import com.paper.sudoku.data.partition.PartitionState
 import com.paper.sudoku.data.preferences.SettingsRepository
 import com.paper.sudoku.data.preferences.sudokuSettingsDataStore
+import com.paper.sudoku.data.retention.GameplayActivityTracker
+import com.paper.sudoku.data.retention.ReminderScheduler
 import com.paper.sudoku.data.repository.AchievementsRepository
 import com.paper.sudoku.data.repository.GameRepository
 import com.paper.sudoku.data.repository.MiniRepository
+import com.paper.sudoku.data.repository.HexRepository
 import com.paper.sudoku.data.repository.PuzzleRepository
 import com.paper.sudoku.data.repository.StatisticsRepository
 import com.paper.sudoku.domain.engine.SudokuGenerator
@@ -29,6 +32,12 @@ class SudokuApplication : Application() {
 
     /** Outlives individual screens so a final save is never lost on navigation. */
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val reminderScheduler: ReminderScheduler by lazy {
+        ReminderScheduler(this, settingsRepository)
+    }
+    val gameplayActivityTracker: GameplayActivityTracker by lazy {
+        GameplayActivityTracker(settingsRepository, reminderScheduler, applicationScope)
+    }
 
     /**
      * The single source of truth for which local partition (guest or a Google
@@ -100,6 +109,7 @@ class SudokuApplication : Application() {
     val partitionManager: PartitionManager by lazy {
         PartitionManager(
             miniRepository = miniRepository,
+            hexRepository = hexRepository,
             database = database,
             settingsRepository = settingsRepository,
             partitionState = partitionState
@@ -115,6 +125,7 @@ class SudokuApplication : Application() {
         )
     }
 
+    val hexRepository by lazy { HexRepository(this, partitionState) }
     val miniRepository by lazy { MiniRepository(this, partitionState) }
 
     val gameRepository: GameRepository by lazy {
@@ -122,7 +133,8 @@ class SudokuApplication : Application() {
     }
 
     val statisticsRepository: StatisticsRepository by lazy {
-        StatisticsRepository(database = database, partitionState = partitionState, miniRepository = miniRepository)
+        StatisticsRepository(database = database, partitionState = partitionState, miniRepository = miniRepository,
+            hexRepository = hexRepository)
     }
 
     val achievementsRepository: AchievementsRepository by lazy {
@@ -130,6 +142,7 @@ class SudokuApplication : Application() {
             database = database,
             statisticsRepository = statisticsRepository,
             settingsRepository = settingsRepository,
+            credits = { uid, refresh -> com.paper.sudoku.data.cloud.confirmedCredits(uid, refresh) },
             partitionState = partitionState
         )
     }
@@ -141,6 +154,7 @@ class SudokuApplication : Application() {
     val cloudSyncRepository: CloudSyncRepository by lazy {
         CloudSyncRepository(
             miniRepository = miniRepository,
+            hexRepository = hexRepository,
             achievementsRepository = achievementsRepository,
             database = database,
             settingsRepository = settingsRepository,

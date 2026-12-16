@@ -9,6 +9,8 @@ import com.paper.sudoku.data.repository.StatisticsRepository
 import com.paper.sudoku.domain.model.AppSettings
 import com.paper.sudoku.domain.model.AppFont
 import com.paper.sudoku.domain.model.ThemeMode
+import com.paper.sudoku.domain.retention.ReminderFrequency
+import com.paper.sudoku.data.retention.ReminderScheduler
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -19,7 +21,8 @@ import kotlinx.coroutines.launch
 class SettingsViewModel(
     private val settingsRepository: SettingsRepository,
     private val statisticsRepository: StatisticsRepository,
-    private val cloudSync: CloudSyncCoordinator
+    private val cloudSync: CloudSyncCoordinator,
+    private val reminderScheduler: ReminderScheduler
 ) : ViewModel() {
 
     val settings: StateFlow<AppSettings> = settingsRepository.settings.stateIn(
@@ -53,6 +56,27 @@ class SettingsViewModel(
     fun setMistakeLimit(limit: Int) = request { settingsRepository.setMistakeLimit(limit) }
 
     fun setThemeMode(mode: ThemeMode) = request { settingsRepository.setThemeMode(mode) }
+
+    fun setRemindersEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            runCatching {
+                settingsRepository.setRemindersEnabled(enabled)
+                if (enabled) reminderScheduler.reschedule() else reminderScheduler.cancel()
+            }.onFailure { _message.value = it.message ?: "Reminder settings could not be saved." }
+        }
+    }
+
+    fun setReminderFrequency(frequency: ReminderFrequency) {
+        viewModelScope.launch {
+            runCatching {
+                settingsRepository.setReminderFrequency(frequency)
+                if (settings.value.remindersEnabled) reminderScheduler.reschedule()
+            }.onFailure { _message.value = it.message ?: "Reminder frequency could not be saved." }
+        }
+    }
+
+    fun markNotificationPermissionAsked() =
+        viewModelScope.launch { settingsRepository.setNotificationPermissionAsked(true) }
 
     // Appearance is device-local: no cloud sync request or per-account timestamp.
     fun setFontStyle(font: AppFont) {
@@ -101,7 +125,8 @@ class SettingsViewModel(
                 return SettingsViewModel(
                     app.settingsRepository,
                     app.statisticsRepository,
-                    app.cloudSync
+                    app.cloudSync,
+                    app.reminderScheduler
                 ) as T
             }
         }

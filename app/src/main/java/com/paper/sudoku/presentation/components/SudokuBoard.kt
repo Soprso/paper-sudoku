@@ -170,18 +170,22 @@ fun SudokuBoard(
         val density = LocalDensity.current
         val cellPx = with(density) { cellWidth.toPx() }
         val numberSize = with(density) {
-            (cellPx * 0.65f / density.fontScale).coerceAtLeast(9f).toSp()
+            if (geometry == BoardGeometry.HEX) (cellPx * 0.68f).toSp()
+            else (cellPx * 0.65f / density.fontScale).coerceAtLeast(9f).toSp()
         }
         val givenNumberSize = with(density) {
-            (cellPx * 0.70f / density.fontScale).coerceAtLeast(9f).toSp()
+            if (geometry == BoardGeometry.HEX) (cellPx * 0.73f).toSp()
+            else (cellPx * 0.70f / density.fontScale).coerceAtLeast(9f).toSp()
         }
         val noteSize = with(density) {
-            (cellPx * 0.22f / density.fontScale).coerceAtLeast(6f).toSp()
+            if (geometry == BoardGeometry.HEX) (cellPx * 0.19f).toSp()
+            else (cellPx * 0.22f / density.fontScale).coerceAtLeast(6f).toSp()
         }
         // Slightly larger than player pencil notes so hint candidates stay
         // readable without changing the normal board rendering.
         val hintCandidateSize = with(density) {
-            (cellPx * 0.24f / density.fontScale).coerceAtLeast(7f).toSp()
+            if (geometry == BoardGeometry.HEX) (cellPx * 0.2f).toSp()
+            else (cellPx * 0.24f / density.fontScale).coerceAtLeast(7f).toSp()
         }
 
         // Spotlight region for the current hint step. A placement spotlights
@@ -258,8 +262,8 @@ fun SudokuBoard(
             // never on resume, return, recomposition, or mid-session review
             // entry.
             onRevealStart()
-            for (index in revealOrder) {
-                revealed = revealed + index
+            for (batch in revealOrder.chunked(if (geometry == BoardGeometry.HEX) 6 else 1)) {
+                revealed = revealed + batch
                 delay(25)
             }
             loadingComplete.value = true
@@ -267,7 +271,7 @@ fun SudokuBoard(
 
         val selection = remember { Animatable(1f) }
         LaunchedEffect(selectedIndex) {
-            if (geometry == BoardGeometry.MINI && selectedIndex != null) {
+            if (geometry != BoardGeometry.CLASSIC && selectedIndex != null) {
                 selection.snapTo(0f)
                 selection.animateTo(1f, tween(160, easing = FastOutSlowInEasing))
             }
@@ -470,13 +474,13 @@ fun SudokuBoard(
                             append("Row ${row + 1}, column ${col + 1}")
                             when {
                                 cell.value != 0 -> {
-                                    append(", ${cell.value}")
+                                    append(", ${geometry.symbol(cell.value)}")
                                     if (cell.given) append(", given")
                                     if (cell.hinted) append(", hint")
                                 }
 
                                 cell.notes.isNotEmpty() -> {
-                                    append(", notes ${cell.notes.sorted().joinToString(" ")}")
+                                    append(", notes ${cell.notes.sorted().joinToString(" ", transform = geometry::symbol)}")
                                 }
 
                                 else -> append(", empty")
@@ -761,8 +765,8 @@ private fun CellContent(
                 }
                 val baseScale = if (isRevealTarget && !isGameplayValue) 0.8f + 0.2f * revealProgress else 1f
                 Text(
-                    text = value.toString(),
-                    fontFamily = if (geometry == BoardGeometry.MINI) HandwrittenFamily else null,
+                    text = geometry.symbol(value),
+                    fontFamily = if (geometry != BoardGeometry.CLASSIC) HandwrittenFamily else null,
                     modifier = Modifier
                         .graphicsLayer {
                             alpha = dimAlpha * (if (isRevealTarget && !isGameplayValue) revealProgress else 1f)
@@ -831,7 +835,7 @@ private fun NoteGrid(
                     ) {
                         if (digit in notes) {
                             Text(
-                                text = digit.toString(),
+                                text = geometry.symbol(digit),
                                 fontSize = fontSize,
                                 lineHeight = fontSize,
                                 color = colors.pencil,
@@ -873,7 +877,7 @@ private fun CandidateHintGrid(
                         if (digit in digits) {
                             val removed = digit in eliminated
                             Text(
-                                text = digit.toString(),
+                                text = geometry.symbol(digit),
                                 fontSize = fontSize,
                                 lineHeight = fontSize,
                                 color = when {

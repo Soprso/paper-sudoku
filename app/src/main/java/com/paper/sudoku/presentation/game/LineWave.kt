@@ -43,6 +43,9 @@ data class LineCompletionEvent(
     fun subgridCells(): List<Int> {
         if (geometry == BoardGeometry.CLASSIC) return subgridSpiralCells(subgrid)
         val cells = subgrid?.let { geometry.boxes.getOrNull(it) } ?: return emptyList()
+        if (geometry == BoardGeometry.HEX) {
+            return listOf(9, 5, 6, 10, 14, 13, 12, 8, 4, 0, 1, 2, 3, 7, 11, 15).map { cells[it] }
+        }
         // Start at the lower middle and curl clockwise around the 2×3 box.
         return listOf(4, 3, 0, 1, 2, 5).map { cells[it] }
     }
@@ -268,11 +271,13 @@ private suspend fun playPhase(
 ) {
     val startBase = withFrameNanos { it } + WAVE_START_DELAY_MS * 1_000_000L
     coroutineScope {
-        scheduleCellStarts(cells) { cell, index ->
+        // Keep the longer 16-cell phases inside the existing completion window.
+        val stagger = if (event.geometry == BoardGeometry.HEX) 38L else CELL_DELAY_MS.toLong()
+        scheduleCellStarts(cells, stagger) { cell, index ->
             launch {
                 animateCell(
                     cell = cell,
-                    startAt = startBase + index * CELL_DELAY_MS * 1_000_000L,
+                    startAt = startBase + index * stagger * 1_000_000L,
                     glow = glow,
                     scale = scale,
                     onStarted = if (phaseName == "BOX_SPIRAL") {

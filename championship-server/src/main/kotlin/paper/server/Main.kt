@@ -1,0 +1,119 @@
+package paper.server
+
+import com.google.auth.oauth2.ServiceAccountCredentials
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.cloud.FirestoreClient
+import io.ktor.server.cio.CIO
+import io.ktor.server.engine.embeddedServer
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.Base64
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+internal fun log(event: String, operation: String, detail: String) {
+    println(buildJsonObject {
+        put("timestamp", Instant.now().toString())
+        put("event", event)
+        put("operation", operation)
+        put("detail", detail)
+    })
+}
+
+internal class Settings(env: Map<String, String>) {
+    val project = env.getValue("FIREBASE_PROJECT_ID")
+    val port = (env["PORT"] ?: "8080").toInt()
+    val credentialFile = Path.of(env.getValue("GOOGLE_APPLICATION_CREDENTIALS"))
+    val bindingKey = Base64.getDecoder().decode(env.getValue("MEMBERSHIP_BINDING_KEY"))
+    init {
+        val production = env.getValue("PRODUCTION_PROJECT_ID")
+        require(listOf(project, production).all { it.matches(Regex("[a-z][a-z0-9-]{4,28}[a-z0-9]")) })
+        require(port in 1..65535 && bindingKey.size >= 32)
+        when (env["CHAMPIONSHIP_ENV"]) {
+            "production" -> require(project == production && !project.startsWith("demo-"))
+            "development" -> require(project != production)
+            else -> error("Explicit environment required")
+        }
+        require(env.keys.none { it.endsWith("_EMULATOR_HOST") })
+    }
+}
+
+private class FirebaseIdentity(private val auth: FirebaseAuth) : Identity {
+    override fun verify(token: String): String {
+        val decoded = try { auth.verifyIdToken(token, true) }
+        catch (failure: FirebaseAuthException) {
+            if (failure.authErrorCode?.name !in setOf("INVALID_ID_TOKEN", "EXPIRED_ID_TOKEN", "REVOKED_ID_TOKEN",
+                    "USER_DISABLED", "USER_NOT_FOUND", "TENANT_ID_MISMATCH")) throw failure
+            throw Rejected(401, "UNAUTHENTICATED")
+        } catch (_: IllegalArgumentException) { throw Rejected(401, "UNAUTHENTICATED") }
+        ensure((decoded.claims["firebase"] as? Map<*, *>)?.get("sign_in_provider") == "google.com",
+            403, "GOOGLE_REQUIRED")
+        return decoded.uid
+    }
+}
+
+/** At most one job on this instance. Firestore, not the executor, coordinates hosts. */
+private class Jobs(private val events: Events) {
+    private val executor = Executors.newSingleThreadScheduledExecutor()
+    private val running = AtomicBoolean()
+    @Volatile private var due = Instant.MIN
+    fun wake() {
+        if (events.clock.instant() < due || !running.compareAndSet(false, true)) return
+        executor.execute {
+            try {
+                due = try { events.reconcile() } catch (e: Exception) {
+                    log("job_failed", "reconcile", e.javaClass.simpleName)
+                    events.clock.instant().plusSeconds(60)
+                }
+                log("reconciled", "next", due.toString())
+            } finally { running.set(false) }
+            if (!executor.isShutdown) executor.schedule(::wake, maxOf(1L, due.toEpochMilli() - events.clock.millis()),
+                TimeUnit.MILLISECONDS)
+        }
+    }
+    fun stop() {
+        executor.shutdownNow()
+        executor.awaitTermination(5, TimeUnit.SECONDS)
+    }
+}
+
+fun main(args: Array<String>) {
+    val settings = Settings(System.getenv())
+    val credentials = Files.newInputStream(settings.credentialFile).use { ServiceAccountCredentials.fromStream(it) }
+    require(credentials.projectId == settings.project)
+    val app = FirebaseApp.initializeApp(FirebaseOptions.builder().setCredentials(credentials)
+        .setProjectId(settings.project).setConnectTimeout(5000).setReadTimeout(8000).build())
+    val firestore = FirestoreClient.getFirestore(app)
+    val events = Events(FirestoreDatabase(firestore), Membership(settings.bindingKey), Clock.tickMillis(ZoneOffset.UTC))
+    if (args.isNotEmpty()) {
+        try {
+            require(args.size == 3 && args[0] == "void-unpublished")
+            events.voidUnpublished(args[1], args[2])
+            log("event_void", args[1], args[2])
+        } finally {
+            firestore.close()
+            app.delete()
+        }
+        return
+    }
+    val auth = FirebaseIdentity(FirebaseAuth.getInstance(app))
+    val jobs = Jobs(events)
+    val server = embeddedServer(CIO, port = settings.port, host = "0.0.0.0") { api(events, auth, jobs::wake) }
+    Runtime.getRuntime().addShutdownHook(Thread {
+        server.stop(1500, 8000)
+        jobs.stop()
+        firestore.close()
+        app.delete()
+    })
+    jobs.wake()
+    server.start(wait = true)
+}

@@ -1,5 +1,16 @@
 package com.paper.sudoku.presentation
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.launch
 
 import androidx.compose.animation.core.tween
@@ -24,6 +35,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material3.Icon
@@ -65,8 +77,13 @@ import com.paper.sudoku.SudokuApplication
 import com.paper.sudoku.domain.model.AppSettings
 import com.paper.sudoku.domain.model.Difficulty
 import com.paper.sudoku.domain.model.GameMode
+import com.paper.sudoku.domain.retention.NotificationOnboarding
 import com.paper.sudoku.presentation.game.GameScreen
 import com.paper.sudoku.presentation.game.GameViewModel
+import com.paper.sudoku.presentation.global.GlobalDestination
+import com.paper.sudoku.presentation.global.GlobalComingSoon
+import com.paper.sudoku.presentation.global.ChampionshipGuide
+import com.paper.sudoku.presentation.global.globalCards
 import com.paper.sudoku.presentation.home.HomeScreen
 import com.paper.sudoku.presentation.home.HomeViewModel
 import com.paper.sudoku.presentation.navigation.Routes
@@ -83,6 +100,8 @@ import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.PaperTypography
 import com.paper.sudoku.presentation.theme.opticalSp
 import com.paper.sudoku.presentation.components.PaperLaunchScreen
+import com.paper.sudoku.presentation.components.PrimaryActionButton
+import com.paper.sudoku.presentation.components.QuietActionButton
 import com.paper.sudoku.util.rememberFeedbackController
 
 @Composable
@@ -91,12 +110,67 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val colors = LocalSudokuColors.current
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val settings by app.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
+    var showNotificationIntro by remember { mutableStateOf(false) }
+    var permissionRequestStarted by remember { mutableStateOf(false) }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        permissionRequestStarted = false
+        coroutineScope.launch {
+            if (granted) {
+                app.settingsRepository.setRemindersEnabled(true)
+                app.reminderScheduler.reschedule()
+            } else {
+                app.settingsRepository.setRemindersEnabled(false)
+                app.reminderScheduler.cancel()
+            }
+        }
+    }
+    LaunchedEffect(settings.notificationOnboardingCompleted, settings.remindersPreferenceSet) {
+        if (Build.VERSION.SDK_INT < 33) {
+            if (!settings.notificationOnboardingCompleted) {
+                app.settingsRepository.completeNotificationOnboarding()
+            }
+            return@LaunchedEffect
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (settings.notificationPermissionAsked && !settings.notificationOnboardingCompleted) {
+            app.settingsRepository.completeNotificationOnboarding()
+        } else if (granted && !settings.notificationOnboardingCompleted) {
+            app.settingsRepository.completeNotificationOnboarding()
+        } else if (NotificationOnboarding.shouldShow(
+                supportsRuntimePermission = true,
+                permissionGranted = granted,
+                settings = settings
+            )
+        ) {
+            showNotificationIntro = true
+        }
+    }
     val showBottomBar = currentRoute == Routes.HOME ||
+        Routes.isGlobal(currentRoute) ||
         currentRoute == Routes.PUZZLE_SHOP ||
         currentRoute == Routes.PUZZLE_COLLECTION ||
         currentRoute == Routes.PROFILE ||
         currentRoute == Routes.SETTINGS
+
+    fun navigateToTab(route: String) {
+        if (route == Routes.GLOBAL && Routes.isGlobal(currentRoute)) {
+            navController.popBackStack(Routes.GLOBAL, inclusive = false)
+            return
+        }
+        navController.navigate(route) {
+            popUpTo(Routes.HOME) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
 
     val puzzleShopViewModel: PuzzleShopViewModel =
         viewModel(factory = PuzzleShopViewModel.factory(app))
@@ -133,13 +207,7 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
                     PaperBottomBar(
                         currentRoute = currentRoute,
                         settings = settings,
-                        onNavigate = { route ->
-                            navController.navigate(route) {
-                                popUpTo(Routes.HOME) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        }
+                        onNavigate = ::navigateToTab
                     )
                 }
             }
@@ -154,6 +222,7 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
             ) {
                 composable(Routes.HOME) {
                     val viewModel: HomeViewModel = viewModel(factory = HomeViewModel.factory(app))
+                    val hexHistory by app.hexRepository.boardHistory.collectAsStateWithLifecycle(null)
                     val miniHistory by app.miniRepository.boardHistory.collectAsStateWithLifecycle(null)
                     val state by viewModel.state.collectAsStateWithLifecycle()
                     LaunchedEffect(state.isLoading) {
@@ -167,6 +236,18 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
                         onResume = { viewModel.refresh() }
                     )
                     HomeScreen(
+                        hexHistory = hexHistory,
+                        onChooseHexBoard = { board ->
+                            hexHistory?.let { history ->
+                                app.applicationScope.launch { app.hexRepository.acknowledgeAnnouncement(history.owner) }
+                                navController.navigate(Routes.hex(board.key, history.owner)) { launchSingleTop = true }
+                            }
+                        },
+                        onAcknowledgeHex = {
+                            hexHistory?.let { history ->
+                                app.applicationScope.launch { app.hexRepository.acknowledgeAnnouncement(history.owner) }
+                            }
+                        },
                         miniHistory = miniHistory,
                         onChooseMiniBoard = { board ->
                             miniHistory?.let { history ->
@@ -242,6 +323,29 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
                         onKeepGuestSeparate = viewModel::keepGuestSeparate,
                         onDismissGuestClaimNotice = viewModel::dismissGuestClaimNotice
                     )
+                }
+
+                listOf(Routes.GLOBAL, Routes.LEADERBOARDS, Routes.PUBLIC_PLAYER_PROFILE).forEach { route ->
+                    composable(route) { entry ->
+                        GlobalDestination(
+                            app, route, entry.arguments?.getString("playerId"), settings,
+                            modifier = Modifier.padding(innerPadding),
+                            onProfile = { navigateToTab(Routes.PROFILE) },
+                            onOpen = { target -> navController.navigate(target) { launchSingleTop = true } },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                }
+
+                composable(Routes.WEEKLY_CONTEST) {
+                    ChampionshipGuide(Modifier.padding(innerPadding)) { navController.popBackStack() }
+                }
+                globalCards.filter { it.route == Routes.TOURNAMENTS }.forEach { card ->
+                    composable(card.route) {
+                        GlobalComingSoon(card.title, Modifier.padding(innerPadding)) {
+                            navController.popBackStack()
+                        }
+                    }
                 }
 
                 composable(Routes.SETTINGS) {
@@ -335,6 +439,14 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
                         navArgument("miniOwner") {
                             type = NavType.StringType
                             defaultValue = ""
+                        },
+                        navArgument("hexBoard") {
+                            type = NavType.StringType
+                            defaultValue = ""
+                        },
+                        navArgument("hexOwner") {
+                            type = NavType.StringType
+                            defaultValue = ""
                         }
                     )
                 ) { entry ->
@@ -345,6 +457,8 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
                             return GameViewModel(
                                 miniRepository = if (entry.arguments?.getString("mode") == Routes.MINI_MODE)
                                     app.miniRepository else null,
+                                hexRepository = if (entry.arguments?.getString("mode") == Routes.HEX_MODE)
+                                    app.hexRepository else null,
                                 puzzleRepository = app.puzzleRepository,
                                 gameRepository = app.gameRepository,
                                 statisticsRepository = app.statisticsRepository,
@@ -352,9 +466,10 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
                                 settingsRepository = app.settingsRepository,
                                 savedStateHandle = savedStateHandle,
                                 applicationScope = app.applicationScope,
-                                onCloudSyncRequested = { force ->
-                                    app.cloudSync.requestSync(force = force)
-                                }
+                                 onCloudSyncRequested = { force ->
+                                     app.cloudSync.requestSync(force = force)
+                                 },
+                                 gameplayActivityTracker = app.gameplayActivityTracker
                             ) as T
                         }
                     }
@@ -397,6 +512,67 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
             appReady = homeReady,
             onDismiss = { launchVisible = false }
         )
+        if (showNotificationIntro && !permissionRequestStarted) {
+            NotificationIntroduction(
+                onEnable = {
+                    showNotificationIntro = false
+                    permissionRequestStarted = true
+                    coroutineScope.launch {
+                        app.settingsRepository.completeNotificationOnboarding()
+                    }
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                },
+                onLater = {
+                    showNotificationIntro = false
+                    coroutineScope.launch {
+                        app.settingsRepository.completeNotificationOnboarding()
+                        app.settingsRepository.setRemindersEnabled(false)
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun NotificationIntroduction(
+    onEnable: () -> Unit,
+    onLater: () -> Unit
+) {
+    val colors = LocalSudokuColors.current
+    Dialog(onDismissRequest = onLater) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = colors.paper,
+            tonalElevation = 6.dp
+        ) {
+            Column(Modifier.padding(24.dp)) {
+                Text(
+                    "Stay in the Sudoku loop! 🧩",
+                    style = PaperTypography.headlineMedium,
+                    color = colors.ink
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Get occasional friendly reminders about daily challenges, new puzzles and achievements. We promise to keep them thoughtful and occasional.",
+                    style = PaperTypography.bodyMedium,
+                    color = colors.inkSecondary
+                )
+                Spacer(Modifier.height(20.dp))
+                PrimaryActionButton(
+                    text = "Enable Reminders",
+                    onClick = onEnable,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                QuietActionButton(
+                    text = "Maybe Later",
+                    onClick = onLater,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
     }
 }
 
@@ -447,7 +623,7 @@ private fun PaperBottomBar(
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .height(62.dp)
-                    .padding(horizontal = 26.dp),
+                    .padding(horizontal = 6.dp),
                 horizontalArrangement = Arrangement.SpaceAround,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -459,18 +635,25 @@ private fun PaperBottomBar(
                     modifier = Modifier.weight(1f)
                 )
                 BottomBarItem(
+                    icon = Icons.Outlined.Person,
+                    label = "Profile",
+                    selected = currentRoute == Routes.PROFILE,
+                    onClick = { navigateWithSound(Routes.PROFILE) },
+                    modifier = Modifier.weight(1f)
+                )
+                BottomBarItem(
+                    icon = Icons.Outlined.Language,
+                    label = "Global",
+                    selected = Routes.isGlobal(currentRoute),
+                    onClick = { navigateWithSound(Routes.GLOBAL) },
+                    modifier = Modifier.weight(1f)
+                )
+                BottomBarItem(
                     icon = Icons.Outlined.Storefront,
                     label = "Shop",
                     selected = currentRoute == Routes.PUZZLE_SHOP ||
                         currentRoute == Routes.PUZZLE_COLLECTION,
                     onClick = { navigateWithSound(Routes.PUZZLE_SHOP) },
-                    modifier = Modifier.weight(1f)
-                )
-                BottomBarItem(
-                    icon = Icons.Outlined.Person,
-                    label = "Profile",
-                    selected = currentRoute == Routes.PROFILE,
-                    onClick = { navigateWithSound(Routes.PROFILE) },
                     modifier = Modifier.weight(1f)
                 )
                 BottomBarItem(
@@ -520,6 +703,7 @@ private fun BottomBarItem(
         Spacer(Modifier.height(3.dp))
         Text(
             text = label,
+            maxLines = 1,
             style = PaperTypography.labelSmall.copy(
                 fontSize = opticalSp(10f, OpticalTier.Label),
                 letterSpacing = 0.4.sp

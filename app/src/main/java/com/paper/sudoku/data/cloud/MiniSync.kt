@@ -1,14 +1,14 @@
 package com.paper.sudoku.data.cloud
 
 import com.paper.sudoku.data.partition.PartitionIds
-import com.paper.sudoku.data.repository.MiniDocument
-import com.paper.sudoku.data.repository.MiniRepository
+import com.paper.sudoku.data.repository.BoardDocument
+import com.paper.sudoku.data.repository.BoardRepository
 
-/** Defer only a Mini-specific rules denial until shared achievements are saved.
+/** Defer only a mode-specific rules denial until shared achievements are saved.
  * Other failures (especially account changes) must stop the run immediately. */
-internal suspend fun syncMiniPartition(block: suspend () -> Unit): SyncOperationException? =
+internal suspend fun syncMiniPartition(mode: String = "Mini Sudoku", block: suspend () -> Unit): SyncOperationException? =
     try {
-        syncOperation("Merge Mini Sudoku", block)
+        syncOperation("Merge $mode", block)
         null
     } catch (error: SyncOperationException) {
         if (!SyncFailure(error).denied) throw error
@@ -19,10 +19,10 @@ internal suspend fun syncMiniPartition(block: suspend () -> Unit): SyncOperation
  * again with its current value: another device may have finished since read. */
 internal suspend fun syncMini(
     uid: String,
-    repository: MiniRepository,
-    remote: Collection<MiniDocument>,
+    repository: BoardRepository,
+    remote: Collection<BoardDocument>,
     isActive: () -> Boolean,
-    upload: suspend (MiniDocument) -> MiniDocument
+    upload: suspend (BoardDocument) -> BoardDocument
 ) {
     fun checkOwner() {
         if (uid == PartitionIds.GUEST || repository.active.value != uid || !isActive()) {

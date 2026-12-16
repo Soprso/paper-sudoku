@@ -76,8 +76,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.paper.sudoku.domain.model.AppSettings
-import com.paper.sudoku.data.repository.MiniBoardHistory
-import com.paper.sudoku.data.repository.MiniBoardEntry
+import com.paper.sudoku.data.repository.BoardHistory
+import com.paper.sudoku.data.repository.BoardEntry
 import com.paper.sudoku.domain.model.ContinueInfo
 import com.paper.sudoku.domain.model.Difficulty
 import com.paper.sudoku.presentation.components.MiniSudokuIllustration
@@ -105,9 +105,12 @@ fun HomeScreen(
     state: HomeUiState,
     settings: AppSettings,
     onPlayDaily: () -> Unit,
-    miniHistory: MiniBoardHistory?,
+    hexHistory: BoardHistory?,
+    onChooseHexBoard: (BoardEntry) -> Unit,
+    onAcknowledgeHex: () -> Unit,
+    miniHistory: BoardHistory?,
     onPlayMini: () -> Unit,
-    onChooseMiniBoard: (MiniBoardEntry) -> Unit,
+    onChooseMiniBoard: (BoardEntry) -> Unit,
     onAcknowledgeMini: () -> Unit,
     onPlayLevel: (Difficulty, Int, Boolean) -> Unit,
     onContinue: (ContinueInfo) -> Unit,
@@ -235,7 +238,10 @@ fun HomeScreen(
                 }
 
                 item(key = "game-modes") {
-                    MiniModeSection(
+                    NumberedModesSection(
+                        hexHistory = hexHistory,
+                        onChooseHex = { board -> tap(); onChooseHexBoard(board) },
+                        onExpandHex = { soft(); onAcknowledgeHex() },
                         history = miniHistory,
                         onPlay = { onAcknowledgeMini(); tap(); onPlayMini() },
                         onChooseBoard = { board -> tap(); onChooseMiniBoard(board) },

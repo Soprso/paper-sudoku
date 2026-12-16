@@ -1,0 +1,23 @@
+plugins {
+    id 'org.jetbrains.kotlin.jvm'
+}
+
+// A server library, never an Android dependency. Compile the same pure Classic
+// generator, including its technique classifier, rather than porting its logic.
+kotlin.sourceSets.main.kotlin {
+    srcDir '../app/src/main/java'
+    include 'com/paper/sudoku/championship/**'
+    include 'com/paper/sudoku/domain/championship/Championship.kt'
+    include 'com/paper/sudoku/domain/championship/ChampionshipMedal.kt'
+    include 'com/paper/sudoku/domain/championship/Lifetime.kt'
+    include 'com/paper/sudoku/domain/engine/**'
+    exclude 'com/paper/sudoku/domain/engine/SudokuValidator.kt'
+    include 'com/paper/sudoku/domain/hints/**'
+    include 'com/paper/sudoku/domain/model/Difficulty.kt'
+    include 'com/paper/sudoku/domain/model/SudokuBoard.kt'
+    include 'com/paper/sudoku/domain/model/GeneratedPuzzle.kt'
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}

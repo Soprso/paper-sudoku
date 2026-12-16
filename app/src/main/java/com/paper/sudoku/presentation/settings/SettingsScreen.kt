@@ -40,6 +40,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.Manifest
+import android.os.Build
+import android.content.pm.PackageManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -62,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.paper.sudoku.R
 import com.paper.sudoku.domain.model.AppFont
+import com.paper.sudoku.domain.retention.ReminderFrequency
 import com.paper.sudoku.presentation.components.HandDrawnDivider
 import com.paper.sudoku.presentation.components.PaperCard
 import com.paper.sudoku.presentation.components.PrimaryActionButton
@@ -88,11 +96,15 @@ fun SettingsScreen(
     val isResetting by viewModel.isResetting.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val colors = LocalSudokuColors.current
+    val context = LocalContext.current
     val feedback = rememberFeedbackController()
     val snackbarHostState = remember { SnackbarHostState() }
     var showResetDialog by remember { mutableStateOf(false) }
     var showPrivacy by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
 
     LaunchedEffect(message) {
         val text = message ?: return@LaunchedEffect
@@ -201,6 +213,55 @@ fun SettingsScreen(
                             viewModel.setAutoRemoveNotes(value)
                         }
                     )
+                }
+            }
+
+            item {
+                SettingsGroup(title = "Sudoku reminders") {
+                    ToggleRow(
+                        title = "Sudoku reminders",
+                        description = if (settings.remindersEnabled)
+                            "A friendly nudge after a quiet stretch. You can change this anytime."
+                        else "Reminders are paused; your puzzles and progress are unchanged.",
+                        checked = settings.remindersEnabled,
+                        onCheckedChange = { value ->
+                            feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                            viewModel.setRemindersEnabled(value)
+                            if (value && Build.VERSION.SDK_INT >= 33 &&
+                                ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                ) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                viewModel.markNotificationPermissionAsked()
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+                    )
+                    if (settings.remindersEnabled) {
+                        HandDrawnDivider()
+                        Text("Reminder frequency", style = PaperTypography.bodyMedium, color = colors.ink)
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ReminderFrequency.entries.forEach { frequency ->
+                                LimitChoice(
+                                    modifier = Modifier.weight(1f),
+                                    label = frequency.label,
+                                    selected = settings.reminderFrequency == frequency,
+                                    onClick = {
+                                        feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                                        viewModel.setReminderFrequency(frequency)
+                                    }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "Preview: “Your brain called! 🧠” — It misses those satisfying Sudoku moments.",
+                            style = PaperTypography.bodySmall,
+                            color = colors.inkSecondary
+                        )
+                    }
                 }
             }
 

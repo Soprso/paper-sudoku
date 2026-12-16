@@ -137,8 +137,10 @@ data class HintPresentation(
  * source of truth for user-visible hint coordinates; never inline R/C notation
  * elsewhere in the hint presentation.
  */
-fun cellDisplayName(index: Int): String =
-    "Row ${index / 9 + 1}, Column ${index % 9 + 1}"
+fun cellDisplayName(index: Int): String = cellDisplayName(index, 9)
+
+fun cellDisplayName(index: Int, size: Int): String =
+    "Row ${index / size + 1}, Column ${index % size + 1}"
 
 /** Beginner-friendly list of cell names, ordered by row then column. */
 fun cellDisplayNames(indices: Collection<Int>): String {
@@ -161,12 +163,13 @@ fun cellDisplayNames(indices: Collection<Int>): String {
 data class CellElimination(
     val index: Int,
     /** Digits that can be eliminated from this cell. Never empty. */
-    val digits: Set<Int>
+    val digits: Set<Int>,
+    val boardSize: Int = 9
 ) {
     init {
-        require(index in 0 until 81) { "An elimination cell index must be between 0 and 80." }
+        require(boardSize in setOf(6, 9, 16) && index in 0 until boardSize * boardSize)
         require(digits.isNotEmpty()) { "An elimination must remove at least one digit." }
-        require(digits.all { it in 1..9 }) { "Elimination digits must be between 1 and 9." }
+        require(digits.all { it in 1..boardSize })
     }
 }
 

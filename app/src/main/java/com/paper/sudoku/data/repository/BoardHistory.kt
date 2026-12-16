@@ -3,7 +3,7 @@ package com.paper.sudoku.data.repository
 import com.paper.sudoku.domain.model.Difficulty
 import com.paper.sudoku.domain.model.GameStatus
 
-data class MiniBoardEntry(
+data class BoardEntry(
     val key: String,
     val number: Int,
     val difficulty: Difficulty,
@@ -13,11 +13,11 @@ data class MiniBoardEntry(
 )
 
 /** One collection across difficulties. Missing legacy history is not fabricated. */
-data class MiniBoardHistory(
+data class BoardHistory(
     val owner: String,
-    val boards: List<MiniBoardEntry>,
-    val next: MiniBoardEntry,
-    val current: MiniBoardEntry,
+    val boards: List<BoardEntry>,
+    val next: BoardEntry,
+    val current: BoardEntry,
     val completed: Int,
     val legacyCompleted: Int,
     val showNew: Boolean

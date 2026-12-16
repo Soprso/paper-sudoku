@@ -5,6 +5,7 @@ import com.paper.sudoku.data.database.AppDatabase
 import com.paper.sudoku.data.preferences.LegacyPartitionMigration
 import com.paper.sudoku.data.preferences.SettingsRepository
 import com.paper.sudoku.data.repository.MiniRepository
+import com.paper.sudoku.data.repository.HexRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -180,7 +181,8 @@ class PartitionManager(
     private val settingsRepository: SettingsRepository,
     private val partitionState: PartitionState,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val miniRepository: MiniRepository? = null
+    private val miniRepository: MiniRepository? = null,
+    private val hexRepository: HexRepository? = null
 ) : LocalPartitionController {
 
     private val initialization = Mutex()
@@ -278,7 +280,7 @@ class PartitionManager(
         val hasRows = database.completedGameDao().countForOwner(PartitionIds.GUEST) > 0 ||
             database.gameSessionDao().countForOwner(PartitionIds.GUEST) > 0 ||
             database.dailyPuzzleDao().countForOwner(PartitionIds.GUEST) > 0
-        return hasRows || miniRepository?.hasGuestProgress() == true ||
+        return hasRows || hexRepository?.hasGuestProgress() == true || miniRepository?.hasGuestProgress() == true ||
             settingsRepository.partitionHasData(PartitionIds.GUEST)
     }
 
@@ -336,9 +338,9 @@ class PartitionManager(
                 (localRecordCount(uid) - before).coerceAtLeast(0)
             }
             settingsRepository.copyPartition(PartitionIds.GUEST, uid)
-            val imported = roomImported + (miniRepository?.importGuest(uid) ?: 0)
+            val imported = roomImported + (hexRepository?.importGuest(uid) ?: 0) + (miniRepository?.importGuest(uid) ?: 0)
             val guestBadges = settingsRepository.achievementUnlockTimestampsFor(PartitionIds.GUEST)
-                .filterKeys { it.startsWith("mini_") }
+                .filterKeys { it.startsWith("mini_") || it.startsWith("hex_") }
             settingsRepository.applySyncedAchievementsFor(uid, guestBadges)
             settingsRepository.completeGuestClaim(
                 uid = uid,

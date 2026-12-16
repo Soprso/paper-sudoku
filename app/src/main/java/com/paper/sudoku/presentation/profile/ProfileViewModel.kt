@@ -125,7 +125,7 @@ class ProfileViewModel(
                 val stats = statisticsRepository.profileStatistics()
                 // Recognise historical progress and surface any pending unlocks.
                 val achievements = runCatching {
-                    achievementsRepository.evaluate(LocalDate.now())
+                    achievementsRepository.evaluate(LocalDate.now(), expectedOwner = owner, refreshCredits = true)
                 }.getOrNull()
                 ensureActive()
                 if (owner != cloudSync.activePartition.value ||
@@ -134,7 +134,7 @@ class ProfileViewModel(
                     it.copy(
                         isLoading = false,
                         error = null,
-                        overview = overview,
+                        overview = overview.copy(totalScore = achievements?.rank?.score ?: overview.totalScore),
                         stats = stats,
                         achievements = achievements
                     )

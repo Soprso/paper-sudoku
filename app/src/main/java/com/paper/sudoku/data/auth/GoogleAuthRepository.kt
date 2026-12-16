@@ -52,11 +52,15 @@ class GoogleAuthRepository(
     }
 
     override suspend fun ensureAuthenticated(uid: String, refresh: Boolean) {
+        idToken(uid, refresh)
+    }
+
+    internal suspend fun idToken(uid: String, refresh: Boolean): String {
         val user = auth.currentUser ?: throw AuthenticationRequiredException()
         if (user.uid != uid) throw StaleSyncException(uid)
         val result = user.getIdToken(refresh).awaitResult()
         if (auth.currentUser?.uid != uid) throw StaleSyncException(uid)
-        if (result.token.isNullOrBlank()) throw AuthenticationRequiredException()
+        return result.token?.takeIf { it.isNotBlank() } ?: throw AuthenticationRequiredException()
     }
 
     /**

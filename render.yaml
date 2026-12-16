@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: paper-sudoku-championship
+    runtime: docker
+    plan: free
+    dockerContext: .
+    dockerfilePath: ./championship-server/Dockerfile
+    autoDeployTrigger: "off"
+    healthCheckPath: /health
+    envVars:
+      - key: CHAMPIONSHIP_ENV
+        value: development
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: PRODUCTION_PROJECT_ID
+        sync: false
+      - key: MEMBERSHIP_BINDING_KEY
+        sync: false
+      - key: GOOGLE_APPLICATION_CREDENTIALS
+        value: /etc/secrets/firebase-admin.json

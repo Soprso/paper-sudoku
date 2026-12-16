@@ -22,6 +22,7 @@ import com.paper.sudoku.domain.model.AppSettings
 import com.paper.sudoku.domain.model.AppFont
 import com.paper.sudoku.domain.model.PlayerProfile
 import com.paper.sudoku.domain.model.ThemeMode
+import com.paper.sudoku.domain.retention.ReminderFrequency
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
@@ -60,6 +61,19 @@ class SettingsRepository(
     private val partitionState: PartitionState = PartitionState.readyGuest()
 ) : PendingResetStore {
 
+    data class ReminderState(
+        val enabled: Boolean,
+        val frequency: ReminderFrequency,
+        val lastActivityAt: Long,
+        val lastReminderStage: Int,
+        val lastMessageId: String?,
+        val usedMini: Boolean,
+        val usedHex: Boolean,
+        val usedDaily: Boolean,
+        val hasAchievements: Boolean,
+        val now: Long
+    )
+
     /**
      * Emits the value of [reader] for the active partition and re-emits when the
      * active account changes. Waiting for readiness first guarantees the legacy
@@ -97,6 +111,11 @@ class SettingsRepository(
             mistakeLimit = (prefs[Keys.mistakeLimit(owner)] ?: 3).coerceIn(0, 5),
             themeMode = ThemeMode.fromStorage(prefs[Keys.themeMode(owner)]),
             fontStyle = AppFont.fromStorage(prefs[DEVICE_FONT_STYLE])
+            , remindersEnabled = prefs[Keys.remindersEnabled(owner)] ?: true
+            , reminderFrequency = ReminderFrequency.fromStorage(prefs[Keys.reminderFrequency(owner)])
+            , notificationPermissionAsked = prefs[Keys.notificationPermissionAsked(owner)] ?: false
+            , notificationOnboardingCompleted = prefs[Keys.notificationOnboardingCompleted(owner)] ?: false
+            , remindersPreferenceSet = prefs[Keys.remindersPreferenceSet(owner)] ?: false
         )
     }
 
@@ -280,6 +299,55 @@ class SettingsRepository(
         editSetting(SyncableSettings.FIELD_THEME) { prefs, owner ->
             prefs[Keys.themeMode(owner)] = mode.name
         }
+
+    suspend fun setRemindersEnabled(enabled: Boolean) = edit { prefs, owner ->
+        prefs[Keys.remindersEnabled(owner)] = enabled
+        prefs[Keys.remindersPreferenceSet(owner)] = true
+    }
+
+    suspend fun setReminderFrequency(frequency: ReminderFrequency) = edit { prefs, owner ->
+        prefs[Keys.reminderFrequency(owner)] = frequency.name
+    }
+
+    suspend fun setNotificationPermissionAsked(asked: Boolean) = edit { prefs, owner ->
+        prefs[Keys.notificationPermissionAsked(owner)] = asked
+    }
+
+    suspend fun completeNotificationOnboarding() = edit { prefs, owner ->
+        prefs[Keys.notificationOnboardingCompleted(owner)] = true
+        prefs[Keys.notificationPermissionAsked(owner)] = true
+    }
+
+    suspend fun recordMeaningfulActivity(mode: String) = edit { prefs, owner ->
+        prefs[Keys.lastGameplayActivity(owner)] = clock()
+        prefs[Keys.lastReminderStage(owner)] = -1
+        val modes = prefs[Keys.gameplayModes(owner)].orEmpty() + mode
+        prefs[Keys.gameplayModes(owner)] = modes
+    }
+
+    suspend fun reminderState(now: Long = clock()): ReminderState {
+        partitionState.awaitReady()
+        return preferences().map { prefs ->
+            val owner = partitionState.active.first()
+            ReminderState(
+                enabled = prefs[Keys.remindersEnabled(owner)] ?: true,
+                frequency = ReminderFrequency.fromStorage(prefs[Keys.reminderFrequency(owner)]),
+                lastActivityAt = prefs[Keys.lastGameplayActivity(owner)] ?: 0L,
+                lastReminderStage = prefs[Keys.lastReminderStage(owner)] ?: -1,
+                lastMessageId = prefs[Keys.lastReminderMessage(owner)],
+                usedMini = "MINI" in prefs[Keys.gameplayModes(owner)].orEmpty(),
+                usedHex = "HEX" in prefs[Keys.gameplayModes(owner)].orEmpty(),
+                usedDaily = "DAILY" in prefs[Keys.gameplayModes(owner)].orEmpty(),
+                hasAchievements = prefs[Keys.unlockedAchievements(owner)].orEmpty().isNotEmpty(),
+                now = now
+            )
+        }.first()
+    }
+
+    suspend fun recordReminderShown(stage: Int, messageId: String) = edit { prefs, owner ->
+        prefs[Keys.lastReminderStage(owner)] = stage
+        prefs[Keys.lastReminderMessage(owner)] = messageId
+    }
 
     /**
      * Stores the display name. Blank names clear the key so the default is shown;
@@ -867,6 +935,17 @@ class SettingsRepository(
             booleanPreferencesKey(name("guest_import_resolved", owner))
         fun guestClaimNoticeOwner(owner: String) =
             stringPreferencesKey(name("guest_claim_notice_owner", owner))
+        fun remindersEnabled(owner: String) = booleanPreferencesKey(name("reminders_enabled", owner))
+        fun reminderFrequency(owner: String) = stringPreferencesKey(name("reminder_frequency", owner))
+        fun notificationPermissionAsked(owner: String) = booleanPreferencesKey(name("notification_permission_asked", owner))
+        fun notificationOnboardingCompleted(owner: String) =
+            booleanPreferencesKey(name("notification_onboarding_completed", owner))
+        fun remindersPreferenceSet(owner: String) =
+            booleanPreferencesKey(name("reminders_preference_set", owner))
+        fun lastGameplayActivity(owner: String) = longPreferencesKey(name("last_gameplay_activity", owner))
+        fun lastReminderStage(owner: String) = intPreferencesKey(name("last_reminder_stage", owner))
+        fun lastReminderMessage(owner: String) = stringPreferencesKey(name("last_reminder_message", owner))
+        fun gameplayModes(owner: String) = stringSetPreferencesKey(name("gameplay_modes", owner))
     }
 
     private fun encodeTimestampMap(values: Map<String, Long>): String =

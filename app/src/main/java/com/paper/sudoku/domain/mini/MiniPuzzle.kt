@@ -73,17 +73,6 @@ object MiniRules {
     }
 }
 
-data class MiniPuzzle(val clues: List<Int>, val solution: List<Int>) {
-    init {
-        require(MiniRules.complete(solution))
-        require(clues.size == solution.size && clues.any { it == 0 })
-        require(clues.indices.all { clues[it] == 0 || clues[it] == solution[it] })
-        require(MiniRules.countSolutions(clues) == 1)
-    }
-
-    val key = clues.joinToString("")
-}
-
 class MiniGenerator(private val random: Random = Random.Default) {
     fun generate(history: Set<String>): MiniPuzzle {
         // Random clue stripping overwhelmingly produces singles on six symbols.

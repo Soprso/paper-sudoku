@@ -49,7 +49,8 @@ data class StatisticsOverview(
     val scoreByDifficulty: Map<Difficulty, ScoreAggregate> = emptyMap(),
     val dailyScore: ScoreAggregate = ScoreAggregate(),
     val normalScore: ScoreAggregate = ScoreAggregate(),
-    val mini: com.paper.sudoku.domain.mini.MiniStatistics = com.paper.sudoku.domain.mini.MiniStatistics()
+    val mini: com.paper.sudoku.domain.board.BoardStatistics = com.paper.sudoku.domain.board.BoardStatistics(),
+    val hex: com.paper.sudoku.domain.board.BoardStatistics = com.paper.sudoku.domain.board.BoardStatistics()
 ) {
     data class DayCount(val date: LocalDate, val count: Int)
 }

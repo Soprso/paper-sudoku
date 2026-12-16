@@ -10,7 +10,9 @@ import com.paper.sudoku.data.partition.PartitionState
 import com.paper.sudoku.data.repository.StatisticsRepository
 import com.paper.sudoku.data.repository.AchievementsRepository
 import com.paper.sudoku.data.repository.MiniRepository
-import com.paper.sudoku.data.repository.MiniDocument
+import com.paper.sudoku.data.repository.BoardRepository
+import com.paper.sudoku.data.repository.HexRepository
+import com.paper.sudoku.data.repository.BoardDocument
 import com.paper.sudoku.domain.model.GameStatus
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -33,6 +35,7 @@ import kotlinx.coroutines.coroutineScope
  * users/{uid}/completedGames/{hash}     one document per sessionKey
  * users/{uid}/sessions/{hash}           live/failed sessions only
  * users/{uid}/miniGames/{hash}          one Mini puzzle or legacy summary
+ * users/{uid}/hexGames/{hash}           one 16×16 board and its original result
  * ```
  */
 class CloudSyncRepository(
@@ -47,7 +50,8 @@ class CloudSyncRepository(
      */
     private val partitionState: PartitionState = PartitionState.readyGuest(),
     private val miniRepository: MiniRepository? = null,
-    private val achievementsRepository: AchievementsRepository? = null
+    private val achievementsRepository: AchievementsRepository? = null,
+    private val hexRepository: HexRepository? = null
 ) : CloudSyncEngine {
 
     private suspend fun checkpoint(uid: String, isActive: () -> Boolean) {
@@ -75,15 +79,15 @@ class CloudSyncRepository(
             Unit
         }
         checkpoint(uid, isActive)
-        val rootDeferred = async { serverRequest("Read account") { userRef.get(Source.SERVER).awaitResult() } }
+        // Capture the generation before any history reads. A simultaneous device
+        // finishing its own merge must not be overwritten by a partial snapshot.
+        val rootDoc = serverRequest("Read account") { userRef.get(Source.SERVER).awaitResult() }
         val completedDeferred = async { serverRequest("Read completed games") { completedRef.get(Source.SERVER).awaitResult() } }
         val sessionsDeferred = async { serverRequest("Read sessions") { sessionsRef.get(Source.SERVER).awaitResult() } }
         val profileDeferred = async { serverRequest("Read profile") { profileRef.get(Source.SERVER).awaitResult() } }
         val settingsDeferred = async { serverRequest("Read settings") { settingsRef.get(Source.SERVER).awaitResult() } }
         val achievementsDeferred = async { serverRequest("Read achievements") { achievementsRef.get(Source.SERVER).awaitResult() } }
-        val miniRef = userRef.collection("miniGames")
 
-        val rootDoc = rootDeferred.await()
         val remoteGames = completedDeferred.await().documents.mapNotNull { snapshot ->
             val data: Map<String, Any> = snapshot.data ?: return@mapNotNull null
             CloudCodec.completedGameFromMap(data)?.copy(ownerUid = uid)
@@ -288,22 +292,22 @@ class CloudSyncRepository(
         // Older published rules deny even an empty miniGames query. Keep that
         // read out of the shared download coroutine group: a denied query there
         // cancels all six reads before Classic or Daily can merge.
-        val miniFailure = syncMiniPartition {
-            val repository = miniRepository ?: return@syncMiniPartition
+        suspend fun syncBoards(repository: BoardRepository, collection: String, mode: String) = syncMiniPartition(mode) {
+            val refCollection = userRef.collection(collection)
             checkpoint(uid, isActive)
-            val remoteMini = serverRequest("Read Mini Sudoku (miniGames)") {
-                miniRef.get(Source.SERVER).awaitResult().documents.map { snapshot ->
-                    val doc = MiniDocument.fromMap(requireNotNull(snapshot.data))
+            val remoteBoards = serverRequest("Read $mode ($collection)") {
+                refCollection.get(Source.SERVER).awaitResult().documents.map { snapshot ->
+                    val doc = BoardDocument.fromMap(requireNotNull(snapshot.data), repository.geometry)
                     require(CloudCodec.documentId(doc.key) == snapshot.id)
                     doc
                 }
             }
-            syncMini(uid, repository, remoteMini, isActive) { local ->
+            syncMini(uid, repository, remoteBoards, isActive) { local ->
                 checkpoint(uid, isActive)
-                val ref = miniRef.document(CloudCodec.documentId(local.key))
-                serverRequest("Write Mini Sudoku (miniGames)") {
+                val ref = refCollection.document(CloudCodec.documentId(local.key))
+                serverRequest("Write $mode ($collection)") {
                     firestore.runTransaction { transaction ->
-                        val current = transaction.get(ref).data?.let(MiniDocument::fromMap)
+                        val current = transaction.get(ref).data?.let { BoardDocument.fromMap(it, repository.geometry) }
                         val winner = current?.merge(local) ?: local
                         if (winner != current) {
                             if (!isActive() || partitionState.current != uid) throw StaleSyncException(uid)
@@ -315,6 +319,8 @@ class CloudSyncRepository(
                 }
             }
         }
+        val miniFailure = miniRepository?.let { syncBoards(it, "miniGames", "Mini Sudoku") }
+        val hexFailure = hexRepository?.let { syncBoards(it, "hexGames", "16×16 Sudoku") }
         checkpoint(uid, isActive)
         // A union of offline histories can itself cross a milestone.
         syncOperation("Evaluate achievements") { achievementsRepository?.evaluate(expectedOwner = uid) }
@@ -341,25 +347,37 @@ class CloudSyncRepository(
 
         // Never publish incomplete lifetime totals or a successful sync stamp.
         if (miniFailure != null) throw miniFailure
+        if (hexFailure != null) throw hexFailure
         checkpoint(uid, isActive)
         val statisticsSnapshot = syncOperation("Build lifetime statistics") { buildStatisticsSnapshot(now) }
-        writeDocument(
-            ref = userRef.collection("meta").document(STATISTICS_DOCUMENT),
-            data = statisticsSnapshot,
-            uid = uid,
-            isActive = isActive
-        )
-        writeDocument(
-            ref = userRef,
-            data = mapOf(
-                "schemaVersion" to CloudCodec.SCHEMA_VERSION,
-                "lastSyncedAt" to now,
-                "updatedAt" to now
-            ),
-            uid = uid,
-            isActive = isActive
-        )
+        guardAgainstPurchaseData(statisticsSnapshot)
+        checkpoint(uid, isActive)
+        serverRequest("Commit lifetime statistics") {
+            firestore.runTransaction { tx ->
+                if (tx.get(userRef).data != rootDoc.data) {
+                    // Retry the whole merge through the coordinator, not just the write.
+                    throw java.io.InterruptedIOException("Account changed during merge")
+                }
+                if (!isActive() || partitionState.current != uid) throw StaleSyncException(uid)
+                tx.set(userRef.collection("meta").document(STATISTICS_DOCUMENT), statisticsSnapshot)
+                tx.set(userRef, mapOf(
+                    "schemaVersion" to CloudCodec.SCHEMA_VERSION,
+                    "lastSyncedAt" to now,
+                    "updatedAt" to now
+                ), SetOptions.merge())
+                true
+            }.awaitResult()
+        }
 
+        // Global is optional. A missing Global rules deployment must not break backup.
+        checkpoint(uid, isActive)
+        try {
+            serverRequest("Refresh Global") { LeaderboardRepository(firestore).publish(uid) }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            android.util.Log.w("PaperSync", "Global update deferred until the next sync.")
+        }
         SyncOutcome(initialBackup = !hasRemoteData, restored = hasRemoteData)
     }
 
@@ -375,9 +393,14 @@ class CloudSyncRepository(
         val userRef = firestore.collection("users").document(uid)
         deleteCollection(userRef.collection("completedGames"), uid)
         deleteCollection(userRef.collection("sessions"), uid)
+        if (hexRepository != null) {
+            deleteCollection(userRef.collection("hexGames"), uid) { data ->
+                BoardDocument.fromMap(data, hexRepository.geometry).status != GameStatus.IN_PROGRESS
+            }
+        }
         if (miniRepository != null) {
             deleteCollection(userRef.collection("miniGames"), uid) { data ->
-                MiniDocument.fromMap(data).status != GameStatus.IN_PROGRESS
+                BoardDocument.fromMap(data).status != GameStatus.IN_PROGRESS
             }
         }
         checkpoint(uid) { partitionState.current == uid }

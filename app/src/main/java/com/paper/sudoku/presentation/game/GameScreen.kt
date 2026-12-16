@@ -38,6 +38,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ArrowForward
@@ -204,7 +205,7 @@ fun GameScreen(
                 playCompletionWave(accepted, lineGlow, lineScale) { popup ->
                     if (seenScorePopupIds.add(popup.id)) scorePopups.add(popup)
                 }
-                if (accepted.celebrateBoard) viewModel.finishMiniAnimation(accepted.puzzleKey)
+                if (accepted.celebrateBoard) viewModel.finishBoardAnimation(accepted.puzzleKey)
             }
         }
     }
@@ -360,7 +361,7 @@ fun GameScreen(
 
     BackHandler {
         when {
-            state.geometry == BoardGeometry.MINI && state.hintDialog != null -> viewModel.dismissHint()
+            state.geometry != BoardGeometry.CLASSIC && state.hintDialog != null -> viewModel.dismissHint()
             state.showCompletionOverlay -> viewModel.dismissCompletionOverlay()
             state.paused -> {
                 viewModel.onExit()
@@ -384,8 +385,7 @@ fun GameScreen(
         state.isReview
 
     // Only show gameplay UI when not completed and not in completion overlay state
-    val showGameplay = (state.status == GameStatus.IN_PROGRESS ||
-        (state.geometry == BoardGeometry.MINI && state.isFinishing)) &&
+    val showGameplay = (state.status == GameStatus.IN_PROGRESS || state.isFinishing) &&
         !state.paused && 
         !state.showCompletionOverlay &&
         !state.showGameOverOverlay
@@ -407,7 +407,7 @@ fun GameScreen(
                 onNext = {
                     feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
                     val next = completion.nextLevel
-                    if (completion.mini) viewModel.load()
+                    if (completion.geometry != BoardGeometry.CLASSIC) viewModel.load()
                     else if (next != null) onNextLevel(completion.difficulty, next) else onHome()
                 },
                 onHome = {
@@ -462,7 +462,7 @@ fun GameScreen(
                 review = false,
                 lineGlow = lineGlow,
                 lineScale = lineScale,
-                scorePopups = if (state.geometry == BoardGeometry.MINI)
+                scorePopups = if (state.geometry != BoardGeometry.CLASSIC)
                     scorePopups.filterNot { it.type == com.paper.sudoku.domain.game.ScoreEventType.PUZZLE_COMPLETION }
                 else scorePopups,
                 onScorePopupFinished = { id -> scorePopups.removeAll { it.id == id } },
@@ -567,7 +567,7 @@ fun GameScreen(
                 }
             }
 
-        state.achievementUnlock?.takeUnless { state.geometry == BoardGeometry.MINI && state.isFinishing }?.let { unlocked ->
+        state.achievementUnlock?.takeUnless { state.geometry != BoardGeometry.CLASSIC && state.isFinishing }?.let { unlocked ->
             AchievementUnlockedDialog(
                 progress = unlocked,
                 onDismiss = {
@@ -757,7 +757,9 @@ private fun GameplayLayout(
                 Column(
                     modifier = Modifier
                         .width(controlsWidth)
-                        .fillMaxHeight(),
+                        .fillMaxHeight()
+                        .then(if (state.geometry == BoardGeometry.HEX && hintDialog == null)
+                            Modifier.verticalScroll(rememberScrollState()) else Modifier),
                     verticalArrangement = Arrangement.Center
                 ) {
                     AnimatedVisibility(
@@ -836,7 +838,7 @@ private fun GameplayLayout(
                             onNumber = onNumber,
                             sizing = sizing
                         )
-                        if (sizing.showInstruction) {
+                        if (sizing.showInstruction && state.geometry != BoardGeometry.HEX) {
                             Spacer(Modifier.height(sizing.keypadGap))
                             GameInstruction(state = state)
                         }
@@ -986,7 +988,7 @@ private fun GameplayLayout(
                                     onNumber = onNumber,
                                     sizing = sizing
                                 )
-                                if (sizing.showInstruction) {
+                                if (sizing.showInstruction && state.geometry != BoardGeometry.HEX) {
                                     Spacer(Modifier.height(sizing.keypadGap))
                                     GameInstruction(state = state)
                                 }
@@ -1051,7 +1053,7 @@ private fun SessionNoticeCard(
  * space Compose offers after system-bar insets. Keeping them in one place makes
  * the compact/normal differences explicit and testable in one glance.
  */
-private data class GameplaySizing(
+internal data class GameplaySizing(
     val compact: Boolean,
     val dense: Boolean,
     val condensedHeader: Boolean,
@@ -1073,7 +1075,7 @@ private data class GameplaySizing(
     val maxContentWidth: Dp
 )
 
-private fun gameplaySizing(width: Dp, height: Dp): GameplaySizing {
+internal fun gameplaySizing(width: Dp, height: Dp): GameplaySizing {
     val narrowWidth = width < 360.dp
     val compact = height < 800.dp || narrowWidth
     val dense = height < 620.dp || width < 340.dp
@@ -1160,36 +1162,64 @@ private fun BoardPane(
         // The largest square that fits both the available width and height.
         // This is what lets the board grow to the page edges on a phone and
         // stay fully visible with the controls in landscape.
-        val boardSize = minOf(maxWidth, maxHeight).coerceAtLeast(1.dp)
-        SudokuBoard(
-            geometry = state.geometry,
-            cells = state.cells,
-            selectedIndex = if (review) null else state.selectedIndex,
-            highlightedNumber = if (review) 0 else state.highlightedNumber,
-            highlightMatchingNumbers = !review && settings.highlightMatchingNumbers,
-            highlightMistakes = settings.highlightMistakes,
-            showConflictWarnings = !review && settings.immediateConflictWarnings,
-            errorIndices = if (review) emptySet() else state.errorIndices,
-            conflictIndices = if (review) emptySet() else state.conflictIndices,
-            hintFocusIndices = if (review) emptySet() else state.hintHighlight?.focusIndices.orEmpty(),
-            hintTargetIndex = if (review) null else state.hintHighlight?.targetIndex,
-            hintPatternIndices = if (review) emptySet() else state.hintHighlight?.patternIndices.orEmpty(),
-            hintEliminationIndices = if (review) emptySet() else state.hintHighlight?.eliminationIndices.orEmpty(),
-            hintCandidateOverlay = if (review) emptyMap() else state.hintHighlight?.candidateOverlay.orEmpty(),
-            hintEliminatedCandidates = if (review) emptyMap() else state.hintHighlight?.eliminatedCandidates.orEmpty(),
-            lineGlow = if (review) emptyMap() else lineGlow,
-            lineScale = if (review) emptyMap() else lineScale,
-            scorePopups = if (review) emptyList() else scorePopups,
-            onScorePopupFinished = onScorePopupFinished,
-            onCellClick = if (review) ({}) else onCellClick,
-            boardLoadId = if (review) 0 else state.boardLoadId,
-            lockBubble = if (review) null else lockBubble,
-            onLockBubbleFinished = if (review) ({}) else onLockBubbleFinished,
-            hintBulb = if (review) null else hintBulb,
-            onHintBulbFinished = if (review) ({}) else onHintBulbFinished,
-            onRevealStart = if (review) ({}) else onRevealStart,
-            modifier = Modifier.size(boardSize)
-        )
+        val hex = state.geometry == BoardGeometry.HEX
+        val controls = if (hex) 34.dp else 0.dp
+        val viewport = minOf(maxWidth, maxHeight - controls).coerceAtLeast(1.dp)
+        var enlarged by remember(boardLoadId, state.isFinishing) { mutableStateOf(false) }
+        val boardSize = if (enlarged) maxOf(768.dp, viewport * 1.5f) else viewport
+        val x = rememberScrollState()
+        val y = rememberScrollState()
+        val target = state.hintHighlight?.targetIndex ?: state.hintHighlight?.patternIndices?.firstOrNull()
+        val density = LocalDensity.current
+        LaunchedEffect(enlarged, viewport, target) {
+            if (enlarged) {
+                val anchor = target ?: state.selectedIndex ?: 119
+                fun offset(index: Int) = with(density) {
+                    (boardSize * ((index + 0.5f) / 16f) - viewport / 2).roundToPx()
+                }
+                x.scrollTo(offset(anchor % 16))
+                y.scrollTo(offset(anchor / 16))
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            if (hex) {
+                val selected = state.selectedIndex?.let { "R${it / 16 + 1} C${it % 16 + 1}" } ?: "1–9, A–G"
+                Text("$selected  ·  " + if (enlarged) "Drag to move · Fit board" else "Zoom in",
+                    Modifier.clickable { enlarged = !enlarged }.height(controls).padding(vertical = 5.dp),
+                    style = PaperTypography.labelMedium, color = LocalSudokuColors.current.sageAccent)
+            }
+            Box(Modifier.size(viewport).then(if (hex) Modifier.horizontalScroll(x).verticalScroll(y) else Modifier)) {
+                SudokuBoard(
+                    geometry = state.geometry,
+                    cells = state.cells,
+                    selectedIndex = if (review) null else state.selectedIndex,
+                    highlightedNumber = if (review) 0 else state.highlightedNumber,
+                    highlightMatchingNumbers = !review && settings.highlightMatchingNumbers,
+                    highlightMistakes = settings.highlightMistakes,
+                    showConflictWarnings = !review && settings.immediateConflictWarnings,
+                    errorIndices = if (review) emptySet() else state.errorIndices,
+                    conflictIndices = if (review) emptySet() else state.conflictIndices,
+                    hintFocusIndices = if (review) emptySet() else state.hintHighlight?.focusIndices.orEmpty(),
+                    hintTargetIndex = if (review) null else state.hintHighlight?.targetIndex,
+                    hintPatternIndices = if (review) emptySet() else state.hintHighlight?.patternIndices.orEmpty(),
+                    hintEliminationIndices = if (review) emptySet() else state.hintHighlight?.eliminationIndices.orEmpty(),
+                    hintCandidateOverlay = if (review) emptyMap() else state.hintHighlight?.candidateOverlay.orEmpty(),
+                    hintEliminatedCandidates = if (review) emptyMap() else state.hintHighlight?.eliminatedCandidates.orEmpty(),
+                    lineGlow = if (review) emptyMap() else lineGlow,
+                    lineScale = if (review) emptyMap() else lineScale,
+                    scorePopups = if (review) emptyList() else scorePopups,
+                    onScorePopupFinished = onScorePopupFinished,
+                    onCellClick = if (review) ({}) else onCellClick,
+                    boardLoadId = if (review) 0 else state.boardLoadId,
+                    lockBubble = if (review) null else lockBubble,
+                    onLockBubbleFinished = if (review) ({}) else onLockBubbleFinished,
+                    hintBulb = if (review) null else hintBulb,
+                    onHintBulbFinished = if (review) ({}) else onHintBulbFinished,
+                    onRevealStart = if (review) ({}) else onRevealStart,
+                    modifier = Modifier.size(boardSize)
+                )
+            }
+        }
     }
 }
 
@@ -1304,15 +1334,20 @@ private fun DifficultyHeading(
     condensed: Boolean = false
 ) {
     Text(
-        text = if (state.geometry == BoardGeometry.MINI) "Mini Sudoku" else state.difficulty.displayName,
+        text = when (state.geometry) {
+            BoardGeometry.HEX -> "16×16 Sudoku"
+            BoardGeometry.MINI -> "Mini Sudoku"
+            BoardGeometry.CLASSIC -> state.difficulty.displayName
+        },
         style = PaperTypography.titleLarge.copy(
             fontSize = opticalSp(21f, OpticalTier.Body),
             lineHeight = opticalSp(27f, OpticalTier.Body)
         ),
-        color = if (state.geometry == BoardGeometry.MINI) colors.sageAccent else difficultyColor(state.difficulty)
+        color = if (state.geometry != BoardGeometry.CLASSIC) colors.sageAccent else difficultyColor(state.difficulty)
     )
     Spacer(Modifier.height(if (compact) 1.dp else 2.dp))
     val subtitle = when {
+            state.geometry == BoardGeometry.HEX -> "4 × 4 boxes"
             state.geometry == BoardGeometry.MINI -> if (condensed) "6 × 6" else "6 × 6 · 2 × 3 boxes"
             state.isDaily && state.dailyDate != null ->
                 "Daily puzzle · ${state.dailyDate.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()))}"
@@ -1325,7 +1360,7 @@ private fun DifficultyHeading(
     Text(
         text = buildAnnotatedString {
             append(subtitle)
-            if (state.geometry == BoardGeometry.MINI) {
+            if (state.geometry != BoardGeometry.CLASSIC) {
                 append(" · ")
                 withStyle(SpanStyle(color = accent)) { append(state.difficulty.displayName) }
             }
@@ -1496,12 +1531,12 @@ private fun PaperIconButton(
 }
 
 @Composable
-private fun ToolsRow(
+internal fun ToolsRow(
     state: GameUiState,
     onUndo: () -> Unit,
     onErase: () -> Unit,
     onNotes: () -> Unit,
-    onHint: () -> Unit,
+    onHint: (() -> Unit)?,
     sizing: GameplaySizing
 ) {
     val colors = LocalSudokuColors.current
@@ -1545,16 +1580,21 @@ private fun ToolsRow(
             buttonHeight = sizing.toolsHeight,
             iconSize = sizing.toolsIconSize
         )
-        ToolButton(
-            icon = Icons.Outlined.Lightbulb,
-            label = "Hint",
-            enabled = state.status == GameStatus.IN_PROGRESS && !state.paused,
-            tint = colors.hint,
-            onClick = onHint,
-            modifier = Modifier.weight(1f),
-            buttonHeight = sizing.toolsHeight,
-            iconSize = sizing.toolsIconSize
-        )
+        if (onHint == null) {
+            // Preserve Classic tool widths and placement without exposing a hint action.
+            Spacer(Modifier.weight(1f))
+        } else {
+            ToolButton(
+                icon = Icons.Outlined.Lightbulb,
+                label = "Hint",
+                enabled = state.status == GameStatus.IN_PROGRESS && !state.paused,
+                tint = colors.hint,
+                onClick = onHint,
+                modifier = Modifier.weight(1f),
+                buttonHeight = sizing.toolsHeight,
+                iconSize = sizing.toolsIconSize
+            )
+        }
     }
 }
 
@@ -1625,7 +1665,7 @@ private fun ToolButton(
 }
 
 @Composable
-private fun NumberPad(
+internal fun NumberPad(
     state: GameUiState,
     onNumber: (Int) -> Unit,
     sizing: GameplaySizing
@@ -1638,39 +1678,44 @@ private fun NumberPad(
     
     val keypadFont = HandwrittenFamily
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.paperSecondary.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
-            .padding(
-                horizontal = if (sizing.compact) 6.dp else 8.dp,
-                vertical = sizing.keypadVerticalPadding
-            ),
-        horizontalArrangement = Arrangement.spacedBy(sizing.keypadSpacing)
-    ) {
-        for (digit in state.geometry.digits) {
-            val isCompleted = digit in state.completedNumbers
-            val isHighlighted = state.highlightedNumber == digit
-            
-            NumberPadButton(
-                digit = digit,
-                onClick = { onNumber(digit) },
-                enabled = canEnterNumber,
-                isCompleted = isCompleted,
-                isHighlighted = isHighlighted,
-                colors = colors,
-                font = keypadFont,
-                modifier = Modifier.weight(1f),
-                buttonHeight = sizing.keypadButtonHeight,
-                digitFontSize = sizing.keypadFontSize
-            )
+    val hex = state.geometry == BoardGeometry.HEX
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        for (row in state.geometry.digits.chunked(if (hex) 8 else state.geometry.size)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.paperSecondary.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                    .padding(
+                        horizontal = if (sizing.compact) 6.dp else 8.dp,
+                        vertical = if (hex) 2.dp else sizing.keypadVerticalPadding
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(sizing.keypadSpacing)
+            ) {
+                for (digit in row) {
+                    val isCompleted = digit in state.completedNumbers
+                    val isHighlighted = state.highlightedNumber == digit
+
+                    NumberPadButton(
+                        symbol = state.geometry.symbol(digit),
+                        onClick = { onNumber(digit) },
+                        enabled = canEnterNumber,
+                        isCompleted = isCompleted,
+                        isHighlighted = isHighlighted,
+                        colors = colors,
+                        font = keypadFont,
+                        modifier = Modifier.weight(1f),
+                        buttonHeight = if (hex) 42.dp else sizing.keypadButtonHeight,
+                        digitFontSize = sizing.keypadFontSize
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
 private fun NumberPadButton(
-    digit: Int,
+    symbol: String,
     onClick: () -> Unit,
     enabled: Boolean,
     isCompleted: Boolean,
@@ -1745,7 +1790,7 @@ private fun NumberPadButton(
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = digit.toString(),
+            text = symbol,
             fontSize = opticalSp(digitFontSize.value, OpticalTier.Display),
             lineHeight = opticalSp(digitFontSize.value * 1.15f, OpticalTier.Display),
             fontWeight = FontWeight.SemiBold,
@@ -2079,9 +2124,13 @@ private fun GameCompletedScreen(
             )
             Spacer(Modifier.height(18.dp))
             PaperPill(
-                text = if (summary.mini) "Mini Sudoku" else summary.difficulty.displayName + if (summary.isDaily) " · Daily" else "",
-                containerColor = (if (summary.mini) colors.sageAccent else difficultyColor(summary.difficulty)).copy(alpha = 0.12f),
-                contentColor = if (summary.mini) colors.sageAccent else difficultyColor(summary.difficulty)
+                text = when (summary.geometry) {
+                    BoardGeometry.HEX -> "16×16 · ${summary.difficulty.displayName}"
+                    BoardGeometry.MINI -> "Mini Sudoku"
+                    BoardGeometry.CLASSIC -> summary.difficulty.displayName + if (summary.isDaily) " · Daily" else ""
+                },
+                containerColor = (if (summary.geometry != BoardGeometry.CLASSIC) colors.sageAccent else difficultyColor(summary.difficulty)).copy(alpha = 0.12f),
+                contentColor = if (summary.geometry != BoardGeometry.CLASSIC) colors.sageAccent else difficultyColor(summary.difficulty)
             )
             Spacer(Modifier.height(24.dp))
 
@@ -2180,10 +2229,10 @@ private fun GameCompletedScreen(
 
             Spacer(Modifier.height(28.dp))
             PrimaryActionButton(
-                text = if (summary.mini || summary.nextLevel != null) "Next puzzle" else "Back to puzzles",
+                text = if (summary.geometry != BoardGeometry.CLASSIC || summary.nextLevel != null) "Next puzzle" else "Back to puzzles",
                 onClick = onNext,
                 modifier = Modifier.fillMaxWidth(),
-                leadingIcon = if (summary.mini || summary.nextLevel != null) Icons.Outlined.ArrowForward else Icons.Outlined.Home
+                leadingIcon = if (summary.geometry != BoardGeometry.CLASSIC || summary.nextLevel != null) Icons.Outlined.ArrowForward else Icons.Outlined.Home
             )
             Spacer(Modifier.height(4.dp))
             QuietActionButton(

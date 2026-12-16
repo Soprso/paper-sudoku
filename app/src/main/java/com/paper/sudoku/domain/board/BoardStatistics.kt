@@ -1,11 +1,11 @@
-package com.paper.sudoku.domain.mini
+package com.paper.sudoku.domain.board
 
 import com.paper.sudoku.domain.model.Difficulty
 import java.time.LocalDate
 
 /** One played puzzle, even after resuming or restarting. Dates are recorded
  * in the player's local calendar at completion, not the restoring device's zone. */
-data class MiniResult(
+data class BoardResult(
     val difficulty: Difficulty,
     val elapsed: Long,
     val previousMillis: Long,
@@ -15,8 +15,8 @@ data class MiniResult(
     val hints: Int
 )
 
-data class MiniStatistics(
-    val results: List<MiniResult> = emptyList(),
+data class BoardStatistics(
+    val results: List<BoardResult> = emptyList(),
     val legacyCompleted: Int = 0,
     val legacyPoints: Int = 0,
     val legacyBest: Long? = null,
@@ -32,6 +32,9 @@ data class MiniStatistics(
     val average = if (times.isEmpty()) null else times.sum() / times.size
     val playedByDifficulty = results.groupingBy { it.difficulty }.eachCount()
     val completedByDifficulty = wins.groupingBy { it.difficulty }.eachCount()
+    val pointsByDifficulty = wins.groupBy { it.difficulty }.mapValues { (_, results) ->
+        results.sumOf { it.score }
+    }
     val flawless = wins.count { it.mistakes == 0 }
     val noHints = wins.count { it.hints == 0 }
     val perfectRun: Int

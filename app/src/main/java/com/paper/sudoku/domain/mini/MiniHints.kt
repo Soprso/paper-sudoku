@@ -1,7 +1,6 @@
 package com.paper.sudoku.domain.mini
 
 import com.paper.sudoku.domain.hints.CellElimination
-import com.paper.sudoku.domain.hints.HintPosition
 import com.paper.sudoku.domain.hints.HintPresentation
 import com.paper.sudoku.domain.hints.HintResult
 import com.paper.sudoku.domain.hints.HintTechnique
@@ -9,12 +8,6 @@ import com.paper.sudoku.domain.hints.HintUnavailableReason
 import com.paper.sudoku.domain.hints.SudokuHint
 import com.paper.sudoku.domain.hints.candidateLabel
 import com.paper.sudoku.domain.model.BoardGeometry.MINI
-
-data class MiniPosition(
-    val grid: List<Int>,
-    val removed: Map<Int, Set<Int>> = emptyMap(),
-    val preferred: Int? = null
-) : HintPosition
 
 object MiniHints {
     private fun name(i: Int) = "Row ${MINI.row(i) + 1}, Column ${MINI.col(i) + 1}"

@@ -87,6 +87,7 @@ fun AchievementsTab(
     rankScrollState: androidx.compose.foundation.ScrollState,
     positionedRankOrdinal: Int,
     onRankPositioned: (Int) -> Unit,
+    owner: String? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSudokuColors.current
@@ -104,6 +105,7 @@ fun AchievementsTab(
             onRankPositioned = onRankPositioned
         )
 
+        ChampionshipMedals(owner, public = false)
         val achievements = state?.achievements.orEmpty()
         if (achievements.isEmpty()) {
             PaperCard(Modifier.fillMaxWidth()) {
@@ -547,11 +549,12 @@ private fun RankMedallion(
 }
 
 @Composable
-internal fun MiniBadges(state: AchievementUiState?) {
-    val items = state?.achievements.orEmpty().filter { it.definition.category == AchievementCategory.MINI }
+internal fun BoardBadges(state: AchievementUiState?, hex: Boolean) {
+    val category = if (hex) AchievementCategory.HEX else AchievementCategory.MINI
+    val items = state?.achievements.orEmpty().filter { it.definition.category == category }
     if (items.isEmpty()) return
     var selected by remember { mutableStateOf<AchievementProgress?>(null) }
-    CategorySection(AchievementCategory.MINI, items) { selected = it }
+    CategorySection(category, items) { selected = it }
     selected?.let { AchievementDetailDialog(progress = it, onDismiss = { selected = null }) }
 }
 
@@ -920,5 +923,5 @@ private fun achievementAccent(category: AchievementCategory, colors: SudokuColor
     AchievementCategory.SPEED -> Color(0xFF4A82C5)
     AchievementCategory.PRECISION -> colors.sageAccent
     AchievementCategory.MASTERY -> Color(0xFF8C7BB8)
-    AchievementCategory.MINI -> colors.sageAccent
+    AchievementCategory.HEX, AchievementCategory.MINI -> colors.sageAccent
 }

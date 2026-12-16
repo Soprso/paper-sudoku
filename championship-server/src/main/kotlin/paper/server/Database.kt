@@ -1,0 +1,78 @@
+package paper.server
+
+import com.google.cloud.firestore.DocumentSnapshot
+import com.google.cloud.firestore.FieldPath
+import com.google.cloud.firestore.Firestore
+import com.google.cloud.firestore.Query
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+
+internal typealias Fields = Map<String, Any>
+internal data class Document(val data: Fields, val generation: String)
+
+internal interface Transaction {
+    fun read(paths: List<String>): Map<String, Document>
+    fun get(path: String) = read(listOf(path))[path]
+    fun create(path: String, fields: Fields)
+    fun set(path: String, fields: Fields)
+    fun update(path: String, fields: Fields)
+}
+
+internal interface Database {
+    fun <T> atomic(operation: (Transaction) -> T): T
+    fun read(path: String): Document?
+    fun list(collection: String, after: String? = null, pending: Boolean? = null, limit: Int = 10): List<String>
+}
+
+private fun DocumentSnapshot.record(): Document? {
+    val values = data ?: return null
+    val created = checkNotNull(createTime)
+    return Document(values, "${created.seconds}:${created.nanos}")
+}
+
+internal class FirestoreDatabase(private val db: Firestore) : Database {
+    override fun read(path: String) = db.document(path).get().get(8, TimeUnit.SECONDS).record()
+
+    override fun list(collection: String, after: String?, pending: Boolean?, limit: Int): List<String> {
+        var q: Query = db.collection(collection)
+        if (pending != null) q = q.whereEqualTo("pending", pending)
+        q = q.orderBy(FieldPath.documentId(), if (pending == true) Query.Direction.ASCENDING else Query.Direction.DESCENDING)
+        if (after != null) q = q.startAfter(after)
+        return q.limit(limit).get().get(10, TimeUnit.SECONDS).documents.map { it.id }
+    }
+
+    override fun <T> atomic(operation: (Transaction) -> T): T = try {
+        db.runTransaction { native ->
+            operation(object : Transaction {
+                override fun read(paths: List<String>): Map<String, Document> {
+                    if (paths.isEmpty()) return emptyMap()
+                    val refs = paths.distinct().map(db::document).toTypedArray()
+                    return native.getAll(*refs).get().mapNotNull { snap ->
+                        snap.record()?.let { snap.reference.path to it }
+                    }.toMap()
+                }
+
+                override fun create(path: String, fields: Fields) { native.create(db.document(path), fields) }
+                override fun set(path: String, fields: Fields) { native.set(db.document(path), fields) }
+                override fun update(path: String, fields: Fields) { native.update(db.document(path), fields) }
+            })
+        }.get(45, TimeUnit.SECONDS)
+    } catch (e: ExecutionException) {
+        // Preserve application rejections across Firestore's async transaction boundary.
+        throw (generateSequence(e as Throwable) { it.cause }.filterIsInstance<Rejected>().firstOrNull() ?: e)
+    }
+}
+
+internal class Rejected(val status: Int, val code: String) : RuntimeException(code)
+internal fun ensure(condition: Boolean, status: Int, code: String) {
+    if (!condition) throw Rejected(status, code)
+}
+
+internal fun Fields.text(key: String) = getValue(key) as String
+internal fun Fields.number(key: String) = getValue(key) as Long
+internal fun Fields.int(key: String) = Math.toIntExact(number(key))
+@Suppress("UNCHECKED_CAST")
+internal fun Fields.fields(key: String) = getValue(key) as Fields
+internal fun Fields.versioned() = apply { check(number("schema") == 1L) }
+internal fun record(vararg pairs: Pair<String, Any>): Fields = mapOf("schema" to 1L, *pairs)
+internal fun Document?.required() = (this ?: throw Rejected(404, "NOT_FOUND")).data.versioned()

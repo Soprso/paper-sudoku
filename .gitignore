@@ -18,6 +18,17 @@ app/google-services.json
 # Signing configurations
 /signing.properties
 /secrets.properties
+.env
+.env.*
+*.pem
+*.key
+*service-account*.json
+*serviceAccount*.json
+*firebase-adminsdk*.json
+firebase-admin.json
+*credentials*.json
+**/secrets/
+championship-server/*.json
 
 # IDE
 .idea/

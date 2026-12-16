@@ -1,5 +1,7 @@
 package com.paper.sudoku.domain.model
 
+import com.paper.sudoku.domain.retention.ReminderFrequency
+
 enum class ThemeMode {
     LIGHT;
 
@@ -31,7 +33,12 @@ data class AppSettings(
     val autoRemoveConflictingNotes: Boolean = true,
     val mistakeLimit: Int = 3,
     val themeMode: ThemeMode = ThemeMode.LIGHT,
-    val fontStyle: AppFont = AppFont.PATRICK_HAND
+    val fontStyle: AppFont = AppFont.PATRICK_HAND,
+    val remindersEnabled: Boolean = true,
+    val reminderFrequency: ReminderFrequency = ReminderFrequency.BALANCED,
+    val notificationPermissionAsked: Boolean = false,
+    val notificationOnboardingCompleted: Boolean = false,
+    val remindersPreferenceSet: Boolean = false
 ) {
     val mistakeLimitIsUnlimited: Boolean get() = mistakeLimit == 0
 }

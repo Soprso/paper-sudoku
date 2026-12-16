@@ -5,7 +5,7 @@ import com.paper.sudoku.data.database.AppDatabase
 import com.paper.sudoku.data.entity.CompletedGameEntity
 import com.paper.sudoku.data.partition.PartitionState
 import com.paper.sudoku.domain.model.Difficulty
-import com.paper.sudoku.domain.mini.MiniStatistics
+import com.paper.sudoku.domain.board.BoardStatistics
 import com.paper.sudoku.domain.model.DifficultyStatistics
 import com.paper.sudoku.domain.model.LevelProgress
 import com.paper.sudoku.domain.model.ModeStatistics
@@ -20,7 +20,8 @@ class StatisticsRepository(
     private val database: AppDatabase,
     private val clock: () -> Long = System::currentTimeMillis,
     private val partitionState: PartitionState = PartitionState.readyGuest(),
-    private val miniRepository: MiniRepository? = null
+    private val miniRepository: MiniRepository? = null,
+    private val hexRepository: HexRepository? = null
 ) {
     private val completedDao = database.completedGameDao()
     private val sessionDao = database.gameSessionDao()
@@ -35,7 +36,8 @@ class StatisticsRepository(
         partitionState.awaitReady()
         val owner = partitionState.current
         val games = completedDao.getAllForOwner(owner)
-        val mini = miniRepository?.statistics(owner, today) ?: MiniStatistics(today = today)
+        val hex = hexRepository?.statistics(owner, today) ?: BoardStatistics(today = today)
+        val mini = miniRepository?.statistics(owner, today) ?: BoardStatistics(today = today)
         val failed = sessionDao.countByStatusForOwner("FAILED", owner)
         val dailyDates = games.asSequence()
             .filter { it.isDaily }
@@ -71,7 +73,8 @@ class StatisticsRepository(
             bestTimes = bestTimes,
             totalSolvingTimeMillis = games.sumOf { it.durationMillis },
             totalHintsUsed = games.sumOf { it.hintsUsed },
-            totalScore = games.sumOf { it.score } + mini.points,
+            totalScore = games.sumOf { it.score } + mini.points + hex.points,
+            hex = hex,
             mini = mini,
             completionsByDifficulty = counts,
             lastSevenDays = lastSevenDays,
@@ -93,7 +96,7 @@ class StatisticsRepository(
     }
 
     /**
-     * Classic, Daily, Shop and Mini statistics for the Profile page.
+     * Classic, Daily, Shop, Mini and 16×16 statistics for the Profile page.
      *
      * Reads the same [CompletedGameEntity] rows as [overview] and partitions
      * them by [CompletedGameEntity.isDaily] and the isolated `shop:` session
@@ -114,7 +117,8 @@ class StatisticsRepository(
             classic = buildModeStatistics(classicGames),
             daily = buildModeStatistics(dailyGames),
             shop = buildModeStatistics(shopGames),
-            mini = miniRepository?.statistics(owner) ?: MiniStatistics()
+            hex = hexRepository?.statistics(owner) ?: BoardStatistics(),
+            mini = miniRepository?.statistics(owner) ?: BoardStatistics()
         )
     }
 
@@ -164,6 +168,7 @@ class StatisticsRepository(
             dailyDao.clearCompletionFlagsForOwner(owner)
         }
         miniRepository?.clearFinished(owner)
+        hexRepository?.clearFinished(owner)
     }
 
     suspend fun completedDailyDates(): Set<LocalDate> =

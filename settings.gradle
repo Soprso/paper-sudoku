@@ -16,3 +16,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "Paper Sudoku"
 include ':app'
+include ':championship'
+include ':championship-server'

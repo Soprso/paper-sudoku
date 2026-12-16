@@ -359,7 +359,26 @@ object AchievementCatalog {
             icon = AchievementIcon.CROWN,
             difficulty = Difficulty.DIABOLICAL
         )
-    ) + miniBadges()
+    ) + miniBadges() + hexBadges()
+
+    private fun hexBadges() = buildList {
+        fun badge(id: String, title: String, goal: String, metric: AchievementMetric, target: Int,
+                  icon: AchievementIcon, difficulty: Difficulty? = null) {
+            add(def("hex_$id", title, "16×16 Sudoku", AchievementCategory.HEX, goal, metric,
+                target, "puzzles", icon, difficulty))
+        }
+        for ((count, title) in listOf(1 to "Beyond Nine", 5 to "Wide Horizons", 25 to "Grid Architect",
+            100 to "Master of Sixteen")) {
+            badge("solves_$count", title, "Complete $count distinct 16×16 ${if (count == 1) "puzzle" else "puzzles"}",
+                AchievementMetric.DISTINCT_PUZZLES, count, AchievementIcon.GRID)
+        }
+        for (difficulty in Difficulty.entries) {
+            badge(difficulty.name.lowercase(), "${difficulty.displayName} × 16", "Complete 3 ${difficulty.displayName} 16×16 puzzles",
+                AchievementMetric.DIFFICULTY, 3, AchievementIcon.CROWN, difficulty)
+        }
+        badge("flawless", "Clean Grid", "Solve a 16×16 without mistakes", AchievementMetric.FLAWLESS, 1, AchievementIcon.SHIELD)
+        badge("no_hints", "Solo Sixteen", "Solve a 16×16 without hints", AchievementMetric.NO_HINTS, 1, AchievementIcon.STAR)
+    }
 
     private fun miniBadges() = buildList {
         fun badge(id: String, name: String, requirement: String, metric: AchievementMetric,

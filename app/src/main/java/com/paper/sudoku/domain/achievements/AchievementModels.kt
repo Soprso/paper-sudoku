@@ -64,7 +64,8 @@ enum class AchievementCategory(val title: String, val subtitle: String) {
     SPEED("Speed solver", "Finish a page against the clock."),
     PRECISION("Precision", "Clean solves with no slips or hints."),
     MASTERY("Difficulty mastery", "Ten pages on each difficulty."),
-    MINI("Mini Sudoku", "Milestones for your 6 × 6 puzzles.")
+    MINI("Mini Sudoku", "Milestones for your 6 × 6 puzzles."),
+    HEX("16×16 Sudoku", "Milestones for your 4 × 4 box puzzles.")
 }
 
 enum class AchievementIcon {
@@ -136,7 +137,8 @@ data class AchievementSnapshot(
     val noHintPuzzles: Int = 0,
     val perfectPuzzles: Int = 0,
     val difficultyCounts: Map<Difficulty, Int> = emptyMap(),
-    val mini: com.paper.sudoku.domain.mini.MiniStatistics = com.paper.sudoku.domain.mini.MiniStatistics()
+    val mini: com.paper.sudoku.domain.board.BoardStatistics = com.paper.sudoku.domain.board.BoardStatistics(),
+    val hex: com.paper.sudoku.domain.board.BoardStatistics = com.paper.sudoku.domain.board.BoardStatistics()
 )
 
 data class AchievementUiState(

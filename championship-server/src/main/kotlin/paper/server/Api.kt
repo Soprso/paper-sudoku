@@ -1,0 +1,172 @@
+package paper.server
+
+import com.paper.sudoku.domain.championship.ChampionshipWeek
+import com.paper.sudoku.domain.championship.Round
+import io.ktor.http.*
+import io.ktor.server.application.*
+import io.ktor.server.plugins.*
+import io.ktor.server.plugins.bodylimit.*
+import io.ktor.server.plugins.statuspages.*
+import io.ktor.server.request.*
+import io.ktor.server.response.*
+import io.ktor.server.routing.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.*
+import java.time.Instant
+import java.util.concurrent.TimeUnit
+
+internal fun interface Identity { fun verify(token: String): String }
+
+/** Instance protection, not a distributed quota. Never trust a client forwarding header. */
+internal class Limits(private val minute: () -> Long = { TimeUnit.NANOSECONDS.toMinutes(System.nanoTime()) }) {
+    private var window = minute()
+    private val counts = mutableMapOf<String, Int>()
+    @Synchronized fun take(bucket: String, maximum: Int) {
+        val time = minute()
+        if (time != window) { counts.clear(); window = time }
+        val count = counts.getOrDefault(bucket, 0)
+        ensure(count < maximum, 429, "RATE_LIMIT")
+        counts[bucket] = count + 1
+    }
+}
+
+private fun json(value: Any): JsonElement = when (value) {
+    is Map<*, *> -> buildJsonObject { value.forEach { (k, v) -> put(k as String, json(checkNotNull(v))) } }
+    is List<*> -> buildJsonArray { value.forEach { add(json(checkNotNull(it))) } }
+    is Boolean -> JsonPrimitive(value)
+    is Number -> JsonPrimitive(value)
+    is String -> JsonPrimitive(value)
+    else -> error("Missing explicit DTO")
+}
+
+private suspend fun ApplicationCall.reply(data: Fields, status: Int = 200) {
+    response.header(HttpHeaders.CacheControl, "no-store")
+    respondText(json(data + ("api" to 1)).toString(), ContentType.Application.Json, HttpStatusCode.fromValue(status))
+}
+
+private suspend fun ApplicationCall.payload(names: List<String>): JsonObject {
+    if (request.httpMethod == HttpMethod.Get) return JsonObject(emptyMap())
+    ensure(request.contentType().withoutParameters() == ContentType.Application.Json, 415, "JSON_REQUIRED")
+    val raw = receiveText()
+    val obj = try { Json.parseToJsonElement(raw) as? JsonObject }
+        catch (_: SerializationException) { null } ?: throw Rejected(400, "INVALID_BODY")
+    ensure(obj.keys == names.toSet() && obj.all { (k, v) ->
+        v is JsonPrimitive && v !is JsonNull && if (k == "revision") !v.isString && v.longOrNull != null else v.isString
+    }, 400, "INVALID_BODY")
+    return obj
+}
+
+private class Request(val call: RoutingCall, val body: JsonObject, val uid: String, val at: Instant, val events: Events) {
+    val id get() = call.pathParameters["id"] ?: throw Rejected(400, "INVALID_EVENT")
+    val player by lazy { events.participation(id, uid, at) }
+    val slot get() = Round.entries.firstOrNull { it.name == call.pathParameters["slot"] }
+        ?: throw Rejected(400, "INVALID_ROUND")
+    val after get() = call.request.queryParameters["after"]?.also { week(it) }
+    fun field(name: String) = body.getValue(name).jsonPrimitive.content
+}
+
+internal fun Application.api(events: Events, auth: Identity, wake: () -> Unit = {}) {
+    install(RequestBodyLimit) { bodyLimit { 4096L } }
+    install(StatusPages) {
+        exception<Throwable> { call, failure ->
+            if (failure is CancellationException || failure is Error) throw failure
+            val problem = when (failure) {
+                is Rejected -> failure
+                is PayloadTooLargeException -> Rejected(413, "BODY_TOO_LARGE")
+                is BadRequestException -> Rejected(400, "INVALID_BODY")
+                else -> Rejected(503, "UNAVAILABLE")
+            }
+            if (problem.status >= 500) log("request_failed", problem.code, failure.javaClass.simpleName)
+            call.reply(mapOf("error" to problem.code), problem.status)
+        }
+        status(HttpStatusCode.NotFound) { call, _ -> call.reply(mapOf("error" to "NOT_FOUND"), 404) }
+    }
+    val limits = Limits()
+    val capacity = Semaphore(16)
+    val readiness = Readiness(events.db)
+    routing {
+        get("/health") { call.reply(mapOf("alive" to true)) }
+        get("/ready") {
+            withContext(Dispatchers.IO) { readiness.verify() }
+            call.reply(mapOf("ready" to true))
+        }
+        route("/v1") {
+            fun endpoint(path: String, method: HttpMethod = HttpMethod.Get, vararg fields: String,
+                         guest: Boolean = false, operation: Request.() -> Fields) {
+                route(path, method) {
+                    handle {
+                        val start = System.nanoTime()
+                        limits.take("all", 600)
+                        if (guest) limits.take("public", 100)
+                        ensure(capacity.tryAcquire(), 503, "BUSY")
+                        try {
+                            val token = if (guest) "" else {
+                                val bearer = call.request.headers.getAll(HttpHeaders.Authorization)?.singleOrNull()
+                                ensure(bearer != null && bearer.startsWith("Bearer ") && bearer.length in 8..8192,
+                                    401, "UNAUTHENTICATED")
+                                checkNotNull(bearer).substring(7)
+                            }
+                            val body = withTimeoutOrNull(8000) { call.payload(fields.toList()) }
+                                ?: throw Rejected(408, "BODY_TIMEOUT")
+                            // The complete payload is present. Keep this one server time for all retries.
+                            val arrival = events.clock.instant()
+                            val output = withContext(Dispatchers.IO) {
+                                val uid = if (guest) "" else auth.verify(token).also {
+                                    user(it)
+                                    limits.take("uid:$it", 40)
+                                    if (path.endsWith("results")) limits.take("pages:$it", 6)
+                                }
+                                wake()
+                                Request(call, body, uid, arrival, events).operation()
+                            }
+                            call.reply(output + ("serverNow" to events.clock.millis()))
+                            log("http", path, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start).toString())
+                        } finally { capacity.release() }
+                    }
+                }
+            }
+            endpoint("weeks/current", guest = true) {
+                events.status(ChampionshipWeek.preview(at).id, at)
+            }
+            endpoint("weeks/{id}", guest = true) { events.status(id, at) }
+            endpoint("history") { mapOf("events" to events.db.list("championships", after, pending = false)) }
+            endpoint("weeks/{id}/eligibility") { player.eligibility(call.request.queryParameters["zone"].orEmpty()) }
+            endpoint("weeks/{id}/registration") { player.me(registrationOnly = true) }
+            endpoint("weeks/{id}/register", HttpMethod.Post, "zone", "version") {
+                player.register(field("zone"), field("version"))
+            }
+            endpoint("weeks/{id}/withdraw", HttpMethod.Post) { player.withdraw() }
+            endpoint("weeks/{id}/me") { player.me() }
+            endpoint("weeks/{id}/rounds/{slot}/start", HttpMethod.Post) { player.start(slot) }
+            endpoint("weeks/{id}/rounds/{slot}/draft", HttpMethod.Put, "grid", "revision", "notes") {
+                player.save(slot, field("grid"), field("revision").toLong(), field("notes"))
+            }
+            endpoint("weeks/{id}/rounds/{slot}/submit", HttpMethod.Post, "grid") {
+                player.submit(slot, field("grid"), call.request.headers.getAll("Idempotency-Key")?.singleOrNull().orEmpty())
+            }
+            endpoint("weeks/{id}/rounds/{slot}/receipt") { player.receipt(slot) }
+            endpoint("weeks/{id}/results") {
+                val offset = (call.request.queryParameters["offset"] ?: "0").toIntOrNull()
+                    ?.takeIf { it in 0..PILOT_LIMIT } ?: throw Rejected(400, "INVALID_OFFSET")
+                events.history.results(id, uid, at, false, offset)
+            }
+            endpoint("weeks/{id}/results/me") { events.history.results(id, uid, at, true, 0) }
+            endpoint("me/credits") { events.history.awards(uid, after, false) }
+            endpoint("me/medals") { events.history.awards(uid, after, true) }
+        }
+    }
+}
+
+private class Readiness(private val db: Database) {
+    private var next = 0L
+    private var ready = false
+    @Synchronized fun verify() {
+        if (System.currentTimeMillis() >= next) {
+            ready = runCatching { db.read("championshipOps/readiness") }.isSuccess
+            next = System.currentTimeMillis() + if (ready) 60_000 else 10_000
+        }
+        ensure(ready, 503, "UNAVAILABLE")
+    }
+}

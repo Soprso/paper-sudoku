@@ -1,0 +1,9 @@
+// Standalone build for the container: no Android plugin, SDK or Google app config.
+pluginManagement {
+    repositories { mavenCentral(); gradlePluginPortal() }
+    plugins { id 'org.jetbrains.kotlin.jvm' version '2.2.21' }
+}
+dependencyResolutionManagement { repositories { mavenCentral() } }
+rootProject.name = 'championship-server'
+include ':championship'
+project(':championship').projectDir = file('../championship')

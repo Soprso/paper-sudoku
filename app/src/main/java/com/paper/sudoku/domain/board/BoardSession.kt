@@ -1,4 +1,4 @@
-package com.paper.sudoku.domain.mini
+package com.paper.sudoku.domain.board
 
 import com.paper.sudoku.domain.game.MoveOutcome
 import com.paper.sudoku.domain.game.PlaySession
@@ -6,15 +6,26 @@ import com.paper.sudoku.domain.game.PlaySnapshot
 import com.paper.sudoku.domain.game.ScoreEvent
 import com.paper.sudoku.domain.game.ScoreEventType
 import com.paper.sudoku.domain.game.ScoringConfig
+import com.paper.sudoku.domain.hex.HexHints
+import com.paper.sudoku.domain.hex.HexRules
+import com.paper.sudoku.domain.hints.HintPosition
 import com.paper.sudoku.domain.hints.HintResult
 import com.paper.sudoku.domain.hints.SudokuHint
-import com.paper.sudoku.domain.model.BoardGeometry.MINI
+import com.paper.sudoku.domain.mini.MiniHints
+import com.paper.sudoku.domain.mini.MiniRules
+import com.paper.sudoku.domain.model.BoardGeometry.HEX
 import com.paper.sudoku.domain.model.GameStatus
 import com.paper.sudoku.domain.model.SudokuCell
 import java.util.UUID
 
-data class MiniSnapshot(
-    val puzzle: MiniPuzzle,
+data class BoardPosition(
+    val grid: List<Int>,
+    val removed: Map<Int, Set<Int>> = emptyMap(),
+    val preferred: Int? = null
+) : HintPosition
+
+data class BoardSnapshot(
+    val puzzle: BoardPuzzle,
     override val grid: List<Int> = puzzle.clues,
     val notes: Map<Int, Set<Int>> = emptyMap(),
     val hinted: Set<Int> = emptySet(),
@@ -24,12 +35,14 @@ data class MiniSnapshot(
     override val status: GameStatus = GameStatus.IN_PROGRESS,
     val score: Int = 0
 ) : PlaySnapshot {
+    private val geometry get() = puzzle.geometry
     init {
-        require(grid.size == puzzle.clues.size && grid.all { it in 0..MINI.size })
+        require(mistakes >= 0 && hintsUsed >= 0)
+        require(grid.size == puzzle.clues.size && grid.all { it in 0..geometry.size })
         require(grid.indices.all { puzzle.clues[it] == 0 || grid[it] == puzzle.clues[it] })
         require(hinted.all { puzzle.clues[it] == 0 && correct(it) } && hintsUsed >= hinted.size)
-        require(notes.all { (i, digits) -> grid[i] == 0 && digits.all { it in MINI.digits } })
-        require(removed.all { (i, digits) -> puzzle.solution[i] !in digits && digits.all { it in MINI.digits } })
+        require(notes.all { (i, digits) -> grid[i] == 0 && digits.all { it in geometry.digits } })
+        require(removed.all { (i, digits) -> puzzle.solution[i] !in digits && digits.all { it in geometry.digits } })
         require((grid == puzzle.solution) == (status == GameStatus.COMPLETED))
     }
 
@@ -41,44 +54,45 @@ data class MiniSnapshot(
         fun eligible(units: List<List<Int>>) = units.count { unit ->
             unit.any { puzzle.clues[it] == 0 } && unit.all { correct(it) && it !in hinted }
         }
-        val manual = MINI.indices.count { puzzle.clues[it] == 0 && correct(it) && it !in hinted }
+        val manual = geometry.indices.count { puzzle.clues[it] == 0 && correct(it) && it !in hinted }
         return score == manual * ScoringConfig.CORRECT_ENTRY +
-            eligible(MINI.rows) * ScoringConfig.ROW_COMPLETION +
-            eligible(MINI.columns) * ScoringConfig.COLUMN_COMPLETION +
-            eligible(MINI.boxes) * ScoringConfig.SUBGRID_COMPLETION +
+            eligible(geometry.rows) * ScoringConfig.ROW_COMPLETION +
+            eligible(geometry.columns) * ScoringConfig.COLUMN_COMPLETION +
+            eligible(geometry.boxes) * ScoringConfig.SUBGRID_COMPLETION +
             (if (status == GameStatus.COMPLETED) ScoringConfig.PUZZLE_COMPLETION else 0)
     }
 
     override fun cell(index: Int) = SudokuCell(
-        MINI.row(index), MINI.col(index), grid[index], given = puzzle.clues[index] != 0,
+        geometry.row(index), geometry.col(index), grid[index], given = puzzle.clues[index] != 0,
         hinted = index in hinted,
         locked = correct(index) && puzzle.clues[index] == 0 && index !in hinted,
-        notes = notes[index].orEmpty(), boardSize = MINI.size,
+        notes = notes[index].orEmpty(), boardSize = geometry.size,
         isError = grid[index] != 0 && !correct(index)
     )
 }
 
-class MiniSession(
-    private var state: MiniSnapshot,
+class BoardSession(
+    private var state: BoardSnapshot,
     override var mistakeLimit: Int = 3,
     override var autoRemoveConflictingNotes: Boolean = true
 ) : PlaySession {
-    private val history = ArrayDeque<Pair<Int, MiniSnapshot>>()
+    private val geometry get() = state.puzzle.geometry
+    private val history = ArrayDeque<Pair<Int, BoardSnapshot>>()
     override var selectedIndex: Int? = null
         private set
     override val currentStatus get() = state.status
     override val currentScore get() = state.score
     override val canUndo get() = history.isNotEmpty() && currentStatus == GameStatus.IN_PROGRESS
     override fun snapshot() = state
-    override fun conflictIndices() = MiniRules.conflicts(state.grid)
-    override fun incorrectIndices() = MINI.indices.filterTo(mutableSetOf()) {
+    override fun conflictIndices() = if (geometry == HEX) HexRules.conflicts(state.grid) else MiniRules.conflicts(state.grid)
+    override fun incorrectIndices() = geometry.indices.filterTo(mutableSetOf()) {
         state.grid[it] != 0 && !state.correct(it)
     }
-    override fun isNumberComplete(digit: Int) = digit in MINI.digits &&
-        MINI.indices.count { state.grid[it] == digit && state.correct(it) } == MINI.size
+    override fun isNumberComplete(digit: Int) = digit in geometry.digits &&
+        geometry.indices.count { state.grid[it] == digit && state.correct(it) } == geometry.size
 
     override fun selectCell(index: Int?) {
-        selectedIndex = index?.takeIf { it in MINI.indices }
+        selectedIndex = index?.takeIf { it in geometry.indices }
     }
 
     private inline fun edit(action: (Int) -> MoveOutcome): MoveOutcome {
@@ -91,8 +105,8 @@ class MiniSession(
 
     override fun togglePencilNote(digit: Int) = edit { i ->
         val notes = state.notes[i].orEmpty()
-        if (state.grid[i] != 0 || digit !in MINI.digits ||
-            (digit !in notes && digit !in MiniRules.candidates(state.grid, i))) return@edit MoveOutcome()
+        if (state.grid[i] != 0 || digit !in geometry.digits ||
+            (digit !in notes && geometry.peers[i].any { state.grid[it] == digit })) return@edit MoveOutcome()
         history.addLast(i to state)
         val next = if (digit in notes) notes - digit else notes + digit
         state = state.copy(notes = if (next.isEmpty()) state.notes - i else state.notes + (i to next))
@@ -114,8 +128,9 @@ class MiniSession(
         return MoveOutcome(changed = true)
     }
 
-    fun position() = MiniPosition(state.grid, state.removed, selectedIndex)
-    fun hint() = MiniHints.find(position(), state.puzzle.solution)
+    fun position() = BoardPosition(state.grid, state.removed, selectedIndex)
+    fun hint() = if (geometry == HEX) HexHints.find(position(), state.puzzle.solution)
+        else MiniHints.find(position(), state.puzzle.solution)
 
     fun eliminate(hint: SudokuHint.Elimination): MoveOutcome {
         if (currentStatus != GameStatus.IN_PROGRESS ||
@@ -133,7 +148,7 @@ class MiniSession(
     }
 
     override fun enterValue(digit: Int) = edit { i ->
-        if (digit !in MINI.digits || state.grid[i] == digit) MoveOutcome()
+        if (digit !in geometry.digits || state.grid[i] == digit) MoveOutcome()
         else place(i, digit, assisted = false)
     }
 
@@ -141,7 +156,7 @@ class MiniSession(
         val puzzle = state.puzzle
         val grid = state.grid.toMutableList().apply { this[i] = d }
         val notes = (state.notes - i).mapValues { (peer, marks) ->
-            if (autoRemoveConflictingNotes && peer in MINI.peers[i]) marks - d else marks
+            if (autoRemoveConflictingNotes && peer in geometry.peers[i]) marks - d else marks
         }.filterValues { it.isNotEmpty() }
         if (d != puzzle.solution[i]) {
             history.addLast(i to state)
@@ -168,9 +183,9 @@ class MiniSession(
             if (unit.none { it in hinted }) award(type, points, index)
             return setOf(index)
         }
-        val rows = finish(MINI.rows, MINI.row(i), ScoreEventType.ROW_COMPLETION, ScoringConfig.ROW_COMPLETION)
-        val cols = finish(MINI.columns, MINI.col(i), ScoreEventType.COLUMN_COMPLETION, ScoringConfig.COLUMN_COMPLETION)
-        val boxes = finish(MINI.boxes, MINI.box(i), ScoreEventType.SUBGRID_COMPLETION, ScoringConfig.SUBGRID_COMPLETION)
+        val rows = finish(geometry.rows, geometry.row(i), ScoreEventType.ROW_COMPLETION, ScoringConfig.ROW_COMPLETION)
+        val cols = finish(geometry.columns, geometry.col(i), ScoreEventType.COLUMN_COMPLETION, ScoringConfig.COLUMN_COMPLETION)
+        val boxes = finish(geometry.boxes, geometry.box(i), ScoreEventType.SUBGRID_COMPLETION, ScoringConfig.SUBGRID_COMPLETION)
         val won = grid == puzzle.solution
         if (won) {
             award(ScoreEventType.PUZZLE_COMPLETION, ScoringConfig.PUZZLE_COMPLETION)
