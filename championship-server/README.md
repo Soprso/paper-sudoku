@@ -1,5 +1,7 @@
 # Paper Sudoku · Championship service
 
+[Phase 3D staging setup, isolated rehearsal and approval gates](STAGING.md)
+
 Local Phase 3B host with a gated Phase 3C Android client. There is no deployed service, production connection
 or official Android play in this change. [HTTP contract](API.md) · [Domain and
 rollout](../CHAMPIONSHIP.md). **Starting the real application can write papers

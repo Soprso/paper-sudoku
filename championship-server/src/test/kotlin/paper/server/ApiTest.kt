@@ -92,5 +92,8 @@ class ApiTest {
         assertThrows(IllegalArgumentException::class.java) { Settings(env + ("CHAMPIONSHIP_ENV" to "development")) }
         assertThrows(IllegalArgumentException::class.java) { Settings(env + ("FIRESTORE_EMULATOR_HOST" to "test")) }
         assertThrows(IllegalArgumentException::class.java) { Settings(env + ("FIREBASE_PROJECT_ID" to "dev-project")) }
+        assertThrows(IllegalArgumentException::class.java) {
+            Settings(env + mapOf("CHAMPIONSHIP_ENV" to "development", "FIREBASE_PROJECT_ID" to "sudoku-5469d"))
+        }
     }
 }

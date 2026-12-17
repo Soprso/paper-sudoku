@@ -38,6 +38,11 @@ app/src/main/java/com/paper/sudoku/domain/**
 **/.env*
 **/*.key
 **/*.pem
+**/*.token
+**/*.p12
+**/*.jks
+**/*.keystore
+**/*.properties
 **/.env
 **/secrets/**
 **/build/**

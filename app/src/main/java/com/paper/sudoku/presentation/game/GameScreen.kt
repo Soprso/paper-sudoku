@@ -42,6 +42,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Backspace
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -106,6 +107,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.paper.sudoku.domain.model.AppSettings
 import com.paper.sudoku.domain.model.BoardGeometry
 import com.paper.sudoku.domain.game.ScoreEvent
+import com.paper.sudoku.domain.game.RewardedHintAllowance
 import com.paper.sudoku.domain.hints.HintResult
 import com.paper.sudoku.domain.hints.SudokuHint
 import com.paper.sudoku.domain.model.Difficulty
@@ -132,6 +134,7 @@ import com.paper.sudoku.util.formatDuration
 import com.paper.sudoku.util.rememberFeedbackController
 import kotlin.math.PI
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.format.DateTimeFormatter
@@ -165,9 +168,18 @@ fun GameScreen(
 
     // Make sure a fresh ad is ready before the player even opts in, and replace
     // a creative that has reached the end of its usable life.
-    LaunchedEffect(state.rewardedHintOffer) {
-        if (state.rewardedHintOffer != null) {
+    LaunchedEffect(state.rewardedOffer) {
+        if (state.rewardedOffer != null) {
             rewardedHintAdManager.prepareForOffer()
+        }
+    }
+
+    var pencilMessage by remember(state.boardLoadId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(viewModel, state.boardLoadId) {
+        viewModel.pencilMessages.collectLatest {
+            pencilMessage = it
+            delay(2200)
+            pencilMessage = null
         }
     }
 
@@ -506,6 +518,10 @@ fun GameScreen(
                     idleTracker.mark()
                     viewModel.togglePencilMode()
                 },
+                onFastPencil = {
+                    idleTracker.mark()
+                    viewModel.onFastPencil()
+                },
                 onHint = {
                     idleTracker.mark()
                     viewModel.onHint()
@@ -577,26 +593,27 @@ fun GameScreen(
             )
         }
 
-        state.rewardedHintOffer?.let { offer ->
-            RewardedHintOfferDialog(
-                adUnavailable = offer.adUnavailable,
+        if (showGameplay) pencilMessage?.let { message ->
+            PaperCard(
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Text(message, style = PaperTypography.bodyMedium, color = colors.ink)
+            }
+        }
+
+        state.rewardedOffer?.let { offer ->
+            RewardedOfferDialog(
+                offer = offer,
                 onWatchAd = {
                     feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
-                    if (viewModel.beginRewardedHintAd()) {
-                        rewardedHintAdManager.show(
-                            activity = hostActivity,
-                            callbacks = object : RewardedHintAdManager.Callbacks {
-                                override fun onShown() = viewModel.onRewardedHintAdShown()
-                                override fun onReward() = viewModel.onRewardedHintRewardEarned()
-                                override fun onDismissed() = viewModel.onRewardedHintAdDismissed()
-                                override fun onFailed() = viewModel.onRewardedHintAdFailed()
-                            }
-                        )
+                    viewModel.beginRewardedAd()?.let { callbacks ->
+                        rewardedHintAdManager.show(hostActivity, callbacks)
                     }
                 },
                 onDismiss = {
                     feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
-                    viewModel.dismissRewardedHintOffer()
+                    viewModel.dismissRewardedOffer()
                 }
             )
         }
@@ -604,12 +621,14 @@ fun GameScreen(
 }
 
 @Composable
-private fun RewardedHintOfferDialog(
-    adUnavailable: Boolean,
+private fun RewardedOfferDialog(
+    offer: RewardedOfferState,
     onWatchAd: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = LocalSudokuColors.current
+    val pencil = offer.tool == RewardTool.FAST_PENCIL
+    val limit = RewardedHintAllowance.DEFAULT_FREE_HINTS
     Dialog(onDismissRequest = onDismiss) {
         PaperCard(
             modifier = Modifier.fillMaxWidth(),
@@ -623,7 +642,7 @@ private fun RewardedHintOfferDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Lightbulb,
+                        imageVector = if (pencil) Icons.Outlined.AutoFixHigh else Icons.Outlined.Lightbulb,
                         contentDescription = null,
                         tint = colors.hint,
                         modifier = Modifier.size(25.dp)
@@ -631,20 +650,21 @@ private fun RewardedHintOfferDialog(
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = "Need another hint?",
+                    text = if (pencil) "Use Fast Pencil again?" else "Need another hint?",
                     style = PaperTypography.headlineSmall,
                     color = colors.ink,
                     textAlign = TextAlign.Center
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "You've used your 3 free hints. Watch a short ad to " +
-                        "unlock one additional hint.",
+                    text = if (pencil) "You've used your $limit free fills. Watch a short ad to add " +
+                        "missing candidates once more. Your notes will stay in place."
+                    else "You've used your $limit free hints. Watch a short ad to unlock one additional hint.",
                     style = PaperTypography.bodyMedium,
                     color = colors.inkSecondary,
                     textAlign = TextAlign.Center
                 )
-                if (adUnavailable) {
+                if (offer.adUnavailable) {
                     Spacer(Modifier.height(10.dp))
                     Text(
                         text = "An ad isn't available right now. Please try again " +
@@ -656,7 +676,7 @@ private fun RewardedHintOfferDialog(
                 }
                 Spacer(Modifier.height(20.dp))
                 PrimaryActionButton(
-                    text = "Watch Ad – Unlock 1 Hint",
+                    text = if (pencil) "Watch Ad – Use Fast Pencil" else "Watch Ad – Unlock 1 Hint",
                     onClick = onWatchAd,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -694,6 +714,7 @@ private fun GameplayLayout(
     onUndo: () -> Unit,
     onErase: () -> Unit,
     onNotes: () -> Unit,
+    onFastPencil: (() -> Unit)? = null,
     onHint: () -> Unit,
     onNumber: (Int) -> Unit,
     onCellClick: (Int) -> Unit,
@@ -829,6 +850,7 @@ private fun GameplayLayout(
                             onUndo = onUndo,
                             onErase = onErase,
                             onNotes = onNotes,
+                            onFastPencil = onFastPencil,
                             onHint = onHint,
                             sizing = sizing
                         )
@@ -979,6 +1001,7 @@ private fun GameplayLayout(
                                     onUndo = onUndo,
                                     onErase = onErase,
                                     onNotes = onNotes,
+                                    onFastPencil = onFastPencil,
                                     onHint = onHint,
                                     sizing = sizing
                                 )
@@ -1537,7 +1560,8 @@ internal fun ToolsRow(
     onErase: () -> Unit,
     onNotes: () -> Unit,
     onHint: (() -> Unit)?,
-    sizing: GameplaySizing
+    sizing: GameplaySizing,
+    onFastPencil: (() -> Unit)? = null
 ) {
     val colors = LocalSudokuColors.current
     val selected = state.selectedIndex?.let { state.cells.getOrNull(it) }
@@ -1580,6 +1604,21 @@ internal fun ToolsRow(
             buttonHeight = sizing.toolsHeight,
             iconSize = sizing.toolsIconSize
         )
+        val pencil = state.fastPencilAllowance
+        if (pencil != null && onFastPencil != null) {
+            ToolButton(
+                icon = Icons.Outlined.AutoFixHigh,
+                label = "Fast Pencil",
+                badge = if (pencil.requiresReward) "Ad" else
+                    (pencil.freeHintsRemaining + pencil.bonusHintsAvailable).toString(),
+                enabled = !state.paused && !state.rewardedAdInProgress && !state.isFinishing,
+                tint = colors.correct,
+                onClick = onFastPencil,
+                modifier = Modifier.weight(1.15f),
+                buttonHeight = sizing.toolsHeight,
+                iconSize = sizing.toolsIconSize
+            )
+        }
         if (onHint == null) {
             // Preserve Classic tool widths and placement without exposing a hint action.
             Spacer(Modifier.weight(1f))
@@ -1609,7 +1648,8 @@ private fun ToolButton(
     activeColor: Color = LocalSudokuColors.current.correct,
     tint: Color = LocalSudokuColors.current.inkSecondary,
     buttonHeight: Dp = 48.dp,
-    iconSize: Dp = 22.dp
+    iconSize: Dp = 22.dp,
+    badge: String? = null
 ) {
     val colors = LocalSudokuColors.current
     val shape = RoundedCornerShape(14.dp)
@@ -1651,6 +1691,14 @@ private fun ToolButton(
                 tint = content,
                 modifier = Modifier.size(iconSize)
             )
+            if (badge != null) {
+                Text(
+                    text = badge,
+                    style = PaperTypography.labelSmall.copy(fontFamily = HandwrittenFamily, fontSize = 11.sp),
+                    color = content,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(horizontal = 4.dp, vertical = 1.dp)
+                )
+            }
         }
         Spacer(Modifier.height(3.dp))
         Text(

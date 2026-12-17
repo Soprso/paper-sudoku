@@ -100,12 +100,10 @@ data class HintDialogState(
     }
 }
 
-/**
- * The opted-in rewarded-hint offer shown once the three free hints are spent.
- * [adUnavailable] adds a quiet explanation when the ad could not be shown,
- * while keeping the offer actionable so the player can retry or decline.
- */
-data class RewardedHintOfferState(
+enum class RewardTool { HINT, FAST_PENCIL }
+
+data class RewardedOfferState(
+    val tool: RewardTool,
     val adUnavailable: Boolean = false
 )
 
@@ -144,6 +142,7 @@ data class GameUiState(
     val pencilMode: Boolean = false,
     val mistakes: Int = 0,
     val hintsUsed: Int = 0,
+    val fastPencilAllowance: HintAllowanceUi? = null,
     /**
      * The current free/bonus hint allowance, snapshotted from the single
      * [RewardedHintAllowance] source of truth. It changes only when a hint is
@@ -192,9 +191,9 @@ data class GameUiState(
     /** Temporary hint highlight on the board, if any. */
     val hintHighlight: HintHighlight? = null,
     /** Non-null while the exhausted free allowance is being offered a reward. */
-    val rewardedHintOffer: RewardedHintOfferState? = null,
+    val rewardedOffer: RewardedOfferState? = null,
     /** True from ad opt-in until the SDK reports that the ad closed or failed. */
-    val rewardedHintAdInProgress: Boolean = false,
+    val rewardedAdInProgress: Boolean = false,
     /**
      * A badge earned by the just-finished puzzle, shown once as an unlock
      * notification. It is cleared on dismissal and never queued twice.
@@ -260,6 +259,8 @@ class GameViewModel(
 
     private val _feedback = MutableSharedFlow<FeedbackEvent>(extraBufferCapacity = 16)
     val feedback = _feedback.asSharedFlow()
+    private val _pencilMessages = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val pencilMessages = _pencilMessages.asSharedFlow()
 
     private val _lineCompletionEvents = MutableSharedFlow<LineCompletionEvent>(extraBufferCapacity = 8)
     val lineCompletionEvents = _lineCompletionEvents.asSharedFlow()
@@ -286,6 +287,7 @@ class GameViewModel(
     private val hintEngine = SudokuHintEngine()
     /** Per-attempt free hints and rewarded-ad callbacks. */
     private val rewardedHintAllowance = RewardedHintAllowance()
+    private var lastAd: RewardedHintAdManager.Callbacks? = null
     /**
      * In-memory logical eliminations from hints the player has already applied.
      * Never persisted and never written to the board or pencil notes. It is
@@ -441,6 +443,7 @@ class GameViewModel(
                 _elapsedMillis.value = baseElapsed
                 val gameSession = SudokuGameSession(
                     puzzle = stored.puzzle,
+                    mode = mode,
                     restoredSnapshot = stored.snapshot,
                     mistakeLimit = settingsFlow.value.mistakeLimit,
                     autoRemoveConflictingNotes = settingsFlow.value.autoRemoveConflictingNotes
@@ -637,6 +640,32 @@ class GameViewModel(
         handleOutcome(outcome, noteAction = true)
     }
 
+    fun onFastPencil() {
+        val current = _state.value
+        if (current.paused || current.isLoading || current.isFinishing || current.hintDialog != null ||
+            current.rewardedOffer != null || current.rewardedAdInProgress) return
+        val game = session as? SudokuGameSession ?: return
+        val allowance = game.fastPencilAllowance ?: return
+        if (allowance.requiresReward && game.hasMissingCandidates()) {
+            _state.update { it.copy(rewardedOffer = RewardedOfferState(RewardTool.FAST_PENCIL)) }
+            _feedback.tryEmit(FeedbackEvent.SOFT)
+            return
+        }
+        val outcome = game.fastPencil()
+        if (!outcome.changed) {
+            _pencilMessages.tryEmit("No missing candidates to add.")
+            if (!allowance.hasBonusHint) return
+        } else {
+            gameplayActivityTracker?.record(activityMode)
+            _feedback.tryEmit(FeedbackEvent.SOFT)
+            _pencilMessages.tryEmit("Candidates added · Your notes were kept.")
+        }
+        // Save the allowance and notes together, including an unused earned
+        // credit if there was nothing left to add when the ad closed.
+        syncBoard()
+        viewModelScope.launch { persistNow() }
+    }
+
     /**
      * Requests a hint. The first three hints of every attempt open the existing
      * progressive conversation exactly as before. Once those are spent, the
@@ -645,13 +674,14 @@ class GameViewModel(
      */
     fun onHint() {
         val current = _state.value
+        if (current.rewardedAdInProgress || current.rewardedOffer != null) return
         if (current.paused || current.isLoading || current.status != GameStatus.IN_PROGRESS) return
         if (current.hintDialog != null) {
             if (current.hintDialog.level in 1..2) advanceHint()
             return
         }
         if (rewardedHintAllowance.requiresReward(current.hintsUsed)) {
-            _state.update { it.copy(rewardedHintOffer = RewardedHintOfferState()) }
+            _state.update { it.copy(rewardedOffer = RewardedOfferState(RewardTool.HINT)) }
             _feedback.tryEmit(FeedbackEvent.SOFT)
             gameplayActivityTracker?.record(activityMode)
             return
@@ -675,83 +705,73 @@ class GameViewModel(
                     board = board
                 ),
                 hintHighlight = highlightFor(result, level),
-                rewardedHintOffer = null
+                rewardedOffer = null
             )
         }
         _feedback.tryEmit(FeedbackEvent.SOFT)
     }
 
-    /** The player declined the rewarded-hint offer. */
-    fun dismissRewardedHintOffer() {
-        _state.update { it.copy(rewardedHintOffer = null) }
+    fun dismissRewardedOffer() {
+        _state.update { it.copy(rewardedOffer = null) }
     }
 
     /**
-     * Called after the player explicitly chooses to watch the ad.
-     * Returns false when the offer is no longer valid or an ad is already open.
+     * Capture the tool and attempt at opt-in. A stale SDK callback cannot
+     * reward a different tool, a restarted board, or a subsequent ad.
      */
-    fun beginRewardedHintAd(): Boolean {
+    fun beginRewardedAd(): RewardedHintAdManager.Callbacks? {
         val current = _state.value
-        if (current.rewardedHintAdInProgress) return false
-        if (current.rewardedHintOffer == null) return false
-        if (!rewardedHintAllowance.beginAd()) return false
-        _state.update {
-            it.copy(rewardedHintOffer = null, rewardedHintAdInProgress = true)
+        val offer = current.rewardedOffer ?: return null
+        val attempt = session ?: return null
+        if (current.rewardedAdInProgress || current.isLoading || current.paused ||
+            attempt.currentStatus != GameStatus.IN_PROGRESS) return null
+        val pencil = when (offer.tool) {
+            RewardTool.FAST_PENCIL -> (attempt as? SudokuGameSession)?.beginFastPencilAd() ?: return null
+            RewardTool.HINT -> {
+                if (!rewardedHintAllowance.beginAd()) return null
+                null
+            }
         }
-        return true
-    }
+        _state.update { it.copy(rewardedOffer = null, rewardedAdInProgress = true) }
+        return object : RewardedHintAdManager.Callbacks {
+            private fun valid() = lastAd === this && session === attempt &&
+                viewModelScope.isActive && !_state.value.isLoading
 
-    /** The rewarded ad is actually covering the screen: pause the timer. */
-    fun onRewardedHintAdShown() {
-        if (!_state.value.rewardedHintAdInProgress) return
-        pauseGame()
-    }
+            override fun onShown() {
+                if (valid() && _state.value.rewardedAdInProgress) pauseGame()
+            }
 
-    /** The SDK's earned-reward callback. Never grants anything on its own. */
-    fun onRewardedHintRewardEarned() {
-        val unlockedNow = rewardedHintAllowance.onRewardEarned()
-        // Publish the banked bonus immediately so the hint area can show it,
-        // even when the callback arrives while the ad is still on screen.
-        _state.update {
-            it.copy(hintAllowance = rewardedHintAllowance.snapshot(it.hintsUsed))
-        }
-        if (unlockedNow) {
-            // A late callback after dismissal: resume the pending request now.
-            resumeGame()
-            _state.update { it.copy(rewardedHintAdInProgress = false) }
-            openHintConversation()
-        }
-    }
+            override fun onReward() {
+                if (!valid()) return
+                if (pencil != null) {
+                    pencil.earned()
+                } else {
+                    val late = rewardedHintAllowance.onRewardEarned()
+                    _state.update { it.copy(hintAllowance = rewardedHintAllowance.snapshot(it.hintsUsed)) }
+                    if (late) {
+                        resumeGame()
+                        openHintConversation()
+                    }
+                }
+            }
 
-    /**
-     * The ad closed. Only an already-received reward resumes the pending hint;
-     * dismissal without a reward leaves the game exactly as it was.
-     */
-    fun onRewardedHintAdDismissed() {
-        val wasInProgress = _state.value.rewardedHintAdInProgress
-        val rewarded = rewardedHintAllowance.onAdClosed()
-        if (!wasInProgress && !rewarded) return
-        if (wasInProgress) {
-            _state.update { it.copy(rewardedHintAdInProgress = false) }
-        }
-        _state.update { it.copy(hintAllowance = rewardedHintAllowance.snapshot(it.hintsUsed)) }
-        resumeGame()
-        if (rewarded) openHintConversation()
-    }
+            override fun onDismissed() {
+                if (!valid() || !_state.value.rewardedAdInProgress) return
+                val earned = pencil?.close() ?: rewardedHintAllowance.onAdClosed()
+                _state.update { it.copy(rewardedAdInProgress = false) }
+                resumeGame()
+                if (earned && pencil != null) {
+                    onFastPencil() // recompute on the live board, never use a pre-ad snapshot
+                } else if (earned) openHintConversation()
+            }
 
-    /**
-     * The ad failed to load or display. No hint is granted; the offer is shown
-     * again with a quiet explanation so the player can retry or keep solving.
-     */
-    fun onRewardedHintAdFailed() {
-        rewardedHintAllowance.onAdFailed()
-        _state.update {
-            it.copy(
-                rewardedHintAdInProgress = false,
-                rewardedHintOffer = RewardedHintOfferState(adUnavailable = true)
-            )
-        }
-        resumeGame()
+            override fun onFailed() {
+                if (!valid() || !_state.value.rewardedAdInProgress) return
+                if (pencil != null) pencil.close(failed = true) else rewardedHintAllowance.onAdFailed()
+                _state.update { it.copy(rewardedAdInProgress = false, rewardedOffer = offer.copy(adUnavailable = true)) }
+                resumeGame()
+            }
+        }.also { lastAd = it }
     }
 
     /**
@@ -1112,6 +1132,7 @@ class GameViewModel(
                 _elapsedMillis.value = 0L
                 val gameSession = SudokuGameSession(
                     puzzle = fresh.puzzle,
+                    mode = GameMode.fromStorage(fresh.entity.mode),
                     restoredSnapshot = fresh.snapshot,
                     mistakeLimit = settingsFlow.value.mistakeLimit,
                     autoRemoveConflictingNotes = settingsFlow.value.autoRemoveConflictingNotes
@@ -1411,6 +1432,7 @@ class GameViewModel(
                 mistakes = snapshot.mistakes,
                 hintsUsed = snapshot.hintsUsed,
                 hintAllowance = rewardedHintAllowance.snapshot(snapshot.hintsUsed),
+                fastPencilAllowance = (game as? SudokuGameSession)?.fastPencilAllowance,
                 status = snapshot.status,
                 errorIndices = errors,
                 conflictIndices = conflicts,

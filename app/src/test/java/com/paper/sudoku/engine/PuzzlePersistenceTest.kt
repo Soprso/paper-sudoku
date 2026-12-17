@@ -13,6 +13,7 @@ import com.paper.sudoku.domain.engine.PuzzleGenerationException
 import com.paper.sudoku.domain.engine.PuzzleSource
 import com.paper.sudoku.domain.engine.SudokuGenerator
 import com.paper.sudoku.domain.engine.puzzleFingerprint
+import com.paper.sudoku.domain.game.SudokuGameSession
 import com.paper.sudoku.domain.model.Difficulty
 import com.paper.sudoku.domain.model.GameMode
 import kotlinx.coroutines.async
@@ -47,6 +48,30 @@ class PuzzlePersistenceTest {
 
     private fun repository(source: PuzzleSource = generator) =
         PuzzleRepository(db.puzzleDao(), db.dailyPuzzleDao(), source, partitionState = owner)
+
+    @Test
+    fun fastPencilNotesAndAllowanceResumeTogetherAndResetOnRestart() = runBlocking {
+        val games = GameRepository(db)
+        val puzzle = TestPuzzles.easyPuzzle
+        val stored = games.ensureSession(puzzle, GameMode.LEVEL)
+        val game = SudokuGameSession(puzzle)
+        repeat(3) { game.fastPencil(); game.undo() }
+        val ad = game.beginFastPencilAd()!!
+        ad.earned()
+        ad.close()
+        games.saveProgress(stored, game.snapshot(), 5000)
+        val restored = games.ensureSession(puzzle, GameMode.LEVEL)
+        assertTrue(restored.snapshot.fastPencilBonus)
+        val resumed = SudokuGameSession(puzzle, restored.snapshot)
+        assertTrue(resumed.fastPencil().changed)
+        games.saveProgress(restored, resumed.snapshot(), 6000)
+        val saved = GameRepository(db).ensureSession(puzzle, GameMode.LEVEL)
+        assertEquals(resumed.snapshot().notes, saved.snapshot.notes)
+        assertEquals(4, saved.snapshot.fastPencilUses)
+        assertFalse(saved.snapshot.fastPencilBonus)
+        assertEquals(0, saved.snapshot.hintsUsed)
+        assertEquals(0, games.reset(saved).snapshot.fastPencilUses)
+    }
 
     @Test
     fun legacyDuplicatesKeepTheirIdsGridsAndSessionWhileNewBoardsRetry() = runBlocking {

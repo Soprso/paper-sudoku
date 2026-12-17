@@ -20,7 +20,7 @@ import java.util.UUID
  * tables.
  *
  * The test builds a real v7 database file from the v7 schema, opens it with the
- * production Room configuration at version 8, and reads the rows back.
+ * production Room configuration at version 9, and reads the rows back.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -40,7 +40,8 @@ class DatabaseMigrationTest {
                 AppDatabase.MIGRATION_4_5,
                 AppDatabase.MIGRATION_5_6,
                 AppDatabase.MIGRATION_6_7,
-                AppDatabase.MIGRATION_7_8
+                AppDatabase.MIGRATION_7_8,
+                AppDatabase.MIGRATION_8_9
             )
             .allowMainThreadQueries()
             .build()
@@ -52,6 +53,8 @@ class DatabaseMigrationTest {
             assertEquals(PartitionIds.GUEST, session.ownerUid)
             assertEquals("level:EASY:1", session.sessionKey)
             assertEquals(1, session.mistakes)
+            assertEquals(0, session.fastPencilUses)
+            assertEquals(false, session.fastPencilBonus)
 
             val completed = kotlinx.coroutines.runBlocking {
                 database.completedGameDao().getAll()

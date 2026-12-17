@@ -50,7 +50,9 @@ data class GameSessionEntity(
     val rowBonusPoints: Int = 0,
     val columnBonusPoints: Int = 0,
     val boxBonusPoints: Int = 0,
-    val puzzleCompletionBonus: Int = 0
+    val puzzleCompletionBonus: Int = 0,
+    @ColumnInfo(defaultValue = "0") val fastPencilUses: Int = 0,
+    @ColumnInfo(defaultValue = "0") val fastPencilBonus: Boolean = false
 )
 
 /**

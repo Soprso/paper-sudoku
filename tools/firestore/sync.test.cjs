@@ -21,7 +21,9 @@ test('Championship: even authenticated owners cannot write or read server record
   const event = 'championships/2026-12-19'
   const denied = { code: 'permission-denied' }
   for (const path of [
-    event, `${event}/private/paper`, `${event}/attempts/${owner}`,
+    event, `${event}/private/paper`, `${event}/private/validation`, `${event}/private/solutions`,
+    `${event}/registrations/${owner}`, `${event}/drafts/${owner}`, `${event}/attempts/${owner}`,
+    `${event}/audit/published`, `${root}/championship/credits`,
     `${event}/attempts/other`, `${event}/standings/publicId`, `${event}/private/settlement`,
     `${root}/championship/registration`, `${root}/championship/credits/events/2026-12-19`,
     'users/other/championship/credits'
@@ -109,6 +111,7 @@ test('Global: opt-in pairs, participant-only reads, ranking, withdrawal and rejo
   })
   assert.equal((await getDocFromServer(doc(alice, summary))).data().total, 10000)
   await assert.rejects(getDocFromServer(doc(bob, summary)), denied)
+  await assert.rejects(getDocsFromServer(collection(alice, 'users/alice/championshipSummary')), denied)
   await assert.rejects(deleteDoc(doc(alice, summary)), denied)
   await assert.rejects(setDoc(entry(alice, first), data), denied)
   await setDoc(entry(alice, first), { ...data, score: 15000 })

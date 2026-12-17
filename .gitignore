@@ -9,11 +9,21 @@
 local.properties
 
 # Firebase project configuration contains API keys and is environment-specific
-app/google-services.json
-
-# Keystore files
-/*. keystore
-/*.jks
+google-services.json
+*-firebase-admin*.json
+# IAM's default download name is <project>-<10 hex digits>.json
+*-[a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9].json
+*.token
+**/staging-auth/__pycache__/
+application_default_credentials.json
+testers.json
+tools/staging-auth/web.json
+*.p12
+*.jks
+*.keystore
+firebase-debug*.log
+firestore-debug*.log
+.firebase/
 
 # Signing configurations
 /signing.properties

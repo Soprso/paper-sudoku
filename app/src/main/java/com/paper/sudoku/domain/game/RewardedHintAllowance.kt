@@ -45,7 +45,8 @@ data class HintAllowanceUi(
  *   only the SDK's earned-reward signal can authorise a hint.
  */
 class RewardedHintAllowance(
-    val freeHintLimit: Int = DEFAULT_FREE_HINTS
+    val freeHintLimit: Int = DEFAULT_FREE_HINTS,
+    restoredBonus: Boolean = false
 ) {
 
     private enum class AdState {
@@ -58,7 +59,7 @@ class RewardedHintAllowance(
 
     private var adState = AdState.IDLE
     private var rewardGranted = false
-    private var bonusHints = 0
+    private var bonusHints = if (restoredBonus) 1 else 0
 
     /** Number of free hints still available for a persisted hint count. */
     fun freeHintsRemaining(hintsUsed: Int): Int =

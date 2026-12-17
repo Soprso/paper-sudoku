@@ -29,7 +29,12 @@ internal fun log(event: String, operation: String, detail: String) {
     })
 }
 
+private const val STAGING_PROJECT = "paper-sudoku-staging"
+private const val STAGING_ACCOUNT = "championship-staging@$STAGING_PROJECT.iam.gserviceaccount.com"
+
 internal class Settings(env: Map<String, String>) {
+    private val environment = env["CHAMPIONSHIP_ENV"]
+    val isDevelopment = environment == "development"
     val project = env.getValue("FIREBASE_PROJECT_ID")
     val port = (env["PORT"] ?: "8080").toInt()
     val credentialFile = Path.of(env.getValue("GOOGLE_APPLICATION_CREDENTIALS"))
@@ -38,16 +43,34 @@ internal class Settings(env: Map<String, String>) {
         val production = env.getValue("PRODUCTION_PROJECT_ID")
         require(listOf(project, production).all { it.matches(Regex("[a-z][a-z0-9-]{4,28}[a-z0-9]")) })
         require(port in 1..65535 && bindingKey.size >= 32)
-        when (env["CHAMPIONSHIP_ENV"]) {
+        when (environment) {
             "production" -> require(project == production && !project.startsWith("demo-"))
-            "development" -> require(project != production)
+            "development" -> {
+                require(project == STAGING_PROJECT && production == "sudoku-5469d") {
+                    "Invalid development project configuration"
+                }
+                require(credentialFile.isAbsolute) { "An absolute staging credential path is required" }
+            }
             else -> error("Explicit environment required")
         }
         require(env.keys.none { it.endsWith("_EMULATOR_HOST") })
     }
+
+    fun validateCredential(projectId: String?, clientEmail: String?) {
+        require(projectId == project) { "Credential project mismatch" }
+        if (isDevelopment) {
+            require(clientEmail == STAGING_ACCOUNT) { "Unexpected staging service account" }
+        }
+    }
 }
 
-private class FirebaseIdentity(private val auth: FirebaseAuth) : Identity {
+internal fun googleUid(uid: String, claims: Map<String, *>): String {
+    ensure((claims["firebase"] as? Map<*, *>)?.get("sign_in_provider") == "google.com",
+        403, "GOOGLE_REQUIRED")
+    return uid
+}
+
+internal class FirebaseIdentity(private val auth: FirebaseAuth) : Identity {
     override fun verify(token: String): String {
         val decoded = try { auth.verifyIdToken(token, true) }
         catch (failure: FirebaseAuthException) {
@@ -55,9 +78,7 @@ private class FirebaseIdentity(private val auth: FirebaseAuth) : Identity {
                     "USER_DISABLED", "USER_NOT_FOUND", "TENANT_ID_MISMATCH")) throw failure
             throw Rejected(401, "UNAUTHENTICATED")
         } catch (_: IllegalArgumentException) { throw Rejected(401, "UNAUTHENTICATED") }
-        ensure((decoded.claims["firebase"] as? Map<*, *>)?.get("sign_in_provider") == "google.com",
-            403, "GOOGLE_REQUIRED")
-        return decoded.uid
+        return googleUid(decoded.uid, decoded.claims)
     }
 }
 
@@ -86,12 +107,20 @@ private class Jobs(private val events: Events) {
     }
 }
 
+internal fun firebase(settings: Settings): FirebaseApp {
+    val credentials = Files.newInputStream(settings.credentialFile).use { ServiceAccountCredentials.fromStream(it) }
+    settings.validateCredential(credentials.projectId, credentials.clientEmail)
+    if (settings.isDevelopment) {
+        require(credentials.tokenServerUri.toString() == "https://oauth2.googleapis.com/token")
+        require(credentials.serviceAccountUser == null)
+    }
+    return FirebaseApp.initializeApp(FirebaseOptions.builder().setCredentials(credentials)
+        .setProjectId(settings.project).setConnectTimeout(5000).setReadTimeout(8000).build())
+}
+
 fun main(args: Array<String>) {
     val settings = Settings(System.getenv())
-    val credentials = Files.newInputStream(settings.credentialFile).use { ServiceAccountCredentials.fromStream(it) }
-    require(credentials.projectId == settings.project)
-    val app = FirebaseApp.initializeApp(FirebaseOptions.builder().setCredentials(credentials)
-        .setProjectId(settings.project).setConnectTimeout(5000).setReadTimeout(8000).build())
+    val app = firebase(settings)
     val firestore = FirestoreClient.getFirestore(app)
     val events = Events(FirestoreDatabase(firestore), Membership(settings.bindingKey), Clock.tickMillis(ZoneOffset.UTC))
     if (args.isNotEmpty()) {

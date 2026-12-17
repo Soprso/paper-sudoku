@@ -35,7 +35,14 @@ internal class FirestoreDatabase(private val db: Firestore) : Database {
 
     override fun list(collection: String, after: String?, pending: Boolean?, limit: Int): List<String> {
         var q: Query = db.collection(collection)
-        if (pending != null) q = q.whereEqualTo("pending", pending)
+        // Use a single-field index rather than a descending key-only scan.
+        // Keep the Saturday key as the cursor even when publication was delayed.
+        q = when {
+            pending != null -> q.whereEqualTo("pending", pending)
+            collection.endsWith("/championshipMedals") -> q.whereIn("place", listOf(1L, 2L, 3L))
+            collection.endsWith("/championship/credits/events") -> q.whereEqualTo("schema", 1L)
+            else -> q
+        }
         q = q.orderBy(FieldPath.documentId(), if (pending == true) Query.Direction.ASCENDING else Query.Direction.DESCENDING)
         if (after != null) q = q.startAfter(after)
         return q.limit(limit).get().get(10, TimeUnit.SECONDS).documents.map { it.id }

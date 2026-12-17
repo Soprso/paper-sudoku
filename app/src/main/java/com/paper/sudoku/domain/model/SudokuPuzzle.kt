@@ -64,7 +64,9 @@ data class GameSnapshot(
     override val status: GameStatus,
     val moveCount: Int,
     val score: Int = 0,
-    val scoreBreakdown: ScoreBreakdown = ScoreBreakdown()
+    val scoreBreakdown: ScoreBreakdown = ScoreBreakdown(),
+    val fastPencilUses: Int = 0,
+    val fastPencilBonus: Boolean = false
 ) : PlaySnapshot {
     init {
         require(grid.size == 81)

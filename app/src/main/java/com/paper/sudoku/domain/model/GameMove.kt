@@ -2,7 +2,13 @@ package com.paper.sudoku.domain.model
 
 /** Reversible player actions. Hints are intentionally not undoable. */
 sealed interface GameMove {
-    val index: Int
+    val index: Int?
+
+    /** A single undo step, even when no cell was selected. */
+    data class CandidatesAdded(
+        override val index: Int?,
+        val additions: Map<Int, Set<Int>>
+    ) : GameMove
 
     data class ValuePlaced(
         override val index: Int,

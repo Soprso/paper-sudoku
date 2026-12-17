@@ -24,6 +24,17 @@ import org.junit.Test
 class CloudMergeTest {
 
     @Test
+    fun `same attempt backup cannot reset Fast Pencil or transfer it to a new attempt`() {
+        val remote = session("level:EASY:1", GameStatus.IN_PROGRESS, 100)
+        val local = remote.copy(fastPencilUses = 3, fastPencilBonus = true)
+        fun merged(start: Long) = CloudMerge.mergeSessions(
+            listOf(local), listOf(remote.copy(startedAt = start)), emptySet()
+        ).single()
+        assertEquals(local, merged(remote.startedAt))
+        assertEquals(remote.copy(startedAt = 2), merged(2))
+    }
+
+    @Test
     fun `restore from cloud keeps every completion when local is empty`() {
         val remote = listOf(
             completed("level:EASY:1", difficulty = "EASY", level = 1, score = 120),

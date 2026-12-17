@@ -101,7 +101,17 @@ object CloudMerge {
             .forEach { incoming ->
                 val existing = merged[incoming.sessionKey]
                 if (existing == null || incoming.updatedAt >= existing.updatedAt) {
-                    merged[incoming.sessionKey] = incoming.copy(id = 0)
+                    // Ad credits are device-local, not part of the Firestore document.
+                    // Restoring our own backup must not replenish this attempt.
+                    val sameAttempt = existing?.takeIf {
+                        it.ownerUid == incoming.ownerUid && it.startedAt == incoming.startedAt &&
+                            it.initialGrid == incoming.initialGrid
+                    }
+                    merged[incoming.sessionKey] = incoming.copy(
+                        id = 0,
+                        fastPencilUses = sameAttempt?.fastPencilUses ?: 0,
+                        fastPencilBonus = sameAttempt?.fastPencilBonus ?: false
+                    )
                 }
             }
         return merged.values.toList()

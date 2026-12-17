@@ -6,6 +6,23 @@ plugins {
 kotlin { jvmToolchain(21) }
 application { mainClass = 'paper.server.MainKt' }
 
+// Explicit opt-in only. Never invoked by test, check, installDist or the container.
+tasks.register('stagingPreflight', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'paper.server.StagingPreflight'
+}
+
+tasks.register('stagingAuth', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'paper.server.StagingAuth'
+}
+
+tasks.register('rehearseChampionship', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'paper.server.RehearsalKt'
+    args providers.gradleProperty('rehearsal').getOrElse('emulator')
+}
+
 dependencies {
     implementation project(':championship')
     implementation platform('io.ktor:ktor-bom:3.4.4')

@@ -20,6 +20,33 @@ def championshipOrigin = { String variant ->
     return '"' + value + '"'
 }
 
+// Opt-in staging has its own Android data, OAuth registration and Firebase resources.
+def staging = providers.gradleProperty("championshipDevelopmentEnabled").orNull == "true"
+def developmentOrigin = championshipOrigin("Development")
+if (staging) {
+    def projectId = providers.gradleProperty("championshipStagingProject").orNull
+    def config = new File(System.getProperty("user.home"), ".config/paper-sudoku/staging/google-services.json")
+    if (!projectId || projectId == "sudoku-5469d" || developmentOrigin == '""' ||
+            developmentOrigin == championshipOrigin("Production") || !config.isFile()) {
+        throw new GradleException("Staging requires an isolated Firebase project, Google config and dedicated HTTPS origin")
+    }
+    def json = new groovy.json.JsonSlurper().parse(config)
+    def pkg = "com.paper.sudoku.staging"
+    def client = json.client.find { it.client_info.android_client_info.package_name == pkg }
+    if (json.project_info.project_id != projectId ||
+            !client?.oauth_client?.any { it.client_type == 1 && it.android_info.package_name == pkg } ||
+            !client.oauth_client.any { it.client_type == 3 }) {
+        throw new GradleException("Expected staging Firebase Android and Web OAuth registrations")
+    }
+    // Override the plugin's variant file search after its own registration action.
+    afterEvaluate {
+        tasks.named("processDebugGoogleServices").configure {
+            googleServicesJsonFiles.set([config])
+            googleServicesJsonFiles.disallowChanges()
+        }
+    }
+}
+
 android {
     namespace 'com.paper.sudoku'
     compileSdk 36
@@ -38,9 +65,9 @@ android {
 
     buildTypes {
         debug {
-            buildConfigField "String", "CHAMPIONSHIP_ORIGIN", championshipOrigin("Development")
-            buildConfigField "boolean", "CHAMPIONSHIP_ENABLED",
-                providers.gradleProperty("championshipDevelopmentEnabled").getOrElse("false") == "true" ? "true" : "false"
+            if (staging) applicationIdSuffix ".staging"
+            buildConfigField "String", "CHAMPIONSHIP_ORIGIN", developmentOrigin
+            buildConfigField "boolean", "CHAMPIONSHIP_ENABLED", staging.toString()
             // Debuggable, unsigned — for development. Google's official rewarded
             // test unit keeps development installs from generating real ad traffic.
             buildConfigField "String", "REWARDED_HINT_AD_UNIT_ID",

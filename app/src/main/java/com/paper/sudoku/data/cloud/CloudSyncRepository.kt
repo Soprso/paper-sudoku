@@ -241,7 +241,7 @@ class CloudSyncRepository(
         val remoteSessionsByKey = remoteSessions.associateBy { it.sessionKey }
         val sessionsToUpload = mergedSessions.filter { merged ->
             val remote = remoteSessionsByKey[merged.sessionKey]
-            remote == null || remote.copy(id = 0) != merged.copy(id = 0)
+            remote == null || remote.copy(id = 0) != merged.copy(id = 0, fastPencilUses = 0, fastPencilBonus = false)
         }
 
         writeDocuments(
