@@ -1,0 +1,105 @@
+package com.paper.sudoku.presentation.home
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.dp
+import com.paper.sudoku.domain.model.Difficulty
+import com.paper.sudoku.presentation.theme.LocalSudokuColors
+
+/** Home-only palettes: decorations never tint shared application surfaces. */
+internal enum class HomeTone(val wash: Color, val ink: Color, val nightInk: Color) {
+    Sage(Color(0xFFDCE9D8), Color(0xFF346F59), Color(0xFFA4CFB7)),
+    Peach(Color(0xFFF5DFC6), Color(0xFF885C27), Color(0xFFE3BC8C)),
+    Rose(Color(0xFFF0DCD8), Color(0xFF9B4B50), Color(0xFFE6ACA9)),
+    Stone(Color(0xFFE5E5DF), Color(0xFF454545), Color(0xFFD0D0C8)),
+    Blue(Color(0xFFD8E5F0), Color(0xFF476982), Color(0xFFACCAE1)),
+    Violet(Color(0xFFE3D9EF), Color(0xFF705589), Color(0xFFCAB7DF)),
+    Gold(Color(0xFFF3E1BA), Color(0xFF805C23), Color(0xFFE8C78D))
+}
+
+internal fun homeTone(difficulty: Difficulty) = when (difficulty) {
+    Difficulty.EASY -> HomeTone.Sage
+    Difficulty.MEDIUM -> HomeTone.Peach
+    Difficulty.HARD -> HomeTone.Rose
+    Difficulty.DIABOLICAL -> HomeTone.Stone
+}
+
+@Composable
+internal fun HomeTone.foreground(): Color =
+    if (LocalSudokuColors.current.paper.luminance() < 0.5f) nightInk else ink
+
+@Composable
+internal fun homeSupportingInk(): Color =
+    lerp(LocalSudokuColors.current.ink, LocalSudokuColors.current.paperElevated, 0.25f)
+
+/**
+ * Opaque paper, two feathered pools of pigment and a broad curved ribbon.
+ * All brushes/paths are size-cached; no blur, bitmap or animated layer needed.
+ * The left reading column stays quiet while pigment collects at the right edge.
+ */
+@Composable
+internal fun HomeCard(
+    tone: HomeTone,
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(16.dp),
+    content: @Composable BoxScope.() -> Unit
+) {
+    val colors = LocalSudokuColors.current
+    val dark = colors.paper.luminance() < 0.5f
+    val base = if (dark) colors.paperElevated else Color(0xFFFFFEFA)
+    val pigment = if (dark) lerp(base, tone.wash, 0.15f) else tone.wash
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(22.dp),
+        color = base,
+        contentColor = colors.ink,
+        border = BorderStroke(1.dp, if (dark) colors.border else Color(0xFFE8E3D9)),
+        shadowElevation = 2.dp
+    ) {
+        Box(Modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val radius = maxOf(w, h) * 0.88f
+            val upperPool = Brush.radialGradient(
+                listOf(pigment, pigment.copy(alpha = 0.48f), pigment.copy(alpha = 0f)),
+                center = Offset(w * 1.02f, h * 0.03f), radius = radius
+            )
+            val lowerPool = Brush.radialGradient(
+                listOf(pigment.copy(alpha = 0.65f), pigment.copy(alpha = 0f)),
+                center = Offset(w * 0.94f, h * 1.12f), radius = radius * 0.75f
+            )
+            val ribbon = Path().apply {
+                moveTo(w * 0.48f, -h * 0.1f)
+                cubicTo(w * 0.19f, h * 0.30f, w * 1.14f, h * 0.34f, w * 0.70f, h * 1.1f)
+                lineTo(w * 1.2f, h * 1.1f)
+                lineTo(w * 1.2f, -h * 0.1f)
+                close()
+            }
+            val ribbonWash = Brush.linearGradient(
+                listOf(pigment.copy(alpha = 0f), pigment.copy(alpha = 0.38f), pigment.copy(alpha = 0f)),
+                start = Offset(w * 0.3f, 0f), end = Offset(w, h)
+            )
+            onDrawBehind {
+                drawRect(upperPool)
+                drawRect(lowerPool)
+                drawPath(ribbon, ribbonWash)
+            }
+        }) {
+            Box(Modifier.padding(contentPadding), content = content)
+        }
+    }
+}

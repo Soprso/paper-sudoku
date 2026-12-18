@@ -45,6 +45,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import android.Manifest
 import android.os.Build
 import android.content.pm.PackageManager
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.compose.runtime.Composable
@@ -105,6 +107,7 @@ fun SettingsScreen(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
+    val privacyUrl = "https://shadow-studio-labs.netlify.app/privacy/paper-sudoku"
 
     LaunchedEffect(message) {
         val text = message ?: return@LaunchedEffect
@@ -457,6 +460,10 @@ fun SettingsScreen(
             onDismiss = {
                 feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
                 showPrivacy = false
+            },
+            actionLabel = "Read full policy online",
+            onAction = {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(privacyUrl)))
             }
         )
     }
@@ -709,7 +716,9 @@ private fun InfoDialog(
     title: String,
     lines: List<String>,
     onDismiss: () -> Unit,
-    showMark: Boolean = false
+    showMark: Boolean = false,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
 ) {
     Dialog(onDismissRequest = onDismiss) {
         val colors = LocalSudokuColors.current
@@ -747,6 +756,14 @@ private fun InfoDialog(
                     if (index != lines.lastIndex) Spacer(Modifier.height(10.dp))
                 }
                 Spacer(Modifier.height(20.dp))
+                if (actionLabel != null && onAction != null) {
+                    PrimaryActionButton(
+                        text = actionLabel,
+                        onClick = onAction,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
                 PrimaryActionButton(
                     text = "Close",
                     onClick = onDismiss,

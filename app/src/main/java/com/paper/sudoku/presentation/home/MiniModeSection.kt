@@ -33,6 +33,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -93,17 +95,18 @@ private fun NumberedModeCard(
 ) {
     val title = if (hex) "16×16 Sudoku" else "Mini Sudoku"
     val colors = LocalSudokuColors.current
-    val tint = colors.ink
+    val tone = if (hex) HomeTone.Violet else HomeTone.Blue
+    val tint = tone.foreground()
+    val supportingInk = homeSupportingInk()
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.985f else 1f, tween(120), label = "mini-card-scale")
-    PaperCard(
+    HomeCard(
+        tone = tone,
         modifier = modifier.testTag(if (hex) "hex-mode-card" else "mini-mode-card").scale(scale)
             .clickable(enabled = history != null, interactionSource = source, indication = null,
-                role = Role.Button, onClick = onPlay)
-            .border(1.dp, tint.copy(alpha = 0.20f), RoundedCornerShape(22.dp)),
-        contentPadding = PaddingValues(0.dp),
-        containerColor = colors.paperElevated
+                role = Role.Button, onClick = onPlay),
+        contentPadding = PaddingValues(0.dp)
     ) {
         Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))) {
             Column(
@@ -111,11 +114,12 @@ private fun NumberedModeCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (hex) HexPreview() else MiniPreview()
+                    if (hex) HexPreview(accent = tint)
+                    else MiniPreview(accent = tint)
                     Text(title, style = PaperTypography.titleMedium, color = tint)
-                    Text(if (hex) "4 × 4 boxes · 1–9, A–G" else "6 × 6 · Digits 1–6", style = PaperTypography.bodySmall, color = colors.inkSecondary)
+                    Text(if (hex) "4 × 4 boxes · 1–9, A–G" else "6 × 6 · Digits 1–6", style = PaperTypography.bodySmall, color = supportingInk)
                     Text(history?.let { "${it.completed} completed" } ?: "Loading progress…",
-                        style = PaperTypography.bodySmall, color = colors.inkSecondary)
+                         style = PaperTypography.bodySmall, color = supportingInk)
                 }
                 LinearProgressIndicator(
                     progress = { (history?.chapterPercent ?: 0) / 100f },
@@ -124,7 +128,7 @@ private fun NumberedModeCard(
                     strokeCap = StrokeCap.Round, gapSize = 0.dp, drawStopIndicator = {}
                 )
                 Text("Chapter ${history?.chapter ?: 1} · ${history?.chapterPercent ?: 0}%",
-                    style = PaperTypography.labelSmall, color = colors.inkSecondary)
+                    style = PaperTypography.labelSmall, color = supportingInk)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val current = history?.current
                     Column(Modifier.weight(1f)) {
@@ -134,7 +138,7 @@ private fun NumberedModeCard(
                             else -> "Play"
                         }}\nBoard ${current?.number ?: "…"}",
                             style = PaperTypography.labelMedium,
-                            color = if (current?.status != null) tint else colors.inkSecondary,
+                            color = tint,
                             minLines = 2)
                     }
                     IconButton(
@@ -251,17 +255,42 @@ private fun BoardRow(board: BoardEntry, onSelect: () -> Unit) {
 }
 
 @Composable
-private fun HexPreview() {
-    val colors = LocalSudokuColors.current
-    Box(Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)).background(colors.paperSecondary)) {
+private fun HexPreview(
+    modifier: Modifier = Modifier,
+    accent: Color = LocalSudokuColors.current.sageAccent
+) {
+    val measurer = rememberTextMeasurer()
+    val symbolStyle = PaperTypography.labelSmall.copy(color = accent)
+    Box(modifier.size(48.dp).clip(RoundedCornerShape(6.dp)).background(accent.copy(alpha = 0.12f))) {
         Canvas(Modifier.matchParentSize()) {
-            for (i in 0..4) {
-                val pos = size.width * i / 4
-                drawLine(colors.lineThin, Offset(pos, 0f), Offset(pos, size.height), 0.8.dp.toPx())
-                drawLine(colors.lineThin, Offset(0f, pos), Offset(size.width, pos), 0.8.dp.toPx())
+            val edge = size.width / 16f
+            for (i in 0..16) {
+                val pos = edge * i
+                val major = i % 4 == 0
+                drawLine(
+                    accent.copy(alpha = if (major) 0.70f else 0.23f),
+                    Offset(pos, 0f), Offset(pos, size.height),
+                    if (major) 0.8.dp.toPx() else 0.3.dp.toPx()
+                )
+                drawLine(
+                    accent.copy(alpha = if (major) 0.70f else 0.23f),
+                    Offset(0f, pos), Offset(size.width, pos),
+                    if (major) 0.8.dp.toPx() else 0.3.dp.toPx()
+                )
+            }
+            // Sparse clues from a valid 4×4-box pattern; decorative, not a game.
+            for (row in 0 until 16) {
+                for (col in 0 until 16) {
+                    if ((row * 7 + col * 3) % 11 != 0) continue
+                    val value = (row * 4 + row / 4 + col) % 16
+                    val symbol = "123456789ABCDEFG"[value].toString()
+                    val text = measurer.measure(symbol, symbolStyle.copy(fontSize = (edge * 0.8f).toSp()))
+                    drawText(text, topLeft = Offset(
+                        (col + 0.5f) * edge - text.size.width / 2,
+                        (row + 0.5f) * edge - text.size.height / 2
+                    ))
+                }
             }
         }
-        Text("A–G", Modifier.align(Alignment.Center).background(colors.paperSecondary),
-            color = colors.sageAccent, style = PaperTypography.labelLarge)
     }
 }

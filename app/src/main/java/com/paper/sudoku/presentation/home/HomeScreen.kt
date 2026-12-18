@@ -52,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
@@ -370,8 +372,10 @@ private fun DailyCard(
     onPlay: () -> Unit
 ) {
     val colors = LocalSudokuColors.current
-    val difficultyTint = difficultyColor(daily.difficulty)
-    PaperCard(
+    val difficultyTint = homeTone(daily.difficulty).foreground()
+    val gold = HomeTone.Gold.foreground()
+    HomeCard(
+        tone = HomeTone.Gold,
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(16.dp)
     ) {
@@ -407,7 +411,7 @@ private fun DailyCard(
                         Text(
                             status,
                             style = PaperTypography.labelMedium,
-                            color = if (daily.completed) colors.correct else colors.inkSecondary
+                            color = if (daily.completed) HomeTone.Sage.foreground() else homeSupportingInk()
                         )
                     }
                 }
@@ -417,7 +421,7 @@ private fun DailyCard(
                 LinearProgressIndicator(
                     progress = { daily.progress },
                     modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
-                    color = colors.accent,
+                    color = gold,
                     trackColor = colors.paperSecondary,
                     strokeCap = StrokeCap.Round,
                     gapSize = 0.dp,
@@ -425,27 +429,34 @@ private fun DailyCard(
                 )
             }
             Spacer(Modifier.height(6.dp))
-            QuietActionButton(
-                text = when {
+            TextButton(
+                onClick = onPlay,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(gold.copy(alpha = 0.10f))
+            ) {
+                Text(when {
                     daily.completed -> "Review puzzle"
                     daily.inProgress -> "Continue"
                     else -> "Play today's puzzle"
                 },
-                onClick = onPlay,
-                modifier = Modifier.fillMaxWidth()
-            )
+                    style = PaperTypography.labelLarge,
+                    color = gold
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun CalendarTile(date: LocalDate) {
-    val colors = LocalSudokuColors.current
+    val gold = HomeTone.Gold.foreground()
     Column(
         modifier = Modifier
             .size(width = 48.dp, height = 56.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(colors.paperSecondary),
+            .background(gold.copy(alpha = 0.09f))
+            .border(1.dp, gold.copy(alpha = 0.16f), RoundedCornerShape(16.dp)),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -454,12 +465,12 @@ private fun CalendarTile(date: LocalDate) {
             fontFamily = HandwrittenFamily,
             fontSize = opticalSp(26f, OpticalTier.Display),
             lineHeight = opticalSp(29f, OpticalTier.Display),
-            color = colors.accent
+            color = gold
         )
         Text(
             text = date.month.getDisplayName(TextStyle.SHORT, Locale.getDefault()).uppercase(),
             style = PaperTypography.labelSmall,
-            color = colors.inkSecondary
+            color = homeSupportingInk()
         )
     }
 }
@@ -1016,11 +1027,14 @@ private fun DifficultyGrid(
 }
 
 @Composable
-internal fun MiniPreview(modifier: Modifier = Modifier.size(48.dp)) {
+internal fun MiniPreview(
+    modifier: Modifier = Modifier.size(48.dp),
+    accent: Color = LocalSudokuColors.current.sageAccent
+) {
     val colors = LocalSudokuColors.current
     val measurer = rememberTextMeasurer()
-    val style = PaperTypography.labelSmall.copy(color = colors.sageAccent)
-    Canvas(modifier.clip(RoundedCornerShape(6.dp)).background(colors.paperSecondary)) {
+    val style = PaperTypography.labelSmall.copy(color = accent)
+    Canvas(modifier.clip(RoundedCornerShape(6.dp)).background(accent.copy(alpha = 0.12f))) {
         val edge = size.width / MINI.size
         fun stroke(major: Boolean) = if (major) 1.4.dp.toPx() else 0.5.dp.toPx()
         for (i in 0..MINI.size) {
@@ -1048,17 +1062,18 @@ private fun DifficultyCard(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSudokuColors.current
-    val tint = difficultyColor(difficulty)
+    val tone = homeTone(difficulty)
+    val tint = tone.foreground()
+    val supportingInk = homeSupportingInk()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.985f else 1f, tween(120), label = "difficulty-card-scale")
-    PaperCard(
+    HomeCard(
+        tone = tone,
         modifier = modifier
             .scale(scale)
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onPlay)
-            .border(1.dp, tint.copy(alpha = 0.20f), RoundedCornerShape(22.dp)),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp),
-        containerColor = colors.paperElevated
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onPlay),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp)
     ) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1071,7 +1086,7 @@ private fun DifficultyCard(
                 Text(
                     text = "${levelUi?.completedLevels?.size ?: 0} completed",
                     style = PaperTypography.bodySmall,
-                    color = colors.inkSecondary
+                    color = supportingInk
                 )
             }
             val progress = (levelUi?.chapterPercent ?: 0) / 100f
@@ -1087,7 +1102,7 @@ private fun DifficultyCard(
             Text(
                 text = "Chapter ${levelUi?.chapter ?: 1} · ${levelUi?.chapterPercent ?: 0}%",
                 style = PaperTypography.labelSmall,
-                color = colors.inkSecondary
+                color = supportingInk
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -1102,7 +1117,7 @@ private fun DifficultyCard(
                         Text(
                             "Play\nBoard ${levelUi?.currentLevel ?: 1}",
                             style = PaperTypography.labelMedium,
-                            color = colors.inkSecondary,
+                            color = supportingInk,
                             minLines = 2
                         )
                     }
