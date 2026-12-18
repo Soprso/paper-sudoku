@@ -1,6 +1,10 @@
 package com.paper.sudoku.game
 
 import com.paper.sudoku.TestPuzzles
+import com.paper.sudoku.domain.board.*
+import com.paper.sudoku.domain.model.BoardGeometry
+import com.paper.sudoku.domain.hex.HexRules
+import com.paper.sudoku.domain.mini.MiniRules
 import com.paper.sudoku.domain.game.SudokuGameSession
 import com.paper.sudoku.domain.hints.HintBoard
 import com.paper.sudoku.domain.hints.HintResult
@@ -17,15 +21,37 @@ import org.junit.Test
 class FastPencilTest {
     private val puzzle = TestPuzzles.easyPuzzle
 
-    @Test fun onlyEasyAndMediumClassicLevelsAndTheirReplays() {
+    @Test fun everyModeAndDifficulty() {
         for (mode in GameMode.entries) for (difficulty in Difficulty.entries) {
             val game = SudokuGameSession(puzzle.copy(difficulty = difficulty), mode = mode)
-            val allowed = mode in listOf(GameMode.LEVEL, GameMode.REPLAY) &&
-                difficulty in listOf(Difficulty.EASY, Difficulty.MEDIUM)
-            assertEquals(allowed, game.fastPencilAllowance != null)
-            assertEquals(allowed, game.fastPencil().changed)
+            assertTrue(game.fastPencil().changed)
         }
-        assertFalse(SudokuGameSession(puzzle.copy(dailyDate = LocalDate.of(2026, 1, 1))).fastPencil().changed)
+        assertTrue(SudokuGameSession(puzzle.copy(dailyDate = LocalDate.of(2026, 1, 1))).fastPencil().changed)
+    }
+
+    @Test fun numberedBoardsUseTheirOwnPeersAndUndoAsOneMove() {
+        for (g in listOf(BoardGeometry.MINI, BoardGeometry.HEX)) {
+            val solved = g.indices.map { (g.row(it) * g.boxWidth + g.row(it) / g.boxHeight + g.col(it)) % g.size + 1 }
+            val holes = setOf(0, 1, g.size * g.boxHeight, g.indices.last)
+            val clues = solved.mapIndexed { i, v -> if (i in holes) 0 else v }
+            val game = BoardSession(BoardSnapshot(BoardPuzzle(clues, solved, g)))
+            game.selectCell(0)
+            game.togglePencilNote(1)
+            val original = game.snapshot()
+            assertTrue(game.fastPencil().changed)
+            val after = game.snapshot()
+            assertEquals(clues, after.grid)
+            assertEquals(holes, after.notes.keys)
+            assertEquals(setOf(1, 2), after.notes[0])
+            assertEquals(1, after.notes.getValue(g.indices.last).size)
+            for (i in holes) {
+                val expected = if (g == BoardGeometry.MINI) MiniRules.candidates(clues, i) else HexRules.candidates(clues, i)
+                assertEquals(expected, after.notes[i])
+            }
+            assertFalse(game.fastPencil().changed)
+            assertTrue(game.undo().changed)
+            assertEquals(original, game.snapshot())
+        }
     }
 
     @Test fun usesLiveGridIncludingMistakesAndMergesManualNotesAsOneUndoStep() {
@@ -52,7 +78,7 @@ class FastPencilTest {
         assertFalse(game.fastPencil().changed)
         assertEquals(filled, game.snapshot())
         assertTrue(game.undo().changed)
-        assertEquals(before.copy(fastPencilUses = 1), game.snapshot())
+        assertEquals(before, game.snapshot())
         assertEquals(5, game.selectedIndex)
     }
 
@@ -66,38 +92,6 @@ class FastPencilTest {
         assertEquals(hint.answer, game.snapshot().grid[hint.targetIndex])
         assertTrue(game.snapshot().notes.isEmpty())
         assertEquals(1, game.currentHintsUsed)
-        assertEquals(2, game.fastPencilAllowance!!.freeHintsRemaining)
-    }
-
-    @Test fun threeUsesPerAttemptAndOnlyConfirmedAdsUnlockOneMore() {
-        val game = SudokuGameSession(puzzle)
-        assertNull(game.beginFastPencilAd())
-        repeat(3) {
-            assertTrue(game.fastPencil().changed)
-            assertTrue(game.undo().changed)
-        }
-        assertFalse(game.fastPencil().changed)
-        val dismissed = game.beginFastPencilAd()!!
-        assertNull(game.beginFastPencilAd())
-        assertFalse(dismissed.close())
-        val failed = game.beginFastPencilAd()!!
-        dismissed.earned()
-        assertFalse(game.fastPencil().changed)
-        failed.earned()
-        assertFalse(failed.close(failed = true))
-        assertTrue(game.fastPencilAllowance!!.requiresReward)
-        val ad = game.beginFastPencilAd()!!
-        ad.earned()
-        ad.earned()
-        assertFalse(game.fastPencil().changed)
-        assertTrue(ad.close())
-        assertFalse(ad.close())
-        val resumed = SudokuGameSession(puzzle, game.snapshot())
-        assertTrue(resumed.fastPencil().changed)
-        resumed.undo()
-        assertFalse(resumed.fastPencil().changed)
-        assertEquals(4, resumed.snapshot().fastPencilUses)
-        assertEquals(0, resumed.currentHintsUsed)
     }
 
     @Test fun evenASingletonStaysANoteAndCompletionDisablesTheTool() {
@@ -107,28 +101,7 @@ class FastPencilTest {
         assertEquals(GameStatus.IN_PROGRESS, game.currentStatus)
         game.selectCell(2)
         assertTrue(game.enterValue(4).completed)
-        assertNull(game.fastPencilAllowance)
         assertFalse(game.fastPencil().changed)
     }
 
-    @Test fun noOfferForFullNotesAndRewardRechecksTheBoardAfterTheAd() {
-        val game = SudokuGameSession(puzzle)
-        repeat(2) {
-            game.fastPencil()
-            game.undo()
-        }
-        game.fastPencil()
-        assertFalse(game.hasMissingCandidates())
-        assertNull(game.beginFastPencilAd())
-        game.undo()
-        val ad = game.beginFastPencilAd()!!
-        game.selectCell(2)
-        game.enterValue(1)
-        ad.earned()
-        assertTrue(ad.close())
-        assertTrue(game.fastPencil().changed)
-        val snapshot = game.snapshot()
-        assertFalse(2 in snapshot.notes)
-        assertTrue(SudokuBoard.peers(2).none { 1 in snapshot.notes[it].orEmpty() })
-    }
 }

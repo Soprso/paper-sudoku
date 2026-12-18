@@ -197,7 +197,7 @@ interface GameSessionDao {
     suspend fun insert(session: GameSessionEntity): Long
 
     @Update
-    suspend fun update(session: GameSessionEntity)
+    suspend fun update(session: GameSessionEntity): Int
 
     @Query(
         """

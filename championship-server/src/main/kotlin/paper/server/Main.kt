@@ -136,7 +136,16 @@ fun main(args: Array<String>) {
     }
     val auth = FirebaseIdentity(FirebaseAuth.getInstance(app))
     val jobs = Jobs(events)
-    val server = embeddedServer(CIO, port = settings.port, host = "0.0.0.0") { api(events, auth, jobs::wake) }
+    val play = if (settings.isDevelopment) null else System.getenv("PLAY_PUBLISHER_CREDENTIALS")
+        ?.let { Publisher(Path.of(it)) }
+    // A deployment relay verifies the RTDN Pub/Sub/OIDC envelope and Play
+    // purchase identity, then signs the normalized event. No secret is
+    // generated or provisioned by this code.
+    val playVoid = System.getenv("PLAY_RTDN_HMAC_SECRET")?.takeIf { it.isNotBlank() }
+        ?.let { PlayVoidReconciler(Pencils(events.db, events.clock, play), HmacPlayVoidVerifier(it.toByteArray())) }
+    val server = embeddedServer(CIO, port = settings.port, host = "0.0.0.0") {
+        api(events, auth, jobs::wake, play, playVoid)
+    }
     Runtime.getRuntime().addShutdownHook(Thread {
         server.stop(1500, 8000)
         jobs.stop()

@@ -1,6 +1,7 @@
 package com.paper.sudoku.domain.board
 
 import com.paper.sudoku.domain.game.MoveOutcome
+import com.paper.sudoku.domain.game.missingCandidates
 import com.paper.sudoku.domain.game.PlaySession
 import com.paper.sudoku.domain.game.PlaySnapshot
 import com.paper.sudoku.domain.game.ScoreEvent
@@ -77,7 +78,7 @@ class BoardSession(
     override var autoRemoveConflictingNotes: Boolean = true
 ) : PlaySession {
     private val geometry get() = state.puzzle.geometry
-    private val history = ArrayDeque<Pair<Int, BoardSnapshot>>()
+    private val history = ArrayDeque<Pair<Int?, BoardSnapshot>>()
     override var selectedIndex: Int? = null
         private set
     override val currentStatus get() = state.status
@@ -118,6 +119,16 @@ class BoardSession(
         history.addLast(i to state)
         state = state.copy(grid = state.grid.toMutableList().apply { this[i] = 0 }, notes = state.notes - i)
         MoveOutcome(changed = true)
+    }
+
+    override fun fastPencil(): MoveOutcome {
+        val changes = state.missingCandidates(geometry)
+        if (changes.isEmpty()) return MoveOutcome()
+        val notes = state.notes.toMutableMap()
+        changes.forEach { (index, digits) -> notes[index] = notes[index].orEmpty() + digits }
+        history.addLast(selectedIndex to state)
+        state = state.copy(notes = notes)
+        return MoveOutcome(changed = true)
     }
 
     override fun undo(): MoveOutcome {

@@ -51,6 +51,10 @@ class MiniGameplayTest {
                 val start = vm.state.first { !it.isLoading && it.cells.isNotEmpty() }
                 assertEquals(original.difficulty, start.difficulty)
                 assertEquals(0, start.currentScore)
+                val message = async(start = CoroutineStart.UNDISPATCHED) { vm.pencilMessages.first() }
+                vm.onFastPencil(login = { fail("Replay must not start checkout or login") })
+                assertTrue(message.await().contains("unsaved replays"))
+                assertTrue(vm.state.value.cells.all { it.notes.isEmpty() })
                 for (i in original.snapshot.grid.indices) if (original.snapshot.grid[i] == 0) {
                     vm.onCellSelected(i)
                     vm.onNumberPressed(original.snapshot.puzzle.solution[i])

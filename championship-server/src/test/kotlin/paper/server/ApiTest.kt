@@ -19,6 +19,28 @@ class ApiTest {
         }
     }
 
+    @Test fun inventoryUsesVerifiedOwnerAndNeverAcceptsClientBalances() = testApplication {
+        val f = Fixture()
+        application { api(f.events, auth) }
+        suspend fun post(action: String, body: String, token: String = "token-a") =
+            client.post("/v1/pencils$action") {
+                bearerAuth(token)
+                contentType(ContentType.Application.Json)
+                setBody(body)
+            }
+        assertEquals(401, client.post("/v1/pencils").status.value)
+        assertEquals(400, post("", """{"uid":"bob","free":100}""").status.value)
+        val initial = Json.parseToJsonElement(post("", "{}").bodyAsText()).jsonObject
+        assertEquals("5", initial.getValue("free").jsonPrimitive.content)
+        assertEquals("false", initial.getValue("shop").jsonPrimitive.content)
+        val id = java.util.UUID.randomUUID()
+        assertEquals(200, post("/reserve", """{"use":"$id","revision":0,"attempt":"${"a".repeat(64)}","board":"${fingerprint("0".repeat(180))}","input":"${"0".repeat(180)}"}""").status.value)
+        val body = """{"use":"$id"}"""
+        assertTrue(post("/commit", body, "token-b").bodyAsText().contains("\"free\":5"))
+        assertTrue(post("/commit", body).bodyAsText().contains("\"free\":4"))
+        assertEquals(503, post("/redeem", """{"product":"fast_pencil_5","token":"fake"}""").status.value)
+    }
+
     @Test fun routesProtectOwnersAndRejectUnknownFieldsAndTestEvents() = testApplication {
         val f = Fixture()
         application { api(f.events, auth) }
@@ -95,5 +117,75 @@ class ApiTest {
         assertThrows(IllegalArgumentException::class.java) {
             Settings(env + mapOf("CHAMPIONSHIP_ENV" to "development", "FIREBASE_PROJECT_ID" to "sudoku-5469d"))
         }
+    }
+
+    @Test fun playVoidEndpointFailsClosedAndRateLimitsWithoutLoggingSecrets() = testApplication {
+        val f = Fixture()
+        var enabled = false
+        val relay = object : AuthenticatedPlayVoidAdapter {
+            override fun normalize(
+                authorization: String?, expectedAudience: String, expectedProject: String,
+                expectedServiceAccount: String, envelope: PlayVoidEnvelope
+            ): PlayVoidEvent {
+                if (!enabled) throw Rejected(503, "VERIFICATION_NOT_CONFIGURED")
+                ensure(authorization == "Bearer relay", 401, "UNAUTHENTICATED")
+                return PlayVoidEvent(
+                    envelope.eventId, "alice", envelope.product, envelope.purchaseToken,
+                    envelope.reason, envelope.signature, 1, envelope.packageName,
+                    envelope.nonce, envelope.occurredAtMillis, envelope.expiresAtMillis
+                )
+            }
+        }
+        val accepted = PlayVoidReconciler(Pencils(f.db, f.clock, null), PlayVoidVerifier { })
+        application { api(f.events, auth, playVoid = accepted, playRelay = relay) }
+        val body = """{"eventId":"event-1234","packageName":"com.paper.sudoku","product":"fast_pencil_5","token":"opaque-token","reason":"VOID","signature":"bad","nonce":"nonce-123456789012","occurredAtMillis":1000000,"expiresAtMillis":1060000}"""
+        val missing = client.post("/internal/play/void") {
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }
+        assertEquals(503, missing.status.value)
+        assertFalse(missing.bodyAsText().contains("opaque-token"))
+        enabled = true
+        // The rejected configuration request still consumes one instance
+        // bucket slot; 29 accepted requests fill the remaining capacity.
+        repeat(29) { index ->
+            val response = client.post("/internal/play/void") {
+                contentType(ContentType.Application.Json)
+                header(HttpHeaders.Authorization, "Bearer relay")
+                setBody(body.replace("event-1234", "event-$index-1234")
+                    .replace("nonce-123456789012", "nonce-$index-123456789012"))
+            }
+            assertEquals(200, response.status.value)
+        }
+        val limited = client.post("/internal/play/void") {
+            contentType(ContentType.Application.Json)
+            header(HttpHeaders.Authorization, "Bearer relay")
+            setBody(body.replace("event-1234", "event-over-limit")
+                .replace("nonce-123456789012", "nonce-over-limit-1234"))
+        }
+        assertEquals(429, limited.status.value)
+    }
+
+    @Test fun playVoidEndpointRejectsOversizedRequests() = testApplication {
+        val f = Fixture()
+        val relay = object : AuthenticatedPlayVoidAdapter {
+            override fun normalize(
+                authorization: String?, expectedAudience: String, expectedProject: String,
+                expectedServiceAccount: String, envelope: PlayVoidEnvelope
+            ): PlayVoidEvent = throw Rejected(401, "UNAUTHENTICATED")
+        }
+        val accepted = PlayVoidReconciler(Pencils(f.db, f.clock, null), PlayVoidVerifier { })
+        application { api(f.events, auth, playVoid = accepted, playRelay = relay) }
+        val oversized = buildString {
+            append("""{"eventId":"event-1234","packageName":"com.paper.sudoku","product":"fast_pencil_5","token":"""")
+            append("x".repeat(5_000))
+            append("""","reason":"VOID","signature":"bad","nonce":"nonce-123456789012","occurredAtMillis":1000000,"expiresAtMillis":1060000}""")
+        }
+        val response = client.post("/internal/play/void") {
+            contentType(ContentType.Application.Json)
+            setBody(oversized)
+        }
+        assertEquals(413, response.status.value)
+        assertFalse(response.bodyAsText().contains("x".repeat(100)))
     }
 }

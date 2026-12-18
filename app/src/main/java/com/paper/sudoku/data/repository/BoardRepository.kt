@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.sync.Mutex
@@ -33,7 +34,8 @@ data class BoardAttempt(
     val elapsed: Long,
     val previousBest: Long?,
     val difficulty: Difficulty,
-    val replay: Boolean = false
+    val replay: Boolean = false,
+    val persistentId: String = id
 )
 
 data class BoardCard(val difficulty: Difficulty, val status: GameStatus?)
@@ -204,6 +206,9 @@ abstract class BoardRepository internal constructor(
                     val snapshot = decode(winner.game)
                     require(snapshot.hasEarnedScore())
                     if (hex) require(winner.difficulty == evaluate(snapshot.puzzle))
+                    if (current != null && (winner.noteGeneration > current.noteGeneration ||
+                            winner.game.toString() != current.game.toString()) &&
+                        root.optString("openKey") == doc.key) root.remove("id")
                 }
                 put(winner)
                 changed++
@@ -222,10 +227,11 @@ abstract class BoardRepository internal constructor(
         restart: BoardAttempt? = null,
         boardKey: String? = null,
         next: Boolean = false,
-        expectedOwner: String? = null
+        expectedOwner: String? = null,
+        continueGuest: Boolean = false
     ): BoardAttempt {
         partitions.awaitReady()
-        val owner = partitions.current
+        val owner = if (continueGuest) PartitionIds.GUEST else partitions.current
         check(expectedOwner == null || owner == expectedOwner) { "This board belongs to a different account. Return Home." }
         return update(owner) {
             val doc = if (restart == null) {
@@ -248,11 +254,17 @@ abstract class BoardRepository internal constructor(
             val elapsed = if (restart == null && !replay) doc.elapsed else 0L
             val previous = doc.previous + if (restart == null) 0L else doc.elapsed
             val id = UUID.randomUUID().toString()
+            val attempts = root.optJSONObject("attempts") ?: JSONObject().also { root.put("attempts", it) }
+            val persistentId = if (restart != null) id else attempts.optString(doc.key, id)
             if (!replay) {
+                attempts.put(doc.key, persistentId)
+                root.put("openKey", doc.key)
                 root.put("id", id)
                 if (doc.updatedAt == 0L) root.remove("prepared")
                 var started = document(snapshot, doc.difficulty, elapsed, previous,
                     maxOf(System.currentTimeMillis(), doc.updatedAt + 1))
+                started = started.withGeneration(doc.noteGeneration +
+                    if (restart != null && doc.noteGeneration > 0) 1 else 0)
                 if (doc.updatedAt == 0L) {
                     val order = maxOf(started.updatedAt,
                         (records.values.filterNot { it.legacy }.maxOfOrNull { it.boardOrder } ?: 0) + 1)
@@ -260,11 +272,23 @@ abstract class BoardRepository internal constructor(
                 }
                 put(started)
             }
-            BoardAttempt(owner, id, snapshot, elapsed, records.values.statistics().best, doc.difficulty, replay)
+            BoardAttempt(owner, id, snapshot, elapsed, records.values.statistics().best, doc.difficulty, replay, persistentId)
         }
     }
 
-    suspend fun save(attempt: BoardAttempt, snapshot: BoardSnapshot, elapsed: Long): Boolean = update(attempt.owner) {
+    private fun BoardDocument.withGeneration(value: Long) = if (value == 0L) this else
+        copy(payload = JSONObject(payload).put("noteGeneration", value).toString())
+
+    internal suspend fun applied(op: PencilOperation): Boolean = withContext(Dispatchers.Default) {
+        val prefs = store.data.first()
+        listOf(op.uid, PartitionIds.GUEST).any { owner ->
+            prefs[stringPreferencesKey(owner)]?.let(::JSONObject)?.optJSONObject("delivered")
+                ?.optString(op.uid) == op.id
+        }
+    }
+
+    suspend fun save(attempt: BoardAttempt, snapshot: BoardSnapshot, elapsed: Long,
+                     pencil: PencilOperation? = null): Boolean = update(attempt.owner) {
         if (attempt.replay) return@update false
         require(snapshot.puzzle.geometry == geometry && attempt.snapshot.puzzle == snapshot.puzzle)
         require(elapsed >= 0 && snapshot.hasEarnedScore())
@@ -280,8 +304,18 @@ abstract class BoardRepository internal constructor(
                 grid.indices.any { grid[it].toString() == geometry.symbol(snapshot.puzzle.solution[it]) && !snapshot.correct(it) }
             ) return@update false
         }
+        if (pencil != null) {
+            check(pencil.phase == "CONFIRMED" && pencil.matchesResult(snapshot))
+            val delivered = root.optJSONObject("delivered") ?: JSONObject().also { root.put("delivered", it) }
+            check(delivered.optString(pencil.uid) != pencil.id)
+            val plan = PencilOperation.plan(pencil.uid, attempt.persistentId, geometry, decode(current.game))
+            check(plan?.copy(id = pencil.id, phase = pencil.phase) == pencil)
+            delivered.put(pencil.uid, pencil.id)
+        }
+        val changed = current.noteGeneration > 0 && snapshot.notes != decode(current.game).notes
         put(document(snapshot, current.difficulty, elapsed, current.previous,
-            maxOf(System.currentTimeMillis(), current.updatedAt + 1)))
+            maxOf(System.currentTimeMillis(), current.updatedAt + 1))
+            .withGeneration(current.noteGeneration + if (pencil != null || changed) 1 else 0))
         if (snapshot.status == GameStatus.COMPLETED) root.remove("id")
         true
     }

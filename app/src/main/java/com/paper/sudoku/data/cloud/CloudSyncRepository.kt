@@ -148,6 +148,9 @@ class CloudSyncRepository(
         checkpoint(uid, isActive)
         database.withTransaction {
             checkpoint(uid, isActive)
+            // The download and merge ran outside Room. Abort the entire stale
+            // plan (including its uploads/deletes) if any attempt has moved.
+            verifySessionSnapshot(localSessionsByKey, sessionDao.getAllForOwner(uid))
             staleLocalSessions.forEach { sessionDao.deleteByKeyForOwner(it.sessionKey, uid) }
             mergedGames.forEach { merged ->
                 val local = localGamesByKey[merged.sessionKey]
@@ -241,7 +244,8 @@ class CloudSyncRepository(
         val remoteSessionsByKey = remoteSessions.associateBy { it.sessionKey }
         val sessionsToUpload = mergedSessions.filter { merged ->
             val remote = remoteSessionsByKey[merged.sessionKey]
-            remote == null || remote.copy(id = 0) != merged.copy(id = 0, fastPencilUses = 0, fastPencilBonus = false)
+            remote == null || (!CloudMerge.conflictingNotes(merged, remote) &&
+                remote.copy(id = 0) != merged.copy(id = 0, fastPencilUses = 0, fastPencilBonus = false))
         }
 
         writeDocuments(
@@ -252,14 +256,22 @@ class CloudSyncRepository(
             uid = uid,
             isActive = isActive
         )
-        writeDocuments(
-            collection = sessionsRef,
-            documents = sessionsToUpload.map { session ->
-                CloudCodec.documentId(session.sessionKey) to CloudCodec.sessionToMap(session)
-            },
-            uid = uid,
-            isActive = isActive
-        )
+        for (session in sessionsToUpload) {
+            checkpoint(uid, isActive)
+            val ref = sessionsRef.document(CloudCodec.documentId(session.sessionKey))
+            val expected = remoteSessionsByKey[session.sessionKey]
+            val data = CloudCodec.sessionToMap(session)
+            guardAgainstPurchaseData(data)
+            serverRequest("Compare and save session") {
+                firestore.runTransaction { transaction ->
+                    val actual = transaction.get(ref).data?.let(CloudCodec::sessionFromMap)?.copy(ownerUid = uid)
+                    if (actual != expected) throw java.io.InterruptedIOException("Remote session changed during merge")
+                    if (!isActive() || partitionState.current != uid) throw StaleSyncException(uid)
+                    transaction.set(ref, data, SetOptions.merge())
+                    Unit
+                }.awaitResult()
+            }
+        }
         // Cloud copies of an attempt that has since been completed are stale;
         // removing them keeps reads small and prevents another device from
         // resurrecting the attempt.

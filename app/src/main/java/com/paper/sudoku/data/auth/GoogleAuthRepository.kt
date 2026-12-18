@@ -33,7 +33,7 @@ class SignInUnavailableException(message: String) : Exception(message)
  * Google authentication through Firebase Auth and Credential Manager.
  *
  * The repository never starts a sign-in on its own: [signIn] is only called from
- * the explicit Profile card tap. Firebase Auth keeps its own persisted session,
+ * an explicit Profile or Fast Pencil sign-in tap. Firebase Auth keeps its own persisted session,
  * so restarting the app restores the signed-in state without a popup. No
  * anonymous or guest accounts are ever created, and Google is the only provider.
  */

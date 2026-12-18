@@ -240,19 +240,37 @@ class GameRepository(
             ?: reset(storedEntity, puzzle).copy(isNew = true, quarantinedPrevious = quarantined)
     }
 
+    internal fun forGuestAttempt() = GameRepository(database, clock, PartitionState.readyGuest())
+
     suspend fun saveProgress(
         stored: StoredGame,
         snapshot: GameSnapshot,
-        elapsedMillis: Long
+        elapsedMillis: Long,
+        requireWrite: Boolean = false,
+        pencil: PencilOperation? = null
     ): GameSessionEntity {
         val partition = owner()
         // A sign-out/account switch invalidates an already-open game. Never
         // write that attempt into the newly active account's partition.
-        if (stored.entity.ownerUid != partition) return stored.entity
-        val now = clock()
+        if (stored.entity.ownerUid != partition) {
+            check(!requireWrite && pencil == null)
+            return stored.entity
+        }
+        if (pencil != null) {
+            check(pencil.phase == "CONFIRMED" && pencil.matchesResult(snapshot))
+            val plan = PencilOperation.plan(pencil.uid, PencilOperation.classicIdentity(stored.entity),
+                com.paper.sudoku.domain.model.BoardGeometry.CLASSIC, checkNotNull(restore(stored.entity)).snapshot)
+            check(plan?.copy(id = pencil.id, phase = pencil.phase) == pencil)
+        }
+        val previous = noteGeneration(stored.entity.notes)
+        val notes = encodeNotes(snapshot.notes)
+        // A timer save must not outrank a later Undo on a slower device.
+        val changed = previous > 0 && notes != stored.entity.notes.substringBeforeLast(";v")
+        val generation = previous + if (pencil != null || changed) 1 else 0
+        val now = maxOf(clock(), stored.entity.updatedAt + 1)
         val entity = stored.entity.copy(
             playerGrid = snapshot.grid.joinToString(""),
-            notes = encodeNotes(snapshot.notes),
+            notes = notes + if (generation == 0L) "" else ";v$generation",
             hintedCells = snapshot.hintedIndices.sorted().joinToString(","),
             lockedCells = snapshot.lockedIndices.sorted().joinToString(","),
             mistakes = snapshot.mistakes,
@@ -274,7 +292,18 @@ class GameRepository(
             boxBonusPoints = snapshot.scoreBreakdown.boxBonusPoints,
             puzzleCompletionBonus = snapshot.scoreBreakdown.puzzleCompletionBonus
         )
-        sessionDao.update(entity)
+        database.withTransaction {
+            val latest = sessionDao.getByKeyForOwner(entity.sessionKey, partition)
+            if (requireWrite || pencil != null || generation > 0 || noteGeneration(latest?.notes.orEmpty()) > 0) {
+                check(latest == stored.entity) { "Session changed during save" }
+            }
+            val updated = sessionDao.update(entity)
+            check((!requireWrite && pencil == null) || updated == 1)
+            if (pencil != null) {
+                check(database.pencilDao().pending(pencil.uid) == pencil)
+                check(database.pencilDao().transition(pencil.uid, pencil.id, "CONFIRMED", "APPLIED") == 1)
+            }
+        }
         return entity
     }
 
@@ -637,6 +666,11 @@ class GameRepository(
          */
         fun shopSessionKey(puzzle: SudokuPuzzle): String =
             "$SHOP_SESSION_PREFIX${puzzle.initial.toGridString()}"
+
+        // Optional 82nd field: old decoders read only cells 0..80. This is a
+        // gameplay generation, never a wallet revision, UID or purchase token.
+        fun noteGeneration(notes: String): Long =
+            notes.substringAfterLast(";v", "").toLongOrNull()?.takeIf { it in 1..Int.MAX_VALUE } ?: 0L
 
         fun encodeNotes(notes: Map<Int, Set<Int>>): String =
             (0 until SudokuBoard.CELL_COUNT).joinToString(";") { index ->

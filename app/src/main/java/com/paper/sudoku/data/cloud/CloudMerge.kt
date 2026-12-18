@@ -1,5 +1,6 @@
 package com.paper.sudoku.data.cloud
 
+import com.paper.sudoku.data.repository.GameRepository
 import com.paper.sudoku.data.entity.CompletedGameEntity
 import com.paper.sudoku.data.entity.GameSessionEntity
 import com.paper.sudoku.domain.model.GameMode
@@ -80,13 +81,15 @@ object CloudMerge {
         return merged.values.toList()
     }
 
-    /**
-     * Merges unfinished/failed sessions by `sessionKey`.
-     *
-     * Any key with a completion record is deliberately excluded: a stale
-     * in-progress copy must never resurrect a puzzle that is already solved.
-     * For duplicate live sessions the most recently updated row wins.
-     */
+    /** Neither side may overwrite a divergent edit with the same protected revision. */
+    internal fun conflictingNotes(a: GameSessionEntity, b: GameSessionEntity): Boolean {
+        val revision = GameRepository.noteGeneration(a.notes)
+        return revision > 0 && a.startedAt == b.startedAt && a.initialGrid == b.initialGrid &&
+            revision == GameRepository.noteGeneration(b.notes) && a.notes != b.notes
+    }
+
+    /** Completed games are terminal. Within an attempt, compare protected
+     * note revisions before falling back to the last save timestamp. */
     fun mergeSessions(
         local: List<GameSessionEntity>,
         remote: List<GameSessionEntity>,
@@ -100,7 +103,12 @@ object CloudMerge {
             .filter { isBackupSession(it) && it.sessionKey !in completedSessionKeys }
             .forEach { incoming ->
                 val existing = merged[incoming.sessionKey]
-                if (existing == null || incoming.updatedAt >= existing.updatedAt) {
+                if (existing != null && conflictingNotes(existing, incoming)) return@forEach
+                val sameBoard = existing != null && existing.startedAt == incoming.startedAt &&
+                    existing.initialGrid == incoming.initialGrid
+                val generation = if (sameBoard) GameRepository.noteGeneration(incoming.notes)
+                    .compareTo(GameRepository.noteGeneration(existing!!.notes)) else 0
+                if (existing == null || generation > 0 || (generation == 0 && incoming.updatedAt >= existing.updatedAt)) {
                     // Ad credits are device-local, not part of the Firestore document.
                     // Restoring our own backup must not replenish this attempt.
                     val sameAttempt = existing?.takeIf {
@@ -321,4 +329,10 @@ object CloudMerge {
     )
 
     private const val GRID_CELLS = 81
+}
+
+internal fun verifySessionSnapshot(expected: Map<String, GameSessionEntity>, actual: List<GameSessionEntity>) {
+    if (expected != actual.associateBy { it.sessionKey }) {
+        throw java.io.InterruptedIOException("Local session changed during merge")
+    }
 }

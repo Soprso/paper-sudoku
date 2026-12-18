@@ -23,6 +23,7 @@ object Routes {
     const val HOW_TO_PLAY = "how_to_play"
 
     const val PUZZLE_SHOP = "puzzle_shop"
+    const val PENCIL_ITEMS = "pencil-items"
     const val PUZZLE_COLLECTION = "puzzle_collection"
 
     const val GAME_PATTERN =

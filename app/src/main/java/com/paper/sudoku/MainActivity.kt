@@ -29,6 +29,10 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         // Resume a pending cloud backup when the player returns. This is a
         // background merge only; it never prompts for login.
-        (application as SudokuApplication).cloudSync.onAppForeground()
+        (application as SudokuApplication).apply {
+            cloudSync.onAppForeground()
+            pencils.refresh()
+            billing.refresh()
+        }
     }
 }

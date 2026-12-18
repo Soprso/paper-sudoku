@@ -112,6 +112,15 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
     val colors = LocalSudokuColors.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    suspend fun signInForPencils(): Boolean {
+        app.cloudSync.onSignInStarted()
+        return app.authRepository.signIn(context).onFailure {
+            app.cloudSync.onSignInFailed()
+            if (it !is com.paper.sudoku.data.auth.SignInCancelledException) {
+                android.widget.Toast.makeText(context, "Sign-in unavailable. Please retry.", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }.isSuccess
+    }
     val settings by app.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
     var showNotificationIntro by remember { mutableStateOf(false) }
     var permissionRequestStarted by remember { mutableStateOf(false) }
@@ -364,11 +373,21 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
                     )
                 }
 
+                composable(Routes.PENCIL_ITEMS) {
+                    PuzzleShopScreen(
+                        modifier = Modifier.padding(innerPadding), settings = settings, state = puzzleShopState,
+                        items = { com.paper.sudoku.presentation.shop.PencilItems(app, true,
+                            { coroutineScope.launch { signInForPencils() } }, { navController.popBackStack() }) },
+                        onOpenCollection = { navController.navigate(Routes.PUZZLE_COLLECTION) }
+                    )
+                }
                 composable(Routes.PUZZLE_SHOP) {
                     PuzzleShopScreen(
                         modifier = Modifier.padding(innerPadding),
                         settings = settings,
                         state = puzzleShopState,
+                        items = { com.paper.sudoku.presentation.shop.PencilItems(app, false,
+                            { coroutineScope.launch { signInForPencils() } }) },
                         onOpenCollection = {
                             navController.navigate(Routes.PUZZLE_COLLECTION) {
                                 launchSingleTop = true
@@ -466,6 +485,7 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
                                 settingsRepository = app.settingsRepository,
                                 savedStateHandle = savedStateHandle,
                                 applicationScope = app.applicationScope,
+                                inventory = app.pencils,
                                  onCloudSyncRequested = { force ->
                                      app.cloudSync.requestSync(force = force)
                                  },
@@ -475,6 +495,12 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
                     }
                     val viewModel: GameViewModel = viewModel(factory = factory)
                     GameScreen(
+                        inventory = app.pencils,
+                        signIn = { signInForPencils() },
+                        onItems = {
+                            viewModel.pauseGame()
+                            navController.navigate(Routes.PENCIL_ITEMS) { launchSingleTop = true }
+                        },
                         viewModel = viewModel,
                         onBack = { navController.popBackStack() },
                         onNextLevel = { difficulty, level ->

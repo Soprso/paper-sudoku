@@ -63,6 +63,51 @@ class HexProgressTest {
         return session
     }
 
+    @Test fun atomicNumberedDeliverySurvivesReopenAndStaleRemoteAfterUndo() = runBlocking {
+        for (boards in listOf(mini, repo)) {
+            val attempt = boards.open()
+            val game = BoardSession(attempt.snapshot)
+            val key = attempt.snapshot.puzzle.key
+            val before = boards.documents(attempt.owner).getValue(key)
+            val op = PencilOperation.plan("alice", attempt.persistentId, boards.geometry, game.snapshot())!!
+                .copy(phase = "CONFIRMED")
+            assertTrue(game.fastPencil().changed)
+            val wrong = op.copy(board = "other")
+            assertTrue(runCatching { boards.save(attempt, game.snapshot(), 1, wrong) }.isFailure)
+            assertFalse(boards.applied(op))
+            assertEquals(before, boards.documents(attempt.owner).getValue(key))
+            assertTrue(boards.save(attempt, game.snapshot(), 2, op))
+            assertTrue(boards.applied(op))
+            val filled = boards.documents(attempt.owner).getValue(key)
+            boards.merge(attempt.owner, listOf(before.copy(updatedAt = filled.updatedAt + 10000)))
+            assertEquals(filled, boards.documents(attempt.owner).getValue(key))
+            val reopened = boards.open(boardKey = key)
+            assertEquals(attempt.persistentId, reopened.persistentId)
+            assertEquals(game.snapshot().notes, reopened.snapshot.notes)
+            assertTrue(game.undo().changed)
+            assertTrue(boards.save(reopened, game.snapshot(), 3))
+            val undone = boards.documents(attempt.owner).getValue(key)
+            assertTrue(undone.noteGeneration > filled.noteGeneration)
+            boards.merge(attempt.owner, listOf(filled.copy(updatedAt = undone.updatedAt + 10000)))
+            assertTrue(boards.open(boardKey = key).snapshot.notes.isEmpty())
+            assertTrue(boards.applied(op))
+        }
+    }
+
+    @Test fun replayCannotRecordDeliveryEvenAfterRepositoryRecreation() = runBlocking {
+        val attempt = repo.open()
+        val key = attempt.snapshot.puzzle.key
+        assertTrue(repo.save(attempt, solve(attempt).snapshot(), 10))
+        repeat(2) {
+            val restarted = HexRepository(local, partitions)
+            val replay = restarted.open(boardKey = key)
+            val op = PencilOperation.plan("alice", replay.persistentId, HEX, replay.snapshot)!!
+            assertTrue(replay.replay)
+            assertFalse(restarted.save(replay, replay.snapshot, 1, op))
+            assertFalse(restarted.applied(op))
+        }
+    }
+
     @Test fun allModesContributeOnceAfterReplayAndGuestImport() = runBlocking {
         val classic = com.paper.sudoku.data.entity.CompletedGameEntity(
             sessionKey = "level:EASY:1", puzzleId = 1, difficulty = "EASY", level = 1,

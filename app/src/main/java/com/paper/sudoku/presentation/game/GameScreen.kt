@@ -123,6 +123,7 @@ import com.paper.sudoku.presentation.components.SectionLabel
 import com.paper.sudoku.presentation.components.SudokuBoard
 import com.paper.sudoku.presentation.components.FloatingScorePopup
 import com.paper.sudoku.presentation.components.paperTexture
+import com.paper.sudoku.data.repository.PencilStage
 import com.paper.sudoku.presentation.profile.AchievementUnlockedDialog
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
@@ -143,12 +144,59 @@ import java.util.Locale
 @Composable
 fun GameScreen(
     viewModel: GameViewModel,
+    inventory: com.paper.sudoku.data.repository.PencilInventory,
+    signIn: suspend () -> Boolean,
+    onItems: () -> Unit,
     onBack: () -> Unit,
     onNextLevel: (Difficulty, Int) -> Unit,
     onHome: () -> Unit,
     onSettings: () -> Unit
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val account by inventory.owner.collectAsStateWithLifecycle()
+    val wallet by inventory.balance.collectAsStateWithLifecycle()
+    val progress by inventory.progress.collectAsStateWithLifecycle()
+    val activation = progress?.takeIf { it.uid == account }
+    var visibleProgress by remember(activation) { mutableStateOf(true) }
+    LaunchedEffect(activation) {
+        if (activation?.stage in listOf(PencilStage.CONFIRMED, PencilStage.FAILED, PencilStage.RECOVERY)) {
+            delay(4500)
+            visibleProgress = false
+        }
+    }
+    val receipt = activation?.receipt
+    LaunchedEffect(inventory, state.boardLoadId) { inventory.refresh() }
+    var showReceipt by remember(receipt?.id) { mutableStateOf(false) }
+    if (receipt != null && showReceipt) {
+        val rows = remember(receipt) { receipt.rows() }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showReceipt = false },
+            title = { Text("Saved Fast Pencil result") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("Original board · 0 means empty. Notes are listed by column. Marking this viewed leaves your current game unchanged.")
+                    rows.forEach { Text(it, modifier = Modifier.padding(vertical = 6.dp)) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.acceptReceipt(receipt); showReceipt = false }) { Text("Mark viewed") }
+            },
+            dismissButton = { TextButton(onClick = { showReceipt = false }) { Text("Close") } }
+        )
+    }
+    var login by remember { mutableStateOf(false) }
+    if (login) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { login = false },
+            title = { Text("Fast Pencil requires an account") },
+            text = { Text("Sign in to receive 5 free Fast Pencils and keep your inventory synchronized. This puzzle will stay in your guest progress.") },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = {
+                login = false
+                viewModel.signInFromGame(signIn)
+            }) { Text("Sign In") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { login = false }) { Text("Cancel") } }
+        )
+    }
     val elapsed by viewModel.elapsedMillis.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val colors = LocalSudokuColors.current
@@ -373,6 +421,7 @@ fun GameScreen(
 
     BackHandler {
         when {
+            state.pencilBusy -> Unit
             state.geometry != BoardGeometry.CLASSIC && state.hintDialog != null -> viewModel.dismissHint()
             state.showCompletionOverlay -> viewModel.dismissCompletionOverlay()
             state.paused -> {
@@ -446,6 +495,7 @@ fun GameScreen(
                 hintBulb = null,
                 onRevealStart = {},
                 onBack = {
+                    if (state.pencilBusy) return@GameplayLayout
                     feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
                     viewModel.onExit()
                     onBack()
@@ -468,7 +518,11 @@ fun GameScreen(
             )
         } else if (showGameplay) {
             GameplayLayout(
-                state = state,
+                state = state.copy(pencilBadge = when {
+                    account == null -> null
+                    state.pencilBusy || wallet?.busy == true -> "…"
+                    else -> wallet?.takeIf { it.uid == account }?.total?.toString() ?: "–"
+                }),
                 elapsedMillis = elapsed,
                 settings = settings,
                 review = false,
@@ -494,6 +548,7 @@ fun GameScreen(
                 lockBubble = lockBubbleEvent,
                 onLockBubbleFinished = { lockBubbleEvent = null },
                 onBack = {
+                    if (state.pencilBusy) return@GameplayLayout
                     feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
                     viewModel.onExit()
                     onBack()
@@ -520,7 +575,7 @@ fun GameScreen(
                 },
                 onFastPencil = {
                     idleTracker.mark()
-                    viewModel.onFastPencil()
+                    viewModel.onFastPencil({ login = true }, onItems)
                 },
                 onHint = {
                     idleTracker.mark()
@@ -593,12 +648,23 @@ fun GameScreen(
             )
         }
 
-        if (showGameplay) pencilMessage?.let { message ->
+        val progressText = activation?.message?.takeIf { visibleProgress || receipt != null }
+        if (showGameplay) (progressText ?: pencilMessage)?.let { message ->
             PaperCard(
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                Text(message, style = PaperTypography.bodyMedium, color = colors.ink)
+                Column {
+                    Text(message, style = PaperTypography.bodyMedium, color = colors.ink)
+                    if (receipt != null && !state.pencilBusy) {
+                        if (!state.paused && viewModel.canRecover(receipt)) {
+                            TextButton(onClick = { viewModel.onFastPencil(recovery = receipt) }) {
+                                Text("Restore notes · No new charge")
+                            }
+                        }
+                        TextButton(onClick = { showReceipt = true }) { Text("View saved result") }
+                    }
+                }
             }
         }
 
@@ -627,7 +693,6 @@ private fun RewardedOfferDialog(
     onDismiss: () -> Unit
 ) {
     val colors = LocalSudokuColors.current
-    val pencil = offer.tool == RewardTool.FAST_PENCIL
     val limit = RewardedHintAllowance.DEFAULT_FREE_HINTS
     Dialog(onDismissRequest = onDismiss) {
         PaperCard(
@@ -642,7 +707,7 @@ private fun RewardedOfferDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = if (pencil) Icons.Outlined.AutoFixHigh else Icons.Outlined.Lightbulb,
+                        imageVector = Icons.Outlined.Lightbulb,
                         contentDescription = null,
                         tint = colors.hint,
                         modifier = Modifier.size(25.dp)
@@ -650,16 +715,14 @@ private fun RewardedOfferDialog(
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = if (pencil) "Use Fast Pencil again?" else "Need another hint?",
+                    text = "Need another hint?",
                     style = PaperTypography.headlineSmall,
                     color = colors.ink,
                     textAlign = TextAlign.Center
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = if (pencil) "You've used your $limit free fills. Watch a short ad to add " +
-                        "missing candidates once more. Your notes will stay in place."
-                    else "You've used your $limit free hints. Watch a short ad to unlock one additional hint.",
+                    text = "You've used your $limit free hints. Watch a short ad to unlock one additional hint.",
                     style = PaperTypography.bodyMedium,
                     color = colors.inkSecondary,
                     textAlign = TextAlign.Center
@@ -676,7 +739,7 @@ private fun RewardedOfferDialog(
                 }
                 Spacer(Modifier.height(20.dp))
                 PrimaryActionButton(
-                    text = if (pencil) "Watch Ad – Use Fast Pencil" else "Watch Ad – Unlock 1 Hint",
+                    text = "Watch Ad – Unlock 1 Hint",
                     onClick = onWatchAd,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1604,14 +1667,12 @@ internal fun ToolsRow(
             buttonHeight = sizing.toolsHeight,
             iconSize = sizing.toolsIconSize
         )
-        val pencil = state.fastPencilAllowance
-        if (pencil != null && onFastPencil != null) {
+        if (onFastPencil != null) {
             ToolButton(
                 icon = Icons.Outlined.AutoFixHigh,
                 label = "Fast Pencil",
-                badge = if (pencil.requiresReward) "Ad" else
-                    (pencil.freeHintsRemaining + pencil.bonusHintsAvailable).toString(),
-                enabled = !state.paused && !state.rewardedAdInProgress && !state.isFinishing,
+                badge = state.pencilBadge,
+                enabled = !state.pencilBusy && !state.paused && !state.rewardedAdInProgress && !state.isFinishing,
                 tint = colors.correct,
                 onClick = onFastPencil,
                 modifier = Modifier.weight(1.15f),
@@ -1694,9 +1755,11 @@ private fun ToolButton(
             if (badge != null) {
                 Text(
                     text = badge,
-                    style = PaperTypography.labelSmall.copy(fontFamily = HandwrittenFamily, fontSize = 11.sp),
-                    color = content,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(horizontal = 4.dp, vertical = 1.dp)
+                    style = PaperTypography.labelSmall.copy(fontFamily = HandwrittenFamily, fontSize = 15.sp),
+                    color = colors.ink,
+                    modifier = Modifier.align(Alignment.TopEnd)
+                        .background(colors.paperElevated, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
                 )
             }
         }

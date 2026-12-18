@@ -20,7 +20,7 @@ import java.util.UUID
  * tables.
  *
  * The test builds a real v7 database file from the v7 schema, opens it with the
- * production Room configuration at version 9, and reads the rows back.
+ * production Room configuration at version 10, and reads the rows back.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -41,7 +41,9 @@ class DatabaseMigrationTest {
                 AppDatabase.MIGRATION_5_6,
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
-                AppDatabase.MIGRATION_8_9
+                AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
+                AppDatabase.MIGRATION_10_11
             )
             .allowMainThreadQueries()
             .build()

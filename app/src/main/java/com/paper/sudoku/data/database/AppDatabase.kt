@@ -14,15 +14,21 @@ import com.paper.sudoku.data.entity.CompletedGameEntity
 import com.paper.sudoku.data.entity.DailyPuzzleEntity
 import com.paper.sudoku.data.entity.GameSessionEntity
 import com.paper.sudoku.data.entity.PuzzleEntity
+import com.paper.sudoku.data.repository.PencilDao
+import com.paper.sudoku.data.repository.PencilOperation
+import com.paper.sudoku.data.repository.PencilPurchase
+import com.paper.sudoku.data.repository.PencilPurchaseDao
 
 @Database(
     entities = [
         PuzzleEntity::class,
         DailyPuzzleEntity::class,
         GameSessionEntity::class,
+        PencilOperation::class,
+        PencilPurchase::class,
         CompletedGameEntity::class
     ],
-    version = 9,
+    version = 11,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -30,6 +36,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun dailyPuzzleDao(): DailyPuzzleDao
     abstract fun gameSessionDao(): GameSessionDao
     abstract fun completedGameDao(): CompletedGameDao
+    abstract fun pencilDao(): PencilDao
+    abstract fun pencilPurchaseDao(): PencilPurchaseDao
 
     companion object {
         @Volatile
@@ -248,6 +256,23 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("""CREATE TABLE pencil_outbox (
+                    uid TEXT NOT NULL PRIMARY KEY, id TEXT NOT NULL, attempt TEXT NOT NULL,
+                    board TEXT NOT NULL, input TEXT NOT NULL, result TEXT NOT NULL, phase TEXT NOT NULL)""")
+            }
+        }
+
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("""CREATE TABLE pencil_purchases (
+                    uid TEXT NOT NULL, token TEXT NOT NULL, product TEXT NOT NULL,
+                    quantity INTEGER NOT NULL, state TEXT NOT NULL,
+                    createdAt INTEGER NOT NULL, PRIMARY KEY(uid, token))""")
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -256,6 +281,8 @@ abstract class AppDatabase : RoomDatabase() {
                     "paper-sudoku.db"
                 )
                     .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                    .addMigrations(MIGRATION_9_10)
+                    .addMigrations(MIGRATION_10_11)
                     .build()
                     .also { instance = it }
             }

@@ -31,7 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -76,12 +76,12 @@ import com.paper.sudoku.util.rememberFeedbackController
 
 /** The two internal sections of the unified Shop screen. */
 private enum class ShopTab(val label: String, val icon: ImageVector) {
-    THEMES("Themes", Icons.Outlined.Palette),
+    ITEMS("Items", Icons.Outlined.AutoFixHigh),
     PUZZLES("Puzzles", Icons.Outlined.GridView)
 }
 
 /**
- * The Shop: one bottom-navigation destination that gathers the theme gallery
+ * The Shop: one bottom-navigation destination that gathers consumable items
  * and the puzzle collection behind two lightweight internal tabs.
  *
  * The Puzzles tab shows a single collection folder; the full puzzle grid lives
@@ -92,16 +92,16 @@ fun PuzzleShopScreen(
     modifier: Modifier = Modifier,
     settings: AppSettings = AppSettings(),
     state: PuzzleShopUiState = PuzzleShopUiState(),
+    items: @Composable () -> Unit,
     onOpenCollection: () -> Unit
 ) {
     val colors = LocalSudokuColors.current
     val feedback = rememberFeedbackController()
     val puzzleCount = state.totalPuzzles
-    var selectedTabIndex by rememberSaveable { mutableIntStateOf(ShopTab.THEMES.ordinal) }
+    var selectedTabIndex by rememberSaveable { mutableIntStateOf(ShopTab.ITEMS.ordinal) }
     val selectedTab = ShopTab.entries[selectedTabIndex]
 
     // Each tab keeps its own scroll position across switches.
-    val themesListState = rememberLazyListState()
     val puzzlesListState = rememberLazyListState()
 
     Column(
@@ -130,11 +130,7 @@ fun PuzzleShopScreen(
                 .weight(1f)
         ) { tab ->
             when (tab) {
-                ShopTab.THEMES -> ThemeGallery(
-                    state = themesListState,
-                    modifier = Modifier.fillMaxSize()
-                )
-
+                ShopTab.ITEMS -> items()
                 ShopTab.PUZZLES -> PuzzleCollections(
                     puzzleCount = puzzleCount,
                     completedCount = state.completedCount,
@@ -166,7 +162,7 @@ private fun ShopHeader() {
                 color = colors.ink
             )
             Text(
-                text = "Papers and puzzles for your next page.",
+                text = "Pencils and puzzles for your next page.",
                 style = PaperTypography.bodyMedium,
                 color = colors.inkSecondary
             )

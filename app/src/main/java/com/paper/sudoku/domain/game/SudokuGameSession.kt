@@ -2,7 +2,6 @@ package com.paper.sudoku.domain.game
 
 import com.paper.sudoku.domain.engine.SudokuValidator
 import com.paper.sudoku.domain.hints.SudokuHint
-import com.paper.sudoku.domain.model.Difficulty
 import com.paper.sudoku.domain.model.GameMode
 import com.paper.sudoku.domain.model.GameMove
 import com.paper.sudoku.domain.model.GameSnapshot
@@ -69,14 +68,6 @@ class SudokuGameSession(
 
     private var mistakes = 0
     private var hintsUsed = 0
-    private var fastPencilUses = restoredSnapshot?.fastPencilUses?.coerceAtLeast(0) ?: 0
-    private val pencilAllowance = if ((mode == GameMode.LEVEL || mode == GameMode.REPLAY) &&
-        puzzle.dailyDate == null && puzzle.level != null &&
-        (puzzle.difficulty == Difficulty.EASY || puzzle.difficulty == Difficulty.MEDIUM)
-    ) RewardedHintAllowance(restoredBonus = restoredSnapshot?.fastPencilBonus == true) else null
-
-    val fastPencilAllowance: HintAllowanceUi?
-        get() = pencilAllowance?.takeIf { isInProgress }?.snapshot(fastPencilUses)
     private var status = GameStatus.IN_PROGRESS
     private var score = 0
     private var scoreBreakdown = ScoreBreakdown()
@@ -170,51 +161,12 @@ class SudokuGameSession(
         return MoveOutcome(changed = true)
     }
 
-    // Use every displayed value, including incorrect entries. The Hint analyzer
-    // intentionally ignores some of those, so it isn't the rule for pencil marks.
-    private fun additions(index: Int): Set<Int> {
-        if (values[index] != 0 || puzzle.isGiven(index) || index in locked || index in hinted) return emptySet()
-        val present = SudokuBoard.peers(index).mapTo(mutableSetOf()) { values[it] }
-        return (1..9).filterTo(linkedSetOf()) { it !in present && notes[index]?.contains(it) != true }
-    }
-
-    fun hasMissingCandidates() = fastPencilAllowance != null && values.indices.any { additions(it).isNotEmpty() }
-
-    fun fastPencil(): MoveOutcome {
-        val allowance = fastPencilAllowance ?: return MoveOutcome()
-        if (allowance.requiresReward) return MoveOutcome()
-        val changes = values.indices.associateWith(::additions).filterValues { it.isNotEmpty() }
+    override fun fastPencil(): MoveOutcome {
+        val changes = snapshot().missingCandidates(com.paper.sudoku.domain.model.BoardGeometry.CLASSIC)
         if (changes.isEmpty()) return MoveOutcome()
-        if (allowance.freeHintsExhausted && pencilAllowance?.consumeBonusHint() != true) return MoveOutcome()
         changes.forEach { (index, digits) -> notes.getOrPut(index) { mutableSetOf() }.addAll(digits) }
         history.addLast(GameMove.CandidatesAdded(selectedIndex, changes))
-        fastPencilUses++
         return MoveOutcome(changed = true)
-    }
-
-    /** Only one ad can be active. A dismissal without an earned callback is final. */
-    fun beginFastPencilAd(): FastPencilAd? {
-        val allowance = pencilAllowance ?: return null
-        if (!allowance.requiresReward(fastPencilUses) || !hasMissingCandidates() || !allowance.beginAd()) return null
-        return FastPencilAd(allowance)
-    }
-
-    class FastPencilAd internal constructor(private val allowance: RewardedHintAllowance) {
-        private var closed = false
-        private var rewardConfirmed = false
-
-        fun earned() {
-            if (!closed) rewardConfirmed = true
-        }
-
-        fun close(failed: Boolean = false): Boolean {
-            if (closed) return false
-            closed = true
-            if (!failed && rewardConfirmed) allowance.onRewardEarned()
-            if (!failed && allowance.onAdClosed()) return true
-            allowance.reset()
-            return false
-        }
     }
 
     override fun enterValue(digit: Int): MoveOutcome {
@@ -512,8 +464,6 @@ class SudokuGameSession(
         lockedIndices = locked.toSet(),
         mistakes = mistakes,
         hintsUsed = hintsUsed,
-        fastPencilUses = fastPencilUses,
-        fastPencilBonus = pencilAllowance?.bonusHintsAvailable() == 1,
         status = status,
         moveCount = history.size,
         score = score,

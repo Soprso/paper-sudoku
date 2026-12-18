@@ -53,7 +53,9 @@ private suspend fun ApplicationCall.payload(names: List<String>): JsonObject {
     val obj = try { Json.parseToJsonElement(raw) as? JsonObject }
         catch (_: SerializationException) { null } ?: throw Rejected(400, "INVALID_BODY")
     ensure(obj.keys == names.toSet() && obj.all { (k, v) ->
-        v is JsonPrimitive && v !is JsonNull && if (k == "revision") !v.isString && v.longOrNull != null else v.isString
+        v is JsonPrimitive && v !is JsonNull &&
+            if (k in setOf("revision", "quantity", "occurredAtMillis", "expiresAtMillis"))
+                !v.isString && v.longOrNull != null else v.isString
     }, 400, "INVALID_BODY")
     return obj
 }
@@ -67,7 +69,18 @@ private class Request(val call: RoutingCall, val body: JsonObject, val uid: Stri
     fun field(name: String) = body.getValue(name).jsonPrimitive.content
 }
 
-internal fun Application.api(events: Events, auth: Identity, wake: () -> Unit = {}) {
+internal fun Application.api(
+    events: Events,
+    auth: Identity,
+    wake: () -> Unit = {},
+    play: PlayVerifier? = null,
+    playVoid: PlayVoidReconciler? = null,
+    playRelay: AuthenticatedPlayVoidAdapter? = null,
+    playAudience: String = "",
+    playProject: String = "",
+    playServiceAccount: String = ""
+) {
+    val pencils = Pencils(events.db, events.clock, play)
     install(RequestBodyLimit) { bodyLimit { 4096L } }
     install(StatusPages) {
         exception<Throwable> { call, failure ->
@@ -87,6 +100,33 @@ internal fun Application.api(events: Events, auth: Identity, wake: () -> Unit = 
     val capacity = Semaphore(16)
     val readiness = Readiness(events.db)
     routing {
+        route("/internal/play/void") {
+            post {
+                limits.take("play-void", 30)
+                val body = call.payload(listOf(
+                    "eventId", "packageName", "product", "token", "reason",
+                    "signature", "nonce", "occurredAtMillis", "expiresAtMillis"
+                ))
+                val relay = playRelay ?: throw Rejected(503, "VERIFICATION_NOT_CONFIGURED")
+                val reconciler = playVoid ?: throw Rejected(404, "NOT_CONFIGURED")
+                val event = relay.normalize(
+                    call.request.headers[HttpHeaders.Authorization],
+                    playAudience, playProject, playServiceAccount,
+                    PlayVoidEnvelope(
+                    body["eventId"]!!.jsonPrimitive.content,
+                    body["packageName"]!!.jsonPrimitive.content,
+                    body["product"]!!.jsonPrimitive.content,
+                    body["token"]!!.jsonPrimitive.content,
+                    body["reason"]!!.jsonPrimitive.content,
+                    body["signature"]!!.jsonPrimitive.content,
+                    body["nonce"]!!.jsonPrimitive.content,
+                    body["occurredAtMillis"]!!.jsonPrimitive.long,
+                    body["expiresAtMillis"]!!.jsonPrimitive.long
+                    )
+                )
+                call.reply(reconciler.accept(event))
+            }
+        }
         get("/health") { call.reply(mapOf("alive" to true)) }
         get("/ready") {
             withContext(Dispatchers.IO) { readiness.verify() }
@@ -118,7 +158,7 @@ internal fun Application.api(events: Events, auth: Identity, wake: () -> Unit = 
                                     limits.take("uid:$it", 40)
                                     if (path.endsWith("results")) limits.take("pages:$it", 6)
                                 }
-                                wake()
+                                if (!path.startsWith("pencils")) wake()
                                 Request(call, body, uid, arrival, events).operation()
                             }
                             call.reply(output + ("serverNow" to events.clock.millis()))
@@ -126,6 +166,16 @@ internal fun Application.api(events: Events, auth: Identity, wake: () -> Unit = 
                         } finally { capacity.release() }
                     }
                 }
+            }
+            endpoint("pencils", HttpMethod.Post) { pencils.balance(uid) }
+            endpoint("pencils/reserve", HttpMethod.Post, "use", "revision", "attempt", "board", "input") {
+                pencils.reserve(uid, field("use"), field("revision").toLong(), field("attempt"), field("board"), field("input"))
+            }
+            endpoint("pencils/commit", HttpMethod.Post, "use") { pencils.finish(uid, field("use"), true) }
+            endpoint("pencils/delivered", HttpMethod.Post, "use") { pencils.delivered(uid, field("use")) }
+            endpoint("pencils/cancel", HttpMethod.Post, "use") { pencils.finish(uid, field("use"), false) }
+            endpoint("pencils/redeem", HttpMethod.Post, "product", "token") {
+                pencils.redeem(uid, field("product"), field("token"))
             }
             endpoint("weeks/current", guest = true) {
                 events.status(ChampionshipWeek.preview(at).id, at)

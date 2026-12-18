@@ -16,6 +16,7 @@ interface PlaySession {
     fun togglePencilNote(digit: Int): MoveOutcome
     fun enterValue(digit: Int): MoveOutcome
     fun eraseSelected(): MoveOutcome
+    fun fastPencil(): MoveOutcome
     fun undo(): MoveOutcome
     fun useHint(hint: SudokuHint.Placement): MoveOutcome
     fun conflictIndices(): Set<Int>
@@ -30,4 +31,16 @@ interface PlaySnapshot {
     val hintsUsed: Int
     val status: GameStatus
     fun cell(index: Int): SudokuCell
+}
+
+/** Legal marks come from visible peers, including mistakes, never the solution or Hint eliminations. */
+internal fun PlaySnapshot.missingCandidates(geometry: com.paper.sudoku.domain.model.BoardGeometry) = buildMap {
+    if (status != GameStatus.IN_PROGRESS) return@buildMap
+    for (i in geometry.indices) {
+        if (grid[i] != 0) continue
+        val cell = cell(i)
+        if (!cell.isEditable) continue
+        val additions = geometry.missingMarks(grid, i, cell.notes)
+        if (additions.isNotEmpty()) put(i, additions)
+    }
 }

@@ -20,6 +20,7 @@ data class BoardDocument(val key: String, val updatedAt: Long, val payload: Stri
     val previous get() = data.optLong("previous")
     // Never use the mutable last-save timestamp to reorder an existing board.
     val boardOrder get() = data.optLong("boardOrder", updatedAt)
+    val noteGeneration get() = data.optLong("noteGeneration").coerceIn(0L, Int.MAX_VALUE.toLong())
 
     fun result() = BoardResult(
         difficulty, elapsed, previous,
@@ -43,7 +44,11 @@ data class BoardDocument(val key: String, val updatedAt: Long, val payload: Stri
         val winner = when {
             done != otherDone -> if (done) this else other
             done -> minOf(this, other, ordering)
-            else -> maxOf(this, other, ordering)
+            // Concurrent edits can share a counter. Preserve each store's copy
+            // until a later edit resolves the fork, even on a skewed clock.
+            noteGeneration > 0 && noteGeneration == other.noteGeneration &&
+                game.optJSONObject("notes").toString() != other.game.optJSONObject("notes").toString() -> this
+            else -> maxOf(this, other, compareBy<BoardDocument> { it.noteGeneration }.then(ordering))
         }
         if (legacy || (!data.has("boardOrder") && !other.data.has("boardOrder"))) return winner
         return winner.copy(payload = JSONObject(winner.payload)

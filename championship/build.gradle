@@ -15,6 +15,7 @@ kotlin.sourceSets.main.kotlin {
     include 'com/paper/sudoku/domain/hints/**'
     include 'com/paper/sudoku/domain/model/Difficulty.kt'
     include 'com/paper/sudoku/domain/model/SudokuBoard.kt'
+    include 'com/paper/sudoku/domain/model/BoardGeometry.kt'
     include 'com/paper/sudoku/domain/model/GeneratedPuzzle.kt'
 }
 

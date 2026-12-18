@@ -30,4 +30,27 @@ enum class BoardGeometry(val boxHeight: Int, val boxWidth: Int) {
     val boxes = List(size) { b -> indices.filter { box(it) == b } }
     val units = rows + columns + boxes
     val peers = indices.map { i -> (rows[row(i)] + columns[col(i)] + boxes[box(i)]).toSet() - i }
+
+    /** Shared by local play and the durable receipt calculator. No solution required. */
+    fun missingMarks(grid: List<Int>, index: Int, notes: Set<Int>): Set<Int> {
+        if (grid[index] != 0) return emptySet()
+        val present = peers[index].mapTo(mutableSetOf()) { grid[it] }
+        return digits.filterTo(linkedSetOf()) { it !in present && it !in notes }
+    }
+
+    /** Canonical wire format: visible symbols followed by one 16-bit mask per cell. */
+    fun pencilResult(input: String): String {
+        val count = indices.count()
+        require(input.length == count * 5)
+        val visible = input.take(count)
+        val grid = decode(visible)
+        val marks = input.drop(count).chunked(4)
+        return visible + indices.joinToString("") { i ->
+            val mask = marks[i].toInt(16)
+            require(mask in 0 until (1 shl size) && (grid[i] == 0 || mask == 0) &&
+                marks[i] == mask.toString(16).uppercase().padStart(4, '0'))
+            missingMarks(grid, i, emptySet()).fold(mask) { bits, n -> bits or (1 shl (n - 1)) }
+                .toString(16).uppercase().padStart(4, '0')
+        }
+    }
 }

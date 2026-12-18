@@ -18,6 +18,8 @@ import com.paper.sudoku.data.retention.GameplayActivityTracker
 import com.paper.sudoku.data.retention.ReminderScheduler
 import com.paper.sudoku.data.repository.AchievementsRepository
 import com.paper.sudoku.data.repository.GameRepository
+import com.paper.sudoku.data.repository.PencilRepository
+import com.paper.sudoku.data.repository.PencilBilling
 import com.paper.sudoku.data.repository.MiniRepository
 import com.paper.sudoku.data.repository.HexRepository
 import com.paper.sudoku.data.repository.PuzzleRepository
@@ -80,6 +82,8 @@ class SudokuApplication : Application() {
             // listeners while still exercising the same coordinator with fakes.
             if (!Build.FINGERPRINT.contains("robolectric")) {
                 cloudSync.start()
+                pencils.start(connectivityMonitor)
+                    billing.start(connectivityMonitor)
             }
 
             // Completions written before scoring was functional have score = 0.
@@ -148,6 +152,16 @@ class SudokuApplication : Application() {
     }
 
     val authRepository: GoogleAuthRepository by lazy { GoogleAuthRepository() }
+    val pencils by lazy {
+        PencilRepository(database.pencilDao(), authRepository, applicationScope) { op ->
+            when (op.geometry) {
+                com.paper.sudoku.domain.model.BoardGeometry.MINI -> miniRepository.applied(op)
+                com.paper.sudoku.domain.model.BoardGeometry.HEX -> hexRepository.applied(op)
+                else -> false
+            }
+        }
+    }
+    val billing by lazy { PencilBilling(this, pencils, applicationScope, database.pencilPurchaseDao()) }
 
     val connectivityMonitor: ConnectivityMonitor by lazy { ConnectivityMonitor(this) }
 

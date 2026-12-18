@@ -21,7 +21,7 @@ interface AuthSession {
         if (currentAccount.value?.uid != uid) throw StaleSyncException(uid)
     }
 
-    /** Only invoked from the explicit Profile sign-in tap. */
+    /** Only invoked from an explicit user sign-in tap. */
     suspend fun signIn(activityContext: Context): Result<CloudAccount>
 
     /** Ends the cloud session only; local progress is never touched. */

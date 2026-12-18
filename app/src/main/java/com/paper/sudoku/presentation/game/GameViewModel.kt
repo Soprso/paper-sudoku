@@ -1,6 +1,10 @@
 package com.paper.sudoku.presentation.game
 
 import android.os.SystemClock
+import com.paper.sudoku.data.repository.PencilInventory
+import com.paper.sudoku.data.repository.PencilOperation
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -100,10 +104,7 @@ data class HintDialogState(
     }
 }
 
-enum class RewardTool { HINT, FAST_PENCIL }
-
 data class RewardedOfferState(
-    val tool: RewardTool,
     val adUnavailable: Boolean = false
 )
 
@@ -142,7 +143,8 @@ data class GameUiState(
     val pencilMode: Boolean = false,
     val mistakes: Int = 0,
     val hintsUsed: Int = 0,
-    val fastPencilAllowance: HintAllowanceUi? = null,
+    val pencilBusy: Boolean = false,
+    val pencilBadge: String? = null,
     /**
      * The current free/bonus hint allowance, snapshotted from the single
      * [RewardedHintAllowance] source of truth. It changes only when a hint is
@@ -246,8 +248,14 @@ class GameViewModel(
      private val onCloudSyncRequested: (Boolean) -> Unit = {},
      miniRepository: MiniRepository? = null,
      hexRepository: HexRepository? = null,
-     private val gameplayActivityTracker: GameplayActivityTracker? = null
+     private val gameplayActivityTracker: GameplayActivityTracker? = null,
+     private val inventory: PencilInventory? = null
 ) : ViewModel() {
+
+    // A login during a guest puzzle must not overwrite the account's existing game.
+    private val guestAttempt get() = savedStateHandle.get<Boolean>("continueGuest") == true
+    private val guestGames by lazy { gameRepository.forGuestAttempt() }
+    private val games get() = if (guestAttempt) guestGames else gameRepository
 
     private val boardRepository: BoardRepository? = hexRepository ?: miniRepository
     private val routePrefix = if (hexRepository != null) "hex" else "mini"
@@ -362,6 +370,7 @@ class GameViewModel(
         if (boardRepository == null) load()
         else viewModelScope.launch {
             boardRepository.active.collect {
+                if (guestAttempt && boardAttempt?.owner == PartitionIds.GUEST) return@collect
                 loadJob?.cancel()
                 pauseTimer()
                 session = null
@@ -388,13 +397,13 @@ class GameViewModel(
                             ?.takeIf { it.isNotBlank() }
                     val next = restart == null && boardKey == null &&
                         session?.currentStatus == GameStatus.COMPLETED
-                    val attempt = boardRepository.open(restart, boardKey = boardKey, next = next, expectedOwner = owner)
+                    val attempt = boardRepository.open(restart, boardKey = boardKey, next = next, expectedOwner = owner, continueGuest = guestAttempt)
                     boardRouteConsumed = true
-                    if (attempt.owner != boardRepository.active.value) return@launch
+                    if (!guestAttempt && attempt.owner != boardRepository.active.value) return@launch
                     savedStateHandle["${routePrefix}ActiveBoard"] = attempt.snapshot.puzzle.key
                     savedStateHandle["${routePrefix}ActiveOwner"] = attempt.owner
                     runCatching { achievementsRepository.initialize() }
-                    if (!isActive || attempt.owner != boardRepository.active.value) return@launch
+                    if (!isActive || (!guestAttempt && attempt.owner != boardRepository.active.value)) return@launch
                     boardAttempt = attempt
                     session = BoardSession(attempt.snapshot, settingsFlow.value.mistakeLimit,
                         settingsFlow.value.autoRemoveConflictingNotes)
@@ -434,7 +443,7 @@ class GameViewModel(
                     replay -> GameMode.REPLAY
                     else -> GameMode.LEVEL
                 }
-                val stored = gameRepository.ensureSession(puzzle, mode, replay = replay)
+                val stored = games.ensureSession(puzzle, mode, replay = replay)
                 storedGame = stored
                 if (stored.isNew && stored.snapshot.status == GameStatus.IN_PROGRESS) {
                     gameplayActivityTracker?.record(activityMode)
@@ -456,7 +465,7 @@ class GameViewModel(
 
                 val review = stored.snapshot.status == GameStatus.COMPLETED
                 val summary = if (review) {
-                    val result = gameRepository.completeSession(
+                    val result = games.completeSession(
                         stored,
                         stored.snapshot,
                         stored.elapsedMillis,
@@ -541,7 +550,7 @@ class GameViewModel(
     fun onCellSelected(index: Int) {
         val current = _state.value
         if (boardRepository != null && (current.hintDialog != null || current.isFinishing)) return
-        if (current.paused || current.isLoading) return
+        if (current.pencilBusy || current.paused || current.isLoading) return
         val game = session ?: return
         game.selectCell(index)
         val value = game.snapshot().grid[index]
@@ -563,7 +572,7 @@ class GameViewModel(
     fun onNumberPressed(digit: Int) {
         if (digit !in geometry.digits) return
         val current = _state.value
-        if (current.paused || current.isLoading || current.status != GameStatus.IN_PROGRESS) return
+        if (current.pencilBusy || current.paused || current.isLoading || current.status != GameStatus.IN_PROGRESS) return
         val game = session ?: return
         if (game.selectedIndex == null) {
             _state.update { it.copy(highlightedNumber = digit) }
@@ -606,7 +615,7 @@ class GameViewModel(
 
     fun onErase() {
         val current = _state.value
-        if (current.paused || current.isLoading || current.status != GameStatus.IN_PROGRESS) return
+        if (current.pencilBusy || current.paused || current.isLoading || current.status != GameStatus.IN_PROGRESS) return
         val game = session ?: return
         val outcome = game.eraseSelected()
         if (!outcome.changed) {
@@ -622,7 +631,7 @@ class GameViewModel(
 
     fun onUndo() {
         val current = _state.value
-        if (current.paused || current.isLoading || current.status != GameStatus.IN_PROGRESS) return
+        if (current.pencilBusy || current.paused || current.isLoading || current.status != GameStatus.IN_PROGRESS) return
         val game = session ?: return
         val outcome = game.undo()
         if (!outcome.changed) {
@@ -640,30 +649,125 @@ class GameViewModel(
         handleOutcome(outcome, noteAction = true)
     }
 
-    fun onFastPencil() {
+    private fun plan(uid: String, game: PlaySession): PencilOperation? {
+        val partition = boardAttempt?.owner ?: storedGame?.entity?.ownerUid
+        if (partition != uid && partition != PartitionIds.GUEST) return null
+        val identity = boardAttempt?.persistentId ?: storedGame?.entity?.let(PencilOperation::classicIdentity)
+            ?: return null
+        return PencilOperation.plan(uid, identity, geometry, game.snapshot())
+    }
+
+    fun canRecover(receipt: PencilOperation): Boolean {
+        val game = session ?: return false
+        return boardAttempt?.replay != true && inventory?.owner?.value == receipt.uid &&
+            plan(receipt.uid, game)?.copy(id = receipt.id, phase = "CONFIRMED") == receipt
+    }
+
+    fun acceptReceipt(receipt: PencilOperation) {
+        viewModelScope.launch {
+            try { inventory?.viewed(receipt) } catch (_: Exception) {
+                _pencilMessages.tryEmit("Receipt still pending. Please retry.")
+                inventory?.refresh()
+            }
+        }
+    }
+
+    fun onFastPencil(login: () -> Unit = {}, items: () -> Unit = {}, recovery: PencilOperation? = null) {
         val current = _state.value
-        if (current.paused || current.isLoading || current.isFinishing || current.hintDialog != null ||
-            current.rewardedOffer != null || current.rewardedAdInProgress) return
-        val game = session as? SudokuGameSession ?: return
-        val allowance = game.fastPencilAllowance ?: return
-        if (allowance.requiresReward && game.hasMissingCandidates()) {
-            _state.update { it.copy(rewardedOffer = RewardedOfferState(RewardTool.FAST_PENCIL)) }
-            _feedback.tryEmit(FeedbackEvent.SOFT)
+        if (current.pencilBusy || current.paused || current.isLoading || current.isFinishing || current.hintDialog != null ||
+            current.rewardedOffer != null || current.rewardedAdInProgress ||
+            current.status != GameStatus.IN_PROGRESS) return
+        val game = session ?: return
+        if (boardAttempt?.replay == true) {
+            _pencilMessages.tryEmit("Fast Pencil is disabled in unsaved replays. No pencil used.")
             return
         }
-        val outcome = game.fastPencil()
-        if (!outcome.changed) {
+        val uid = inventory?.owner?.value ?: return login()
+        val wallet = inventory.balance.value?.takeIf { it.uid == uid }
+        if (recovery == null) {
+            if (wallet == null || wallet.busy || wallet.delivery.isNotEmpty()) {
+                inventory.refresh()
+                _pencilMessages.tryEmit(if (wallet == null) "Inventory unavailable. Please retry."
+                    else "Previous activation pending recovery · Synchronizing inventory")
+                return
+            }
+            if (wallet.total == 0L) return items()
+        } else if (!canRecover(recovery)) return
+        val request = recovery ?: plan(uid, game)
+        if (request == null) {
             _pencilMessages.tryEmit("No missing candidates to add.")
-            if (!allowance.hasBonusHint) return
-        } else {
-            gameplayActivityTracker?.record(activityMode)
-            _feedback.tryEmit(FeedbackEvent.SOFT)
-            _pencilMessages.tryEmit("Candidates added · Your notes were kept.")
+            return
         }
-        // Save the allowance and notes together, including an unused earned
-        // credit if there was nothing left to add when the ad closed.
-        syncBoard()
-        viewModelScope.launch { persistNow() }
+        _state.update { it.copy(pencilBusy = true) }
+        viewModelScope.launch {
+            try {
+                // Flush manual edits before reserving. On recovery the exact input
+                // fingerprint must still match; never apply to a newer position.
+                withContext(NonCancellable) {
+                    saveMutex.withLock {
+                        check(session === game && inventory.owner.value == uid)
+                        saveAttempt(game)
+                    }
+                }
+                if (!viewModelScope.isActive || session !== game || inventory.owner.value != uid) return@launch
+                val changed = inventory.use(request) { receipt ->
+                    withContext(NonCancellable) {
+                        saveMutex.withLock {
+                            if (session !== game || !viewModelScope.isActive || !canRecover(receipt) ||
+                                !game.fastPencil().changed) return@withLock false
+                            try {
+                                saveAttempt(game, receipt)
+                            } catch (error: Exception) {
+                                game.undo()
+                                throw error
+                            }
+                            if (session === game) syncBoard()
+                            true
+                        }
+                    }
+                }
+                if (session !== game || inventory.owner.value != uid) return@launch
+                if (changed) {
+                    gameplayActivityTracker?.record(activityMode)
+                    _feedback.tryEmit(FeedbackEvent.SOFT)
+                    _pencilMessages.tryEmit("Candidates added · Inventory confirmed")
+                    onCloudSyncRequested(false)
+                } else _pencilMessages.tryEmit("Activation interrupted. Check recovery before retrying.")
+            } catch (_: Exception) {
+                inventory.refresh()
+                _pencilMessages.tryEmit("Activation interrupted · Checking inventory and recovery")
+            } finally {
+                _state.update { it.copy(pencilBusy = false) }
+            }
+        }
+    }
+
+    private suspend fun saveAttempt(game: PlaySession, receipt: PencilOperation? = null) {
+        val elapsed = currentElapsed()
+        when (game) {
+            is BoardSession -> check(checkNotNull(boardRepository).save(checkNotNull(boardAttempt), game.snapshot(), elapsed, receipt))
+            is SudokuGameSession -> {
+                val stored = checkNotNull(storedGame)
+                val snapshot = game.snapshot()
+                val entity = games.saveProgress(stored, snapshot, elapsed, requireWrite = true, pencil = receipt)
+                storedGame = stored.copy(entity = entity, snapshot = snapshot, elapsedMillis = elapsed)
+            }
+            else -> error("Unknown session")
+        }
+    }
+
+    fun signInFromGame(signIn: suspend () -> Boolean) {
+        val game = session ?: return
+        pauseGame()
+        viewModelScope.launch {
+            try {
+                if (boardAttempt?.replay != true) saveMutex.withLock { saveAttempt(game) }
+                savedStateHandle["continueGuest"] = true
+                if (!signIn()) savedStateHandle["continueGuest"] = false
+            } catch (_: Exception) {
+                _pencilMessages.tryEmit("Could not save and sign in. Try again.")
+            } finally { resumeGame() }
+        }
     }
 
     /**
@@ -675,13 +779,13 @@ class GameViewModel(
     fun onHint() {
         val current = _state.value
         if (current.rewardedAdInProgress || current.rewardedOffer != null) return
-        if (current.paused || current.isLoading || current.status != GameStatus.IN_PROGRESS) return
+        if (current.pencilBusy || current.paused || current.isLoading || current.status != GameStatus.IN_PROGRESS) return
         if (current.hintDialog != null) {
             if (current.hintDialog.level in 1..2) advanceHint()
             return
         }
         if (rewardedHintAllowance.requiresReward(current.hintsUsed)) {
-            _state.update { it.copy(rewardedOffer = RewardedOfferState(RewardTool.HINT)) }
+            _state.update { it.copy(rewardedOffer = RewardedOfferState()) }
             _feedback.tryEmit(FeedbackEvent.SOFT)
             gameplayActivityTracker?.record(activityMode)
             return
@@ -725,13 +829,7 @@ class GameViewModel(
         val attempt = session ?: return null
         if (current.rewardedAdInProgress || current.isLoading || current.paused ||
             attempt.currentStatus != GameStatus.IN_PROGRESS) return null
-        val pencil = when (offer.tool) {
-            RewardTool.FAST_PENCIL -> (attempt as? SudokuGameSession)?.beginFastPencilAd() ?: return null
-            RewardTool.HINT -> {
-                if (!rewardedHintAllowance.beginAd()) return null
-                null
-            }
-        }
+        if (!rewardedHintAllowance.beginAd()) return null
         _state.update { it.copy(rewardedOffer = null, rewardedAdInProgress = true) }
         return object : RewardedHintAdManager.Callbacks {
             private fun valid() = lastAd === this && session === attempt &&
@@ -743,31 +841,25 @@ class GameViewModel(
 
             override fun onReward() {
                 if (!valid()) return
-                if (pencil != null) {
-                    pencil.earned()
-                } else {
-                    val late = rewardedHintAllowance.onRewardEarned()
-                    _state.update { it.copy(hintAllowance = rewardedHintAllowance.snapshot(it.hintsUsed)) }
-                    if (late) {
-                        resumeGame()
-                        openHintConversation()
-                    }
+                val late = rewardedHintAllowance.onRewardEarned()
+                _state.update { it.copy(hintAllowance = rewardedHintAllowance.snapshot(it.hintsUsed)) }
+                if (late) {
+                    resumeGame()
+                    openHintConversation()
                 }
             }
 
             override fun onDismissed() {
                 if (!valid() || !_state.value.rewardedAdInProgress) return
-                val earned = pencil?.close() ?: rewardedHintAllowance.onAdClosed()
+                val earned = rewardedHintAllowance.onAdClosed()
                 _state.update { it.copy(rewardedAdInProgress = false) }
                 resumeGame()
-                if (earned && pencil != null) {
-                    onFastPencil() // recompute on the live board, never use a pre-ad snapshot
-                } else if (earned) openHintConversation()
+                if (earned) openHintConversation()
             }
 
             override fun onFailed() {
                 if (!valid() || !_state.value.rewardedAdInProgress) return
-                if (pencil != null) pencil.close(failed = true) else rewardedHintAllowance.onAdFailed()
+                rewardedHintAllowance.onAdFailed()
                 _state.update { it.copy(rewardedAdInProgress = false, rewardedOffer = offer.copy(adUnavailable = true)) }
                 resumeGame()
             }
@@ -1056,6 +1148,12 @@ class GameViewModel(
     }
 
     fun onExit() {
+        // The activation owns both the manual flush and the candidate transaction.
+        // Never queue the tentative in-memory fill as an ordinary exit save.
+        if (_state.value.pencilBusy) {
+            pauseTimer()
+            return
+        }
         if (boardRepository != null) {
             pauseTimer()
             saveBoard()
@@ -1076,7 +1174,11 @@ class GameViewModel(
         applicationScope.launch {
             saveMutex.withLock {
                 try {
-                    gameRepository.saveProgress(stored, snapshot, elapsed)
+                    // An earlier autosave may have advanced our own Room revision
+                    // while this exit (including a last-second Undo) was queued.
+                    val latest = storedGame?.takeIf { session === game && it.entity.id == stored.entity.id }
+                        ?: return@withLock
+                    games.saveProgress(latest, snapshot, elapsed)
                     noteSaveSuccess()
                     // The exit is confirmed; forget this session's interruption
                     // marker so it is not reported on the next launch. Other
@@ -1122,11 +1224,12 @@ class GameViewModel(
     }
 
     fun restart() {
+        if (_state.value.pencilBusy) return
         boardAttempt?.let { return loadGame(it) }
         val stored = storedGame ?: return
         viewModelScope.launch {
             try {
-                val fresh = gameRepository.reset(stored)
+                val fresh = games.reset(stored)
                 storedGame = fresh
                 baseElapsed = 0L
                 _elapsedMillis.value = 0L
@@ -1243,6 +1346,7 @@ class GameViewModel(
 
     // Enqueue the immutable snapshot before navigation can clear this VM.
     private fun saveBoard() {
+        if (_state.value.pencilBusy) return
         val repository = boardRepository ?: return
         val attempt = boardAttempt ?: return
         val snapshot = (session as? BoardSession)?.snapshot() ?: return
@@ -1328,7 +1432,7 @@ class GameViewModel(
         _state.update { it.copy(isFinishing = true, paused = false) }
         viewModelScope.launch {
             try {
-                val result = gameRepository.completeSession(stored, snapshot, duration, adjustedScore)
+                val result = games.completeSession(stored, snapshot, duration, adjustedScore)
                 pendingPuzzleScoreEvent?.let(_scorePopupEvents::tryEmit)
                 pendingPuzzleScoreEvent = null
                 val best = when {
@@ -1432,7 +1536,6 @@ class GameViewModel(
                 mistakes = snapshot.mistakes,
                 hintsUsed = snapshot.hintsUsed,
                 hintAllowance = rewardedHintAllowance.snapshot(snapshot.hintsUsed),
-                fastPencilAllowance = (game as? SudokuGameSession)?.fastPencilAllowance,
                 status = snapshot.status,
                 errorIndices = errors,
                 conflictIndices = conflicts,
@@ -1445,6 +1548,7 @@ class GameViewModel(
     }
 
     private suspend fun persistNow() {
+        if (_state.value.pencilBusy) return
         if (boardRepository != null) return saveBoard()
         val stored = storedGame ?: return
         val game = session as? SudokuGameSession ?: return
@@ -1457,8 +1561,9 @@ class GameViewModel(
             try {
                 val snapshot = game.snapshot()
                 val elapsed = currentElapsed()
-                val entity = gameRepository.saveProgress(stored, snapshot, elapsed)
-                storedGame = stored.copy(entity = entity, snapshot = snapshot, elapsedMillis = elapsed)
+                val latest = storedGame?.takeIf { session === game && it.entity.id == stored.entity.id } ?: return@withLock
+                val entity = games.saveProgress(latest, snapshot, elapsed)
+                storedGame = latest.copy(entity = entity, snapshot = snapshot, elapsedMillis = elapsed)
                 noteSaveSuccess()
                 // Unfinished progress is backed up in the background. The merge
                 // is coalesced, so periodic autosaves never flood Firestore.
