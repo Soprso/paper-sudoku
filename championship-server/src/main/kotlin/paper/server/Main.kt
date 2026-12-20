@@ -39,6 +39,13 @@ internal class Settings(env: Map<String, String>) {
     val port = (env["PORT"] ?: "8080").toInt()
     val credentialFile = Path.of(env.getValue("GOOGLE_APPLICATION_CREDENTIALS"))
     val bindingKey = Base64.getDecoder().decode(env.getValue("MEMBERSHIP_BINDING_KEY"))
+    val saturdayChampionshipEnabled: Boolean =
+        env["SATURDAY_CHAMPIONSHIP_ENABLED"]?.let {
+            require(it == "true" || it == "false") {
+                "SATURDAY_CHAMPIONSHIP_ENABLED must be true or false"
+            }
+            it == "true"
+        } ?: false
     init {
         val production = env.getValue("PRODUCTION_PROJECT_ID")
         require(listOf(project, production).all { it.matches(Regex("[a-z][a-z0-9-]{4,28}[a-z0-9]")) })
@@ -83,7 +90,7 @@ internal class FirebaseIdentity(private val auth: FirebaseAuth) : Identity {
 }
 
 /** At most one job on this instance. Firestore, not the executor, coordinates hosts. */
-private class Jobs(private val events: Events) {
+internal class Jobs(private val events: Events) {
     private val executor = Executors.newSingleThreadScheduledExecutor()
     private val running = AtomicBoolean()
     @Volatile private var due = Instant.MIN
@@ -106,6 +113,9 @@ private class Jobs(private val events: Events) {
         executor.awaitTermination(5, TimeUnit.SECONDS)
     }
 }
+
+internal fun jobsFor(settings: Settings, events: Events): Jobs? =
+    if (settings.saturdayChampionshipEnabled) Jobs(events) else null
 
 internal fun firebase(settings: Settings): FirebaseApp {
     val credentials = Files.newInputStream(settings.credentialFile).use { ServiceAccountCredentials.fromStream(it) }
@@ -135,7 +145,7 @@ fun main(args: Array<String>) {
         return
     }
     val auth = FirebaseIdentity(FirebaseAuth.getInstance(app))
-    val jobs = Jobs(events)
+    val jobs = jobsFor(settings, events)
     val play = if (settings.isDevelopment) null else System.getenv("PLAY_PUBLISHER_CREDENTIALS")
         ?.let { Publisher(Path.of(it)) }
     // A deployment relay verifies the RTDN Pub/Sub/OIDC envelope and Play
@@ -144,14 +154,21 @@ fun main(args: Array<String>) {
     val playVoid = System.getenv("PLAY_RTDN_HMAC_SECRET")?.takeIf { it.isNotBlank() }
         ?.let { PlayVoidReconciler(Pencils(events.db, events.clock, play), HmacPlayVoidVerifier(it.toByteArray())) }
     val server = embeddedServer(CIO, port = settings.port, host = "0.0.0.0") {
-        api(events, auth, jobs::wake, play, playVoid)
+        api(
+            events,
+            auth,
+            wake = jobs?.let { it::wake } ?: {},
+            play = play,
+            playVoid = playVoid,
+            saturdayChampionshipEnabled = settings.saturdayChampionshipEnabled
+        )
     }
     Runtime.getRuntime().addShutdownHook(Thread {
         server.stop(1500, 8000)
-        jobs.stop()
+        jobs?.stop()
         firestore.close()
         app.delete()
     })
-    jobs.wake()
+    jobs?.wake()
     server.start(wait = true)
 }

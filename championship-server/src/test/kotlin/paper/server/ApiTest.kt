@@ -70,6 +70,30 @@ class ApiTest {
         assertFalse(client.get("$root/me") { bearerAuth("token-a") }.bodyAsText().contains("binding"))
     }
 
+    @Test fun disabledChampionshipRoutesAreAbsentButVaultAndPencilsRemainAvailable() = testApplication {
+        val f = Fixture()
+        application { api(f.events, auth, saturdayChampionshipEnabled = false) }
+
+        assertEquals(200, client.get("/health").status.value)
+        assertEquals(404, client.get("/v1/weeks/current").status.value)
+        assertEquals(
+            200,
+            client.post("/v1/pencils") {
+                bearerAuth("token-a")
+                contentType(ContentType.Application.Json)
+                setBody("{}")
+            }.status.value
+        )
+        assertEquals(
+            503,
+            client.post("/v1/challenge-vault/redeem") {
+                bearerAuth("token-a")
+                contentType(ContentType.Application.Json)
+                setBody("""{"token":"test-token"}""")
+            }.status.value
+        )
+    }
+
     @Test fun receiptResponseExposesNoAnswerOrPrivateIdentity() = testApplication {
         val f = Fixture()
         f.register()

@@ -78,9 +78,11 @@ internal fun Application.api(
     playRelay: AuthenticatedPlayVoidAdapter? = null,
     playAudience: String = "",
     playProject: String = "",
-    playServiceAccount: String = ""
+    playServiceAccount: String = "",
+    saturdayChampionshipEnabled: Boolean = true
 ) {
     val pencils = Pencils(events.db, events.clock, play)
+    val challengeVault = ChallengeVault(events.db, events.clock, play)
     install(RequestBodyLimit) { bodyLimit { 4096L } }
     install(StatusPages) {
         exception<Throwable> { call, failure ->
@@ -177,34 +179,39 @@ internal fun Application.api(
             endpoint("pencils/redeem", HttpMethod.Post, "product", "token") {
                 pencils.redeem(uid, field("product"), field("token"))
             }
-            endpoint("weeks/current", guest = true) {
-                events.status(ChampionshipWeek.preview(at).id, at)
+            endpoint("challenge-vault/redeem", HttpMethod.Post, "token") {
+                challengeVault.redeem(uid, field("token"))
             }
-            endpoint("weeks/{id}", guest = true) { events.status(id, at) }
-            endpoint("history") { mapOf("events" to events.db.list("championships", after, pending = false)) }
-            endpoint("weeks/{id}/eligibility") { player.eligibility(call.request.queryParameters["zone"].orEmpty()) }
-            endpoint("weeks/{id}/registration") { player.me(registrationOnly = true) }
-            endpoint("weeks/{id}/register", HttpMethod.Post, "zone", "version") {
-                player.register(field("zone"), field("version"))
+            if (saturdayChampionshipEnabled) {
+                endpoint("weeks/current", guest = true) {
+                    events.status(ChampionshipWeek.preview(at).id, at)
+                }
+                endpoint("weeks/{id}", guest = true) { events.status(id, at) }
+                endpoint("history") { mapOf("events" to events.db.list("championships", after, pending = false)) }
+                endpoint("weeks/{id}/eligibility") { player.eligibility(call.request.queryParameters["zone"].orEmpty()) }
+                endpoint("weeks/{id}/registration") { player.me(registrationOnly = true) }
+                endpoint("weeks/{id}/register", HttpMethod.Post, "zone", "version") {
+                    player.register(field("zone"), field("version"))
+                }
+                endpoint("weeks/{id}/withdraw", HttpMethod.Post) { player.withdraw() }
+                endpoint("weeks/{id}/me") { player.me() }
+                endpoint("weeks/{id}/rounds/{slot}/start", HttpMethod.Post) { player.start(slot) }
+                endpoint("weeks/{id}/rounds/{slot}/draft", HttpMethod.Put, "grid", "revision", "notes") {
+                    player.save(slot, field("grid"), field("revision").toLong(), field("notes"))
+                }
+                endpoint("weeks/{id}/rounds/{slot}/submit", HttpMethod.Post, "grid") {
+                    player.submit(slot, field("grid"), call.request.headers.getAll("Idempotency-Key")?.singleOrNull().orEmpty())
+                }
+                endpoint("weeks/{id}/rounds/{slot}/receipt") { player.receipt(slot) }
+                endpoint("weeks/{id}/results") {
+                    val offset = (call.request.queryParameters["offset"] ?: "0").toIntOrNull()
+                        ?.takeIf { it in 0..PILOT_LIMIT } ?: throw Rejected(400, "INVALID_OFFSET")
+                    events.history.results(id, uid, at, false, offset)
+                }
+                endpoint("weeks/{id}/results/me") { events.history.results(id, uid, at, true, 0) }
+                endpoint("me/credits") { events.history.awards(uid, after, false) }
+                endpoint("me/medals") { events.history.awards(uid, after, true) }
             }
-            endpoint("weeks/{id}/withdraw", HttpMethod.Post) { player.withdraw() }
-            endpoint("weeks/{id}/me") { player.me() }
-            endpoint("weeks/{id}/rounds/{slot}/start", HttpMethod.Post) { player.start(slot) }
-            endpoint("weeks/{id}/rounds/{slot}/draft", HttpMethod.Put, "grid", "revision", "notes") {
-                player.save(slot, field("grid"), field("revision").toLong(), field("notes"))
-            }
-            endpoint("weeks/{id}/rounds/{slot}/submit", HttpMethod.Post, "grid") {
-                player.submit(slot, field("grid"), call.request.headers.getAll("Idempotency-Key")?.singleOrNull().orEmpty())
-            }
-            endpoint("weeks/{id}/rounds/{slot}/receipt") { player.receipt(slot) }
-            endpoint("weeks/{id}/results") {
-                val offset = (call.request.queryParameters["offset"] ?: "0").toIntOrNull()
-                    ?.takeIf { it in 0..PILOT_LIMIT } ?: throw Rejected(400, "INVALID_OFFSET")
-                events.history.results(id, uid, at, false, offset)
-            }
-            endpoint("weeks/{id}/results/me") { events.history.results(id, uid, at, true, 0) }
-            endpoint("me/credits") { events.history.awards(uid, after, false) }
-            endpoint("me/medals") { events.history.awards(uid, after, true) }
         }
     }
 }

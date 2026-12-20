@@ -1,6 +1,7 @@
 package paper.server
 
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import java.util.Base64
 
@@ -18,6 +19,22 @@ class SettingsTest {
 
     @Test fun developmentAcceptsThePinnedProjectAndAccount() {
         Settings(env).validateCredential(staging, account)
+        assertFalse(Settings(env).saturdayChampionshipEnabled)
+        org.junit.Assert.assertTrue(
+            Settings(env + ("SATURDAY_CHAMPIONSHIP_ENABLED" to "true")).saturdayChampionshipEnabled
+        )
+    }
+
+    @Test fun championshipFlagRejectsInvalidValues() {
+        assertThrows(
+            IllegalArgumentException::class.java
+        ) { Settings(env + ("SATURDAY_CHAMPIONSHIP_ENABLED" to "yes")) }
+    }
+
+    @Test fun disabledChampionshipDoesNotCreateBackgroundJobs() {
+        val fixture = Fixture()
+        assertFalse(jobsFor(Settings(env), fixture.events) != null)
+        jobsFor(Settings(env + ("SATURDAY_CHAMPIONSHIP_ENABLED" to "true")), fixture.events)?.stop()
     }
 
     @Test fun developmentRejectsOtherTargetsEvenWithMatchingRehearsalApproval() {

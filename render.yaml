@@ -10,6 +10,8 @@ services:
     envVars:
       - key: CHAMPIONSHIP_ENV
         value: development
+      - key: SATURDAY_CHAMPIONSHIP_ENABLED
+        value: "false"
       - key: FIREBASE_PROJECT_ID
         sync: false
       - key: PRODUCTION_PROJECT_ID
