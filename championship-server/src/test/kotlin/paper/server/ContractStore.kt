@@ -15,6 +15,12 @@ internal class ContractStore : Database {
     var denyCreate: String? = null
     private var generation = 0
     override fun read(path: String) = docs[path]
+    override fun matching(collection: String, field: String, value: String) =
+        docs.filter { (path, row) -> path.substringBeforeLast('/') == collection && row.data[field] == value }
+            .keys.map { it.substringAfterLast('/') }
+    override fun eraseTree(path: String) {
+        docs.keys.removeIf { it == path || it.startsWith("$path/") }
+    }
 
     override fun list(collection: String, after: String?, pending: Boolean?, limit: Int): List<String> {
         val ids = docs.filter { (path, doc) ->
@@ -26,9 +32,11 @@ internal class ContractStore : Database {
 
     @Synchronized override fun <T> atomic(operation: (Transaction) -> T): T {
         val writes = mutableMapOf<String, Document>()
+        val deletes = mutableSetOf<String>()
         val result = operation(object : Transaction {
+            override fun delete(path: String) { deletes += path }
             override fun read(paths: List<String>): Map<String, Document> {
-                check(writes.isEmpty()) { "Read after write" }
+                check(writes.isEmpty() && deletes.isEmpty()) { "Read after write" }
                 return paths.mapNotNull { path -> docs[path]?.let { path to it } }.toMap()
             }
             override fun create(path: String, fields: Fields) {
@@ -47,6 +55,7 @@ internal class ContractStore : Database {
             return atomic(operation)
         }
         docs.putAll(writes)
+        docs.keys.removeAll(deletes)
         return result
     }
 

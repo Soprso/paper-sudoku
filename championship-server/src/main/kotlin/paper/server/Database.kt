@@ -11,6 +11,7 @@ internal typealias Fields = Map<String, Any>
 internal data class Document(val data: Fields, val generation: String)
 
 internal interface Transaction {
+    fun delete(path: String) { error("Deletion unavailable") }
     fun read(paths: List<String>): Map<String, Document>
     fun get(path: String) = read(listOf(path))[path]
     fun create(path: String, fields: Fields)
@@ -19,6 +20,8 @@ internal interface Transaction {
 }
 
 internal interface Database {
+    fun matching(collection: String, field: String, value: String): List<String> = error("Query unavailable")
+    fun eraseTree(path: String) { error("Deletion unavailable") }
     fun <T> atomic(operation: (Transaction) -> T): T
     fun read(path: String): Document?
     fun list(collection: String, after: String? = null, pending: Boolean? = null, limit: Int = 10): List<String>
@@ -31,6 +34,19 @@ private fun DocumentSnapshot.record(): Document? {
 }
 
 internal class FirestoreDatabase(private val db: Firestore) : Database {
+    override fun matching(collection: String, field: String, value: String) =
+        db.collection(collection).whereEqualTo(field, value).limit(100).get()
+            .get(15, TimeUnit.SECONDS).documents.map { it.id }
+
+    // Only for frozen, exclusively owned trees. listDocuments also finds missing
+    // intermediate documents with live descendants. Retry from the root on failure.
+    override fun eraseTree(path: String) {
+        val root = db.document(path)
+        for (collection in root.listCollections()) {
+            for (child in collection.listDocuments()) eraseTree(child.path)
+        }
+        root.delete().get(15, TimeUnit.SECONDS)
+    }
     override fun read(path: String) = db.document(path).get().get(8, TimeUnit.SECONDS).record()
 
     override fun list(collection: String, after: String?, pending: Boolean?, limit: Int): List<String> {
@@ -51,6 +67,7 @@ internal class FirestoreDatabase(private val db: Firestore) : Database {
     override fun <T> atomic(operation: (Transaction) -> T): T = try {
         db.runTransaction { native ->
             operation(object : Transaction {
+                override fun delete(path: String) { native.delete(db.document(path)) }
                 override fun read(paths: List<String>): Map<String, Document> {
                     if (paths.isEmpty()) return emptyMap()
                     val refs = paths.distinct().map(db::document).toTypedArray()

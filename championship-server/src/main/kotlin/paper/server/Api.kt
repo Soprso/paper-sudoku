@@ -17,7 +17,10 @@ import kotlinx.serialization.json.*
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 
-internal fun interface Identity { fun verify(token: String): String }
+internal fun interface Identity {
+    fun verify(token: String): String
+    fun principal(token: String) = Principal(verify(token), null, 0)
+}
 
 /** Instance protection, not a distributed quota. Never trust a client forwarding header. */
 internal class Limits(private val minute: () -> Long = { TimeUnit.NANOSECONDS.toMinutes(System.nanoTime()) }) {
@@ -60,7 +63,8 @@ private suspend fun ApplicationCall.payload(names: List<String>): JsonObject {
     return obj
 }
 
-private class Request(val call: RoutingCall, val body: JsonObject, val uid: String, val at: Instant, val events: Events) {
+private class Request(val call: RoutingCall, val body: JsonObject, val actor: Principal, val at: Instant, val events: Events) {
+    val uid get() = actor.uid
     val id get() = call.pathParameters["id"] ?: throw Rejected(400, "INVALID_EVENT")
     val player by lazy { events.participation(id, uid, at) }
     val slot get() = Round.entries.firstOrNull { it.name == call.pathParameters["slot"] }
@@ -79,10 +83,12 @@ internal fun Application.api(
     playAudience: String = "",
     playProject: String = "",
     playServiceAccount: String = "",
-    saturdayChampionshipEnabled: Boolean = true
+    saturdayChampionshipEnabled: Boolean = true,
+    deletion: AccountDeletion? = null,
+    identities: PurchaseIdentity? = null
 ) {
-    val pencils = Pencils(events.db, events.clock, play)
-    val challengeVault = ChallengeVault(events.db, events.clock, play)
+    val pencils = Pencils(events.db, events.clock, play, identities)
+    val challengeVault = ChallengeVault(events.db, events.clock, play, identities)
     install(RequestBodyLimit) { bodyLimit { 4096L } }
     install(StatusPages) {
         exception<Throwable> { call, failure ->
@@ -155,13 +161,13 @@ internal fun Application.api(
                             // The complete payload is present. Keep this one server time for all retries.
                             val arrival = events.clock.instant()
                             val output = withContext(Dispatchers.IO) {
-                                val uid = if (guest) "" else auth.verify(token).also {
-                                    user(it)
-                                    limits.take("uid:$it", 40)
-                                    if (path.endsWith("results")) limits.take("pages:$it", 6)
+                                val actor = if (guest) Principal("", null, 0) else auth.principal(token).also {
+                                    user(it.uid)
+                                    limits.take("uid:${it.uid}", 40)
+                                    if (path.endsWith("results")) limits.take("pages:${it.uid}", 6)
                                 }
                                 if (!path.startsWith("pencils")) wake()
-                                Request(call, body, uid, arrival, events).operation()
+                                Request(call, body, actor, arrival, events).operation()
                             }
                             call.reply(output + ("serverNow" to events.clock.millis()))
                             log("http", path, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start).toString())
@@ -169,7 +175,11 @@ internal fun Application.api(
                     }
                 }
             }
-            endpoint("pencils", HttpMethod.Post) { pencils.balance(uid) }
+            endpoint("pencils", HttpMethod.Post) {
+                if (deletion != null && identities != null && !actor.googleSubject.isNullOrBlank() &&
+                    at.epochSecond - actor.authenticatedAt in 0..300) pencils.recover(actor)
+                else pencils.balance(uid)
+            }
             endpoint("pencils/reserve", HttpMethod.Post, "use", "revision", "attempt", "board", "input") {
                 pencils.reserve(uid, field("use"), field("revision").toLong(), field("attempt"), field("board"), field("input"))
             }
@@ -177,10 +187,21 @@ internal fun Application.api(
             endpoint("pencils/delivered", HttpMethod.Post, "use") { pencils.delivered(uid, field("use")) }
             endpoint("pencils/cancel", HttpMethod.Post, "use") { pencils.finish(uid, field("use"), false) }
             endpoint("pencils/redeem", HttpMethod.Post, "product", "token") {
-                pencils.redeem(uid, field("product"), field("token"))
+                pencils.redeem(uid, field("product"), field("token"), actor)
             }
             endpoint("challenge-vault/redeem", HttpMethod.Post, "token") {
-                challengeVault.redeem(uid, field("token"))
+                challengeVault.redeem(uid, field("token"), actor)
+            }
+            if (deletion != null && identities != null && !saturdayChampionshipEnabled) {
+                endpoint("account/delete", HttpMethod.Post, "expectedUid", "ticket") {
+                    deletion.begin(actor, field("expectedUid"), field("ticket"))
+                }
+                endpoint("account/status", HttpMethod.Post, "ticket", "expectedUid", guest = true) {
+                    deletion.status(field("ticket"), field("expectedUid"))
+                }
+                endpoint("challenge-vault/recover", HttpMethod.Post, "token") {
+                    challengeVault.redeem(uid, field("token"), actor.recent(events.clock), recover = true)
+                }
             }
             if (saturdayChampionshipEnabled) {
                 endpoint("weeks/current", guest = true) {

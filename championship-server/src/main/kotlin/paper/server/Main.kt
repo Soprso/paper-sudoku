@@ -78,14 +78,19 @@ internal fun googleUid(uid: String, claims: Map<String, *>): String {
 }
 
 internal class FirebaseIdentity(private val auth: FirebaseAuth) : Identity {
-    override fun verify(token: String): String {
+    override fun verify(token: String) = principal(token).uid
+    override fun principal(token: String): Principal {
         val decoded = try { auth.verifyIdToken(token, true) }
         catch (failure: FirebaseAuthException) {
             if (failure.authErrorCode?.name !in setOf("INVALID_ID_TOKEN", "EXPIRED_ID_TOKEN", "REVOKED_ID_TOKEN",
                     "USER_DISABLED", "USER_NOT_FOUND", "TENANT_ID_MISMATCH")) throw failure
             throw Rejected(401, "UNAUTHENTICATED")
         } catch (_: IllegalArgumentException) { throw Rejected(401, "UNAUTHENTICATED") }
-        return googleUid(decoded.uid, decoded.claims)
+        val uid = googleUid(decoded.uid, decoded.claims)
+        val firebase = decoded.claims["firebase"] as? Map<*, *>
+        val providers = firebase?.get("identities") as? Map<*, *>
+        val subject = (providers?.get("google.com") as? List<*>)?.singleOrNull() as? String
+        return Principal(uid, subject, (decoded.claims["auth_time"] as? Number)?.toLong() ?: 0)
     }
 }
 
@@ -145,9 +150,25 @@ fun main(args: Array<String>) {
         return
     }
     val auth = FirebaseIdentity(FirebaseAuth.getInstance(app))
+    val identities = System.getenv("PURCHASE_IDENTITY_KEY")?.let {
+        PurchaseIdentity(Base64.getDecoder().decode(it).also { key -> require(!key.contentEquals(settings.bindingKey)) })
+    }
+    require(settings.isDevelopment || identities != null) { "Production purchase identity key required" }
+    // Operational interlock: enable only after publishing and testing the write fence.
+    val deletion = if (System.getenv("ACCOUNT_DELETION_ENABLED") == "true") {
+        require(identities != null && !settings.saturdayChampionshipEnabled)
+        AccountDeletion(events.db, events.clock) { uid ->
+            try { FirebaseAuth.getInstance(app).deleteUser(uid) }
+            catch (e: FirebaseAuthException) {
+                if (e.authErrorCode?.name != "USER_NOT_FOUND") throw e
+            }
+        }.also { it.start() }
+    } else null
     val jobs = jobsFor(settings, events)
     val play = if (settings.isDevelopment) null else System.getenv("PLAY_PUBLISHER_CREDENTIALS")
         ?.let { Publisher(Path.of(it)) }
+    log("configuration", "startup", "project=${settings.project} purchaseKey=${identities != null} " +
+        "publisher=${play != null} deletion=${deletion != null} saturday=${settings.saturdayChampionshipEnabled}")
     // A deployment relay verifies the RTDN Pub/Sub/OIDC envelope and Play
     // purchase identity, then signs the normalized event. No secret is
     // generated or provisioned by this code.
@@ -160,12 +181,14 @@ fun main(args: Array<String>) {
             wake = jobs?.let { it::wake } ?: {},
             play = play,
             playVoid = playVoid,
-            saturdayChampionshipEnabled = settings.saturdayChampionshipEnabled
+            saturdayChampionshipEnabled = settings.saturdayChampionshipEnabled,
+            deletion = deletion, identities = identities
         )
     }
     Runtime.getRuntime().addShutdownHook(Thread {
         server.stop(1500, 8000)
         jobs?.stop()
+        deletion?.stop()
         firestore.close()
         app.delete()
     })

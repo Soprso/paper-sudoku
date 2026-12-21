@@ -65,7 +65,8 @@ service cloud.firestore {
     }
 
     function googlePlayer() {
-      return request.auth != null && request.auth.token.firebase.sign_in_provider == 'google.com';
+      return request.auth != null && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && !exists(/databases/$(database)/documents/accountClosures/$(request.auth.uid));
     }
 
     function membership() {
@@ -134,7 +135,7 @@ service cloud.firestore {
       }
 
       function owner() {
-        return viaGoogle() && request.auth.uid == uid;
+        return googlePlayer() && request.auth.uid == uid;
       }
 
       // ---------------------------------------------------------------------

@@ -16,6 +16,26 @@ const owner = 'sync-player'
 const root = `users/${owner}`
 const google = { firebase: { sign_in_provider: 'google.com' } }
 
+test('Account closure fences queued writes without freezing other owners', async t => {
+  const env = await initializeTestEnvironment({
+    projectId: 'demo-paper-sudoku',
+    firestore: { host: '127.0.0.1', port: 18787, rules }
+  })
+  t.after(() => env.cleanup())
+  const a = env.authenticatedContext('closing', google).firestore()
+  const b = env.authenticatedContext('independent', google).firestore()
+  const marker = 'accountClosures/closing'
+  const denied = { code: 'permission-denied' }
+  const root = { schemaVersion: 1, updatedAt: 100 }
+  await setDoc(doc(a, 'users/closing'), root)
+  await assert.rejects(setDoc(doc(a, marker), { stage: 'DONE' }), denied)
+  await env.withSecurityRulesDisabled(c => setDoc(doc(c.firestore(), marker), { stage: 'FROZEN' }))
+  await assert.rejects(getDocFromServer(doc(a, marker)), denied)
+  await assert.rejects(setDoc(doc(a, 'users/closing'), { ...root, updatedAt: 101 }), denied)
+  await assert.rejects(deleteDoc(doc(a, marker)), denied)
+  await setDoc(doc(b, 'users/independent'), root)
+})
+
 test('Championship: even authenticated owners cannot write or read server records', async t => {
   const db = await environment(t, rules)
   const event = 'championships/2026-12-19'

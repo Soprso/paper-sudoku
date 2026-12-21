@@ -1,0 +1,231 @@
+package paper.server
+
+import java.time.Clock
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+internal data class Principal(val uid: String, val googleSubject: String?, val authenticatedAt: Long) {
+    fun recent(clock: Clock): Principal {
+        ensure(!googleSubject.isNullOrBlank() && authenticatedAt > 0 &&
+            clock.instant().epochSecond - authenticatedAt in 0..300, 403, "REAUTHENTICATE")
+        return this
+    }
+}
+
+internal class PurchaseIdentity(private val key: ByteArray) {
+    init { require(key.size >= 32) }
+    fun fingerprint(subject: String): String {
+        return fingerprint("vault-google-v1", subject)
+    }
+    fun pencil(actor: Principal): String? =
+        actor.googleSubject?.takeIf { it.isNotBlank() }?.let { fingerprint("pencil-google-v1", it) }
+
+    private fun fingerprint(domain: String, subject: String): String {
+        require(subject.isNotBlank())
+        return Mac.getInstance("HmacSHA256").run {
+            init(SecretKeySpec(key, "HmacSHA256"))
+            doFinal("$domain:$subject".toByteArray()).joinToString("") { "%02x".format(it) }
+        }
+    }
+}
+
+internal fun playOwner(uid: String) = tokenDigest("paper-sudoku:$uid")
+internal fun Transaction.requireOpen(uid: String) {
+    ensure(get("accountClosures/$uid") == null && get("closedPurchasers/${playOwner(uid)}") == null,
+        409, "ACCOUNT_CLOSED")
+}
+
+/** The Firebase user is removed only after all destructive Firestore work has
+ * succeeded. Every stage can be replayed after losing a process or a reply. */
+internal class AccountDeletion(
+    private val db: Database,
+    private val clock: Clock,
+    private val dispatch: Boolean = true,
+    private val deleteAuth: (String) -> Unit
+) {
+    private val executor = Executors.newSingleThreadScheduledExecutor()
+    private val ticketPattern = Regex("[0-9a-f]{64}")
+    private fun job(uid: String) = "accountClosures/$uid"
+    private fun proof(uid: String, hash: String) = "closureProofs/${tokenDigest("$hash:$uid")}"
+    private var lastSweep = 0L
+
+    fun start() {
+        executor.scheduleWithFixedDelay({
+            runCatching { resume() }.onFailure { log("closure_retry", "scan", it.javaClass.simpleName) }
+        }, 0, 120, TimeUnit.SECONDS)
+    }
+
+    fun stop() = executor.shutdownNow()
+
+    internal fun resume() {
+        val sweep = clock.millis() - lastSweep >= TimeUnit.DAYS.toMillis(1)
+        var after: String? = null
+        do {
+            val page = db.list("accountClosures", after, pending = if (sweep) null else true, limit = 50)
+            for (uid in page) runCatching {
+                val data = db.read(job(uid))?.data ?: return@runCatching
+                if (data["stage"] != "DONE") process(uid)
+                else if (clock.millis() - data.number("finished") > TimeUnit.DAYS.toMillis(30)) {
+                    db.atomic { it.delete(job(uid)) }
+                }
+            }.onFailure { log("closure_retry", "cleanup", it.javaClass.simpleName) }
+            after = page.lastOrNull()
+        } while (page.size == 50)
+        if (sweep) lastSweep = clock.millis()
+    }
+
+    fun begin(actor: Principal, expectedUid: String, ticket: String): Fields {
+        val uid = actor.recent(clock).uid
+        user(uid)
+        ensure(uid == expectedUid && uid != "guest", 403, "IDENTITY_MISMATCH")
+        ensure(ticketPattern.matches(ticket), 400, "INVALID_TICKET")
+        val hash = tokenDigest(ticket)
+        val result = db.atomic { tx ->
+            val previous = tx.get(job(uid))?.data
+            if (previous != null) {
+                ensure(previous["ticket"] == hash, 409, "DELETION_IN_PROGRESS")
+                return@atomic previous.text("stage")
+            }
+            tx.requireOpen(uid)
+            val wallet = tx.get("pencilWallets/$uid")?.data
+            val delivery = (wallet?.get("delivery") as? String).orEmpty()
+            val operation = if (delivery.isEmpty()) null else tx.get("pencilWallets/$uid/operations/$delivery")?.data
+            val paid = wallet?.number("paid") ?: 0L
+            val debt = wallet?.get("paidDebt") as? Long ?: 0L
+            val held = operation?.get("bucket") == "paid"
+            // Never infer purchase identity from whoever requests deletion. Only
+            // Publisher-verified credits (or an earlier verified recovery) pin it.
+            val purchaser = wallet?.get("purchaser") as? String
+            val owner = playOwner(uid)
+            // A late verified Play event can precede the first wallet creation.
+            tx.create("closedPurchasers/${playOwner(uid)}", record("closed" to clock.millis()))
+            tx.delete("pencilBeneficiaries/$owner")
+            if (paid > 0 || debt > 0 || held || purchaser != null) {
+                tx.create("pencilSettlements/$owner", record(
+                    "paid" to paid, "debt" to debt, "undeliveredPaid" to held, "at" to clock.millis(),
+                    "released" to false) + (purchaser?.let { mapOf("purchaser" to it) } ?: emptyMap()))
+            }
+            tx.create(job(uid), record("ticket" to hash, "stage" to "FROZEN", "pending" to true))
+            "FROZEN"
+        }
+        if (dispatch && result != "DONE") executor.execute {
+            runCatching { process(uid) }.onFailure { log("closure_retry", "cleanup", it.javaClass.simpleName) }
+        }
+        return mapOf("stage" to result, "uid" to uid)
+    }
+
+    // Read-only bearer capability. It cannot create a job or initiate a retry.
+    fun status(ticket: String, expectedUid: String): Fields {
+        ensure(ticketPattern.matches(ticket), 400, "INVALID_TICKET")
+        user(expectedUid)
+        val hash = tokenDigest(ticket)
+        val data = db.read(job(expectedUid))?.data
+        val stage = when {
+            data?.get("ticket") == hash -> data.text("stage")
+            db.read(proof(expectedUid, hash)) != null -> "DONE"
+            else -> throw Rejected(404, "UNKNOWN_TICKET")
+        }
+        return mapOf("stage" to stage, "uid" to expectedUid)
+    }
+
+    private fun advance(uid: String, from: String, to: String) = db.atomic { tx ->
+        val state = tx.get(job(uid))?.data
+        if (state?.get("stage") == from) {
+            // Offline devices can finish cleanup after the UID-bearing job expires.
+            if (to == "DONE") {
+                val path = "pencilSettlements/${playOwner(uid)}"
+                if (tx.get(path) != null) tx.update(path, mapOf("released" to true))
+                tx.create(proof(uid, state.text("ticket")), record("done" to true))
+            }
+            tx.update(job(uid), mapOf("stage" to to, "pending" to (to != "DONE"), "finished" to clock.millis()))
+        }
+    }
+
+    internal fun process(uid: String) {
+        user(uid)
+        if (db.read(job(uid))?.data?.get("stage") == "FROZEN") {
+            eraseChampionship(uid)
+            val id = db.read(member(uid))?.data?.text("id")
+            if (id != null) {
+                check(id.matches(Regex("[a-zA-Z0-9]{20}")))
+                // Keep the binding until its public projection is gone.
+                db.eraseTree("globalMedals/$id")
+                db.atomic { tx ->
+                    if (tx.get(member(uid))?.data?.get("id") == id) {
+                        tx.delete("globalPlayers/$id")
+                        tx.delete(member(uid))
+                    }
+                }
+            }
+            minimizeReceipts(uid)
+            // Disconnect the UID before deleting Auth. Staged receipts cannot
+            // authorize either normal redemption or a transfer.
+            drain("challengeVaultReceipts", uid) { row ->
+                record("product" to row.text("product"), "owner" to row.text("owner"),
+                    "closing" to playOwner(uid)) + row.filterKeys { it == "purchaser" }
+            }
+            db.eraseTree("challengeVaultEntitlements/$uid")
+            db.eraseTree("pencilWallets/$uid")
+            db.eraseTree(user(uid))
+            advance(uid, "FROZEN", "AUTH")
+        }
+        if (db.read(job(uid))?.data?.get("stage") == "AUTH") {
+            deleteAuth(uid) // USER_NOT_FOUND is the only successful no-op.
+            advance(uid, "AUTH", "RELEASE")
+        }
+        if (db.read(job(uid))?.data?.get("stage") == "RELEASE") {
+            // Never make a receipt recoverable before confirmed Auth removal.
+            drain("challengeVaultReceipts", playOwner(uid), "closing") { row ->
+                row.minus("closing") + ("deleted" to true)
+            }
+            advance(uid, "RELEASE", "DONE")
+        }
+    }
+
+    private fun drain(collection: String, value: String, field: String = "uid", transform: (Fields) -> Fields) {
+        while (true) {
+            val ids = db.matching(collection, field, value)
+            if (ids.isEmpty()) return
+            for (id in ids) db.atomic { tx ->
+                val path = "$collection/$id"
+                val data = tx.get(path)?.data ?: return@atomic
+                if (data[field] == value) tx.set(path, transform(data))
+            }
+        }
+    }
+
+    private fun minimizeReceipts(uid: String) {
+        for (collection in listOf("pencilReceipts", "pencilRefunds", "pencilRefundsByToken", "pencilRefundNonces")) {
+            drain(collection, uid) { row ->
+                record("closed" to true, "at" to clock.millis()) + row.filterKeys {
+                    it in setOf("pack", "product", "quantity", "refunded", "tokenHash", "status", "expiresAt", "owner")
+                }
+            }
+        }
+    }
+
+    private fun eraseChampionship(uid: String) {
+        var after: String? = null
+        do {
+            val ids = db.list("championships", after, limit = 50)
+            for (id in ids) {
+                val root = event(id)
+                db.atomic { tx ->
+                    val docs = tx.read(listOf(root, "$root/private/validation", "$root/private/settlement"))
+                    for ((path, doc) in docs) {
+                        val field = if (path == root) "roster" else "rows"
+                        val rows = doc.data[field] as? List<*> ?: continue
+                        val kept = rows.filterNot { it == uid || (it as? Map<*, *>)?.get("uid") == uid }
+                        if (kept.size != rows.size) tx.update(path, mapOf(field to kept))
+                    }
+                    for (collection in listOf("registrations", "attempts", "drafts")) {
+                        tx.delete("$root/$collection/$uid")
+                    }
+                }
+            }
+            after = ids.lastOrNull()
+        } while (ids.size == 50)
+    }
+}

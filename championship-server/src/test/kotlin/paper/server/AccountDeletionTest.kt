@@ -1,0 +1,181 @@
+package paper.server
+
+import io.ktor.client.request.*
+import io.ktor.http.*
+import io.ktor.server.testing.*
+import org.junit.Assert.*
+import org.junit.Test
+
+class AccountDeletionTest {
+    private val f = Fixture()
+    private val db = f.db
+    private val key = PurchaseIdentity(ByteArray(32) { 8 })
+    private val alice = Principal("alice", "google-1", f.clock.instant().epochSecond)
+    private val ticket = "a".repeat(64)
+    private val deletion = AccountDeletion(db, f.clock, false) { check(it == "alice") }
+
+    @Test fun rejectsUnauthenticatedStaleAndSubstitutedTargets() = testApplication {
+        val identity = object : Identity {
+            override fun verify(token: String) = "alice"
+            override fun principal(token: String) = if (token == "fresh") alice
+                else alice.copy(authenticatedAt = alice.authenticatedAt - 301)
+        }
+        application { api(f.events, identity, saturdayChampionshipEnabled = false, deletion = deletion, identities = key) }
+        suspend fun post(token: String?, uid: String) = client.post("/v1/account/delete") {
+            token?.let { bearerAuth(it) }
+            contentType(ContentType.Application.Json)
+            setBody("""{"expectedUid":"$uid","ticket":"$ticket"}""")
+        }.status.value
+        assertEquals(401, post(null, "alice"))
+        assertEquals(403, post("old", "alice"))
+        assertEquals(403, post("fresh", "bob"))
+        assertNull(db.read("accountClosures/alice"))
+        assertEquals(200, post("fresh", "alice"))
+        assertEquals(200, post("fresh", "alice"))
+        assertNull(db.read("accountClosures/bob"))
+    }
+
+    @Test fun interruptionAndPurchaseRebinding() {
+        var valid = true
+        val play = PlayVerifier { _, _, owner -> ensure(valid && owner == playOwner("alice"), 409, "INVALID_PURCHASE") }
+        val vault = ChallengeVault(db, f.clock, play, key)
+        vault.redeem("alice", "vault", alice)
+        val pencils = Pencils(db, f.clock, play)
+        pencils.redeem("alice", "fast_pencil_5", "pack")
+        val unrelated = db.read(member("bob"))
+        val new = alice.copy(uid = "new")
+        deletion.begin(alice, "alice", ticket)
+        assertThrows(Rejected::class.java) { pencils.balance("alice") }
+        fun refund() = pencils.voidPurchase("alice", "fast_pencil_5", "pack", "late-refund-00001", "refund")
+        assertEquals("REFUNDED", refund()["outcome"])
+        assertEquals("ALREADY_RECORDED", refund()["outcome"])
+        assertThrows(Rejected::class.java) { vault.redeem("alice", "vault", alice) }
+        val fail = AccountDeletion(db, f.clock, false) {
+            check(db.read(member("alice")) == null && db.read("pencilWallets/alice") == null)
+            throw IllegalStateException("offline")
+        }
+        assertThrows(IllegalStateException::class.java) { fail.process("alice") }
+        assertEquals("AUTH", deletion.status(ticket, "alice")["stage"])
+        assertTrue(db.docs.values.none { it.data["uid"] == "alice" })
+        assertThrows(Rejected::class.java) { deletion.status(ticket, "bob") }
+        assertThrows(Rejected::class.java) { vault.redeem("new", "vault", new, true) }
+        deletion.resume()
+        deletion.process("alice")
+        assertEquals("DONE", deletion.status(ticket, "alice")["stage"])
+        assertNull(db.read("pencilWallets/alice"))
+        assertEquals(unrelated, db.read(member("bob")))
+        assertEquals(4L, db.read("pencilSettlements/${playOwner("alice")}")!!.data["paid"])
+        assertThrows(Rejected::class.java) { pencils.redeem("new", "fast_pencil_5", "pack") }
+        assertThrows(Rejected::class.java) { vault.redeem("new", "vault", new.copy(googleSubject = "other"), true) }
+        assertThrows(Rejected::class.java) { vault.redeem("new", "vault", new.copy(authenticatedAt = 0), true) }
+        valid = false
+        assertThrows(Rejected::class.java) { vault.redeem("new", "vault", new, true) }
+        valid = true
+        assertEquals("RECOVERED", vault.redeem("new", "vault", new, true)["outcome"])
+        assertEquals("ALREADY_UNLOCKED", vault.redeem("new", "vault", new)["outcome"])
+        assertThrows(Rejected::class.java) { vault.redeem("bob", "vault", new.copy(uid = "bob"), true) }
+        assertEquals(1, db.docs.keys.count { it.startsWith("challengeVaultEntitlements/") })
+        assertNull(db.read("users/new"))
+        f.clock.time = f.clock.time.plusSeconds(31 * 86400L)
+        deletion.resume()
+        assertNull(db.read("accountClosures/alice"))
+        assertEquals("DONE", deletion.status(ticket, "alice")["stage"])
+        assertThrows(Rejected::class.java) { pencils.balance("alice") }
+    }
+
+    @Test fun legacyReceiptIsNotEnrolledByRestoringOrDeleting() {
+        val vault = ChallengeVault(db, f.clock, PlayVerifier { _, _, _ -> }, key)
+        vault.redeem("alice", "old")
+        vault.redeem("alice", "old", alice)
+        deletion.begin(alice, "alice", ticket)
+        deletion.process("alice")
+        assertThrows(Rejected::class.java) { vault.redeem("new", "old", alice.copy(uid = "new"), true) }
+    }
+
+    @Test fun verifiedLegacyUpgradeRequiresLiveOriginalOwnerAndFreshPlayProof() {
+        var valid = false
+        val vault = ChallengeVault(db, f.clock, PlayVerifier { _, _, owner ->
+            ensure(valid && owner == playOwner("alice"), 409, "INVALID_PURCHASE")
+        }, key)
+        ChallengeVault(db, f.clock, PlayVerifier { _, _, _ -> }).redeem("alice", "legacy")
+        assertThrows(Rejected::class.java) { vault.redeem("alice", "legacy", alice, true) }
+        valid = true
+        val replacement = alice.copy(uid = "new")
+        assertThrows(Rejected::class.java) { vault.redeem("new", "legacy", replacement, true) }
+        assertThrows(Rejected::class.java) { vault.redeem("alice", "legacy", alice.copy(authenticatedAt = 0), true) }
+        vault.redeem("alice", "legacy", alice, true)
+        deletion.begin(alice, "alice", ticket)
+        deletion.process("alice")
+        assertEquals("RECOVERED", vault.redeem("new", "legacy", replacement, true)["outcome"])
+    }
+
+    @Test fun recoverNetPaidOnceAndRouteLateRefunds() {
+        val p = Pencils(db, f.clock, PlayVerifier { _, _, _ -> }, key)
+        val sku = "fast_pencil_5"
+        p.redeem("alice", sku, "one", alice)
+        repeat(7) {
+            val use = java.util.UUID.randomUUID().toString()
+            val input = "0".repeat(180)
+            p.reserve("alice", use, p.balance("alice").number("revision"), "a".repeat(64), tokenDigest(input), input)
+            p.finish("alice", use, true)
+            p.delivered("alice", use)
+        }
+        val next = alice.copy(uid = "next")
+        deletion.begin(alice, "alice", ticket)
+        assertEquals(0L, p.recover(next).number("paid"))
+        deletion.process("alice")
+        assertThrows(Rejected::class.java) { p.recover(next.copy(authenticatedAt = 0)) }
+        assertEquals(0L, p.recover(next.copy(uid = "bob", googleSubject = "other")).number("paid"))
+        db.conflict = { p.recover(next) }
+        assertEquals(3L, p.recover(next).number("paid"))
+        assertEquals(3L, p.recover(next).number("paid"))
+        assertEquals(0L, p.recover(next.copy(uid = "another")).number("paid"))
+        assertThrows(Rejected::class.java) { p.redeem("next", sku, "one", next) }
+        fun refund() = p.voidPurchase("alice", sku, "one", "late-refund-00002", "refund", 5)
+        assertEquals("REFUNDED", refund()["outcome"])
+        assertEquals("ALREADY_RECORDED", refund()["outcome"])
+        assertEquals(2L, p.balance("next").number("paidDebt"))
+        assertEquals(5L, p.balance("next").number("free"))
+        assertEquals(3L, p.redeem("next", sku, "two", next).number("paid"))
+        assertNull(db.read("pencilWallets/alice"))
+    }
+
+    @Test fun disabledDeletionKeepsBothPurchaseRoutes() = testApplication {
+        val identity = object : Identity {
+            override fun verify(token: String) = "alice"
+            override fun principal(token: String) = alice
+        }
+        application { api(f.events, identity, play = PlayVerifier { _, _, _ -> },
+            saturdayChampionshipEnabled = false, identities = key) }
+        suspend fun post(path: String, data: String) = client.post("/v1/$path") {
+            bearerAuth("fake")
+            contentType(ContentType.Application.Json)
+            setBody(data)
+        }.status.value
+        assertEquals(404, post("account/delete", "{}"))
+        assertEquals(200, post("pencils/redeem", """{"product":"fast_pencil_5","token":"fake-pack"}"""))
+        assertEquals(200, post("challenge-vault/redeem", """{"token":"fake-vault"}"""))
+        assertEquals(key.pencil(alice), db.read("pencilWallets/alice")!!.data["purchaser"])
+    }
+
+    @Test fun cleansNestedAndHistoricalRowsWithoutTouchingAnotherMember() {
+        val root = event(f.id)
+        val id = db.read(member("alice"))!!.data.text("id")
+        val keep = mapOf("uid" to "bob", "name" to "Otter")
+        db.atomic { tx ->
+            tx.update(root, mapOf("roster" to listOf("alice", "bob")))
+            tx.create("$root/private/settlement", record("rows" to listOf(mapOf("uid" to "alice"), keep)))
+            tx.create("$root/drafts/alice", record("draft" to "private"))
+            tx.create("users/alice/fragment/a/nested/b", record("private" to true))
+            tx.create("globalMedals/$id/events/${f.id}", record("place" to 1L))
+        }
+        deletion.begin(alice, "alice", ticket)
+        deletion.resume()
+        assertEquals("DONE", deletion.status(ticket, "alice")["stage"])
+        assertEquals(listOf("bob"), db.read(root)!!.data.roster())
+        assertEquals(listOf(keep), db.read("$root/private/settlement")!!.data["rows"])
+        assertNull(db.read("$root/drafts/alice"))
+        assertNull(db.read("globalPlayers/$id"))
+        assertTrue(db.docs.keys.none { it.startsWith("users/alice/") || it.startsWith("globalMedals/$id/") })
+    }
+}

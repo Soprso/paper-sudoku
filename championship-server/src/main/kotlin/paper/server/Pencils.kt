@@ -50,7 +50,8 @@ internal fun verifyReceipt(data: JsonObject, product: String, account: String) {
 
 /** The debit and immutable result commit together. An unacknowledged result is
  * discoverable even after reinstall; no session or backup writer owns this data. */
-internal class Pencils(private val db: Database, private val clock: Clock, private val play: PlayVerifier?) {
+internal class Pencils(private val db: Database, private val clock: Clock, private val play: PlayVerifier?,
+                       private val identities: PurchaseIdentity? = null) {
     private val packs = mapOf("fast_pencil_5" to 5L, "fast_pencil_10" to 10L, "fast_pencil_20" to 20L)
     private val operationId = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
     private val hash = Regex("[a-f0-9]{64}")
@@ -58,6 +59,7 @@ internal class Pencils(private val db: Database, private val clock: Clock, priva
     private fun change(uid: String, id: String? = null,
                        edit: (Transaction, Fields, Fields?, Long) -> Pair<Fields, Fields>): Fields = db.atomic { tx ->
         user(uid)
+        tx.requireOpen(uid)
         if (id != null) ensure(operationId.matches(id), 400, "INVALID_USE")
         val path = "pencilWallets/$uid"
         val current = tx.get(path)?.data?.versioned()
@@ -85,6 +87,41 @@ internal class Pencils(private val db: Database, private val clock: Clock, priva
     }
 
     fun balance(uid: String) = change(uid) { _, w, _, _ -> w to emptyMap() }
+
+    /** A new account receives only the unspent, verified net balance. Never
+     * recompute from order quantities, replay a debit or copy old free credits. */
+    fun recover(actor: Principal): Fields {
+        val purchaser = identities?.pencil(actor.recent(clock)) ?: throw Rejected(403, "REAUTHENTICATE")
+        val paths = db.matching("pencilSettlements", "purchaser", purchaser).map { "pencilSettlements/$it" }
+        if (paths.isEmpty()) return balance(actor.uid)
+        return change(actor.uid) { tx, wallet, _, now ->
+            val eligible = tx.read(paths).filterValues {
+                it.data["released"] == true && it.data["purchaser"] == purchaser && "forward" !in it.data
+            }
+            if (eligible.isEmpty()) return@change wallet to emptyMap()
+            // A balance read must still be able to return an outstanding delivery.
+            if (wallet.text("lease").isNotEmpty() || wallet.text("delivery").isNotEmpty() ||
+                !wallet.canBind(purchaser)) return@change wallet to emptyMap()
+            val destination = playOwner(actor.uid)
+            var net = Math.subtractExact(wallet.number("paid"), wallet.numberOrZero("paidDebt"))
+            for ((path, doc) in eligible) {
+                ensure(path != "pencilSettlements/$destination", 409, "INVALID_PURCHASE")
+                val held = doc.data.versioned()
+                net = Math.addExact(net, held.number("paid"))
+                net = Math.subtractExact(net, held.number("debt"))
+                // The in-flight delivery is separate from paid; leave it for manual review.
+                tx.set(path, record("forward" to destination, "claimedAt" to now,
+                    "undeliveredPaid" to (held["undeliveredPaid"] == true)))
+            }
+            tx.set("pencilBeneficiaries/$destination", record("uid" to actor.uid))
+            (wallet + mapOf("purchaser" to purchaser, "paid" to maxOf(0L, net),
+                "paidDebt" to maxOf(0L, Math.negateExact(net)))) to emptyMap()
+        }
+    }
+
+    private fun Fields.canBind(purchaser: String) =
+        this["purchaser"] == purchaser || (this["purchaser"] == null &&
+            number("paid") == 0L && numberOrZero("paidDebt") == 0L && text("delivery").isEmpty())
 
     private fun calculate(input: String): String {
         val geometry = BoardGeometry.entries.singleOrNull { it.indices.count() * 5 == input.length }
@@ -157,7 +194,9 @@ internal class Pencils(private val db: Database, private val clock: Clock, priva
             "attempt" to op.text("attempt"), "board" to op.text("board"))
     }
 
-    fun redeem(uid: String, product: String, token: String): Fields {
+    fun redeem(uid: String, product: String, token: String, actor: Principal? = null): Fields {
+        ensure(actor == null || actor.uid == uid, 403, "IDENTITY_MISMATCH")
+        val purchaser = actor?.let { identities?.pencil(it) }
         val count = packs[product] ?: throw Rejected(400, "UNKNOWN_PACK")
         ensure(token.isNotBlank() && token.length <= 3072, 400, "INVALID_PURCHASE")
         val receipt = "pencilReceipts/${digest(token)}"
@@ -221,7 +260,9 @@ internal class Pencils(private val db: Database, private val clock: Clock, priva
                 val credited = count - refunded
                 val debt = w.numberOrZero("paidDebt")
                 val offset = minOf(debt, credited)
-                (w + mapOf("paid" to Math.addExact(w.number("paid"), credited - offset),
+                val bound = if (purchaser != null && w.canBind(purchaser)) w + ("purchaser" to purchaser)
+                    else w.minus("purchaser")
+                (bound + mapOf("paid" to Math.addExact(w.number("paid"), credited - offset),
                     "paidDebt" to (debt - offset))) to emptyMap()
             }
         }
@@ -257,6 +298,7 @@ internal class Pencils(private val db: Database, private val clock: Clock, priva
         val noncePath = "pencilRefundNonces/$nonce"
         return db.atomic { tx ->
             user(uid)
+            val closed = tx.get("closedPurchasers/${playOwner(uid)}") != null
             val receipt = tx.get(receiptPath)?.data?.versioned()
             val walletPath = "pencilWallets/$uid"
             val current = tx.get(walletPath)?.data?.versioned()
@@ -265,6 +307,35 @@ internal class Pencils(private val db: Database, private val clock: Clock, priva
             val priorEvent = tx.get(eventPath)
             val index = tx.get(indexPath)?.data?.versioned()
             val priorNonce = tx.get(noncePath)
+            if (closed) {
+                // A refund can race both deletion and recovery. Follow only links
+                // written by a successful claim, inside the same transaction.
+                val tokenHash = digest(token)
+                ensure(refundedQuantity <= packQuantity, 409, "INVALID_QUANTITY")
+                if (priorEvent != null) {
+                    ensure(priorEvent.data["tokenHash"] == tokenHash &&
+                        priorEvent.data["product"] == product && priorEvent.data["quantity"] == refundedQuantity,
+                        409, "EVENT_REUSED")
+                    return@atomic mapOf("outcome" to "ALREADY_RECORDED", "event" to eventId)
+                }
+                ensure(priorNonce == null, 409, "NONCE_REUSED")
+                val owner = playOwner(uid)
+                ensure(receipt == null || (receipt["pack"] == product && receipt["owner"] == owner),
+                    409, "INVALID_PURCHASE")
+                val applied = if (receipt != null) {
+                    val refunded = receipt.numberOrZero("refunded")
+                    ensure(refundedQuantity <= receipt.number("quantity") - refunded, 409, "REFUND_EXCEEDS_PURCHASE")
+                    val debited = reverseSettlement(tx, owner, refundedQuantity)
+                    tx.update(receiptPath, mapOf("refunded" to refunded + refundedQuantity))
+                    debited
+                } else false
+                val outcome = if (applied) "REFUNDED" else "REVIEW"
+                tx.create(eventPath, record("tokenHash" to tokenHash, "product" to product,
+                    "quantity" to refundedQuantity, "status" to outcome, "owner" to owner, "at" to occurred))
+                tx.create(noncePath, record("expiresAt" to expires))
+                return@atomic mapOf("outcome" to outcome, "event" to eventId)
+            }
+            tx.requireOpen(uid)
             if (priorEvent != null) {
                 ensure(priorEvent.data["uid"] == uid && priorEvent.data["tokenHash"] == digest(token) &&
                     priorEvent.data["nonce"] == nonce, 409, "EVENT_REUSED")
@@ -315,6 +386,36 @@ internal class Pencils(private val db: Database, private val clock: Clock, priva
             next.filterKeys { it in setOf("free", "paid", "paidDebt", "revision") } +
                 mapOf("outcome" to "REFUNDED", "event" to eventId, "deducted" to deducted, "debt" to debt)
         }
+    }
+
+    private fun reverseSettlement(tx: Transaction, origin: String, quantity: Long): Boolean {
+        var owner = origin
+        val seen = mutableSetOf<String>()
+        while (seen.add(owner)) {
+            val path = "pencilSettlements/$owner"
+            val held = tx.get(path)?.data?.versioned()
+            val next = held?.get("forward") as? String
+            if (next != null) {
+                owner = next
+                continue
+            }
+            if (held != null) {
+                val debit = minOf(held.number("paid"), quantity)
+                tx.update(path, mapOf("paid" to held.number("paid") - debit,
+                    "debt" to Math.addExact(held.number("debt"), quantity - debit)))
+                return true
+            }
+            val uid = tx.get("pencilBeneficiaries/$owner")?.data?.text("uid") ?: return false
+            check(playOwner(uid) == owner)
+            tx.requireOpen(uid)
+            val wallet = tx.get("pencilWallets/$uid")!!.data.versioned()
+            val debit = minOf(wallet.number("paid"), quantity)
+            tx.update("pencilWallets/$uid", mapOf("paid" to wallet.number("paid") - debit,
+                "paidDebt" to Math.addExact(wallet.numberOrZero("paidDebt"), quantity - debit),
+                "revision" to Math.incrementExact(wallet.number("revision"))))
+            return true
+        }
+        error("Invalid settlement chain")
     }
 
     private fun Fields.numberOrZero(key: String) = (this[key] as? Long) ?: 0L
