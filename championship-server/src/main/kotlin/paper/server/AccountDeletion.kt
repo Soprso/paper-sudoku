@@ -146,30 +146,48 @@ internal class AccountDeletion(
     internal fun process(uid: String) {
         user(uid)
         if (db.read(job(uid))?.data?.get("stage") == "FROZEN") {
-            eraseChampionship(uid)
-            val id = db.read(member(uid))?.data?.text("id")
-            if (id != null) {
-                check(id.matches(Regex("[a-zA-Z0-9]{20}")))
-                // Keep the binding until its public projection is gone.
-                db.eraseTree("globalMedals/$id")
-                db.atomic { tx ->
-                    if (tx.get(member(uid))?.data?.get("id") == id) {
-                        tx.delete("globalPlayers/$id")
-                        tx.delete(member(uid))
+            val cleanup = db.read(job(uid))?.data?.get("cleanup") as? String
+            if (cleanup == null) {
+                eraseChampionship(uid)
+                checkpoint(uid, "CHAMPIONSHIP")
+            }
+            if ((db.read(job(uid))?.data?.get("cleanup") as? String) == "CHAMPIONSHIP") {
+                val id = db.read(member(uid))?.data?.text("id")
+                if (id != null) {
+                    check(id.matches(Regex("[a-zA-Z0-9]{20}")))
+                    // Keep the binding until its public projection is gone.
+                    db.eraseTree("globalMedals/$id")
+                    db.atomic { tx ->
+                        if (tx.get(member(uid))?.data?.get("id") == id) {
+                            tx.delete("globalPlayers/$id")
+                            tx.delete(member(uid))
+                        }
                     }
                 }
+                checkpoint(uid, "MEMBER")
             }
-            minimizeReceipts(uid)
-            // Disconnect the UID before deleting Auth. Staged receipts cannot
-            // authorize either normal redemption or a transfer.
-            drain("challengeVaultReceipts", uid) { row ->
-                record("product" to row.text("product"), "owner" to row.text("owner"),
-                    "closing" to playOwner(uid)) + row.filterKeys { it == "purchaser" }
+            if ((db.read(job(uid))?.data?.get("cleanup") as? String) == "MEMBER") {
+                minimizeReceipts(uid)
+                checkpoint(uid, "RECEIPTS")
             }
-            db.eraseTree("challengeVaultEntitlements/$uid")
-            db.eraseTree("pencilWallets/$uid")
-            db.eraseTree(user(uid))
-            advance(uid, "FROZEN", "AUTH")
+            if ((db.read(job(uid))?.data?.get("cleanup") as? String) == "RECEIPTS") {
+                // Disconnect the UID before deleting Auth. Staged receipts cannot
+                // authorize either normal redemption or a transfer.
+                drain("challengeVaultReceipts", uid) { row ->
+                    record("product" to row.text("product"), "owner" to row.text("owner"),
+                        "closing" to playOwner(uid)) + row.filterKeys { it == "purchaser" }
+                }
+                db.eraseTree("challengeVaultEntitlements/$uid")
+                checkpoint(uid, "VAULT")
+            }
+            if ((db.read(job(uid))?.data?.get("cleanup") as? String) == "VAULT") {
+                db.eraseTree("pencilWallets/$uid")
+                db.eraseTree(user(uid))
+                checkpoint(uid, "ACCOUNT")
+            }
+            if ((db.read(job(uid))?.data?.get("cleanup") as? String) == "ACCOUNT") {
+                advance(uid, "FROZEN", "AUTH")
+            }
         }
         if (db.read(job(uid))?.data?.get("stage") == "AUTH") {
             deleteAuth(uid) // USER_NOT_FOUND is the only successful no-op.
@@ -181,6 +199,14 @@ internal class AccountDeletion(
                 row.minus("closing") + ("deleted" to true)
             }
             advance(uid, "RELEASE", "DONE")
+        }
+    }
+
+    private fun checkpoint(uid: String, value: String) {
+        db.atomic { tx ->
+            if (tx.get(job(uid))?.data?.get("stage") == "FROZEN") {
+                tx.update(job(uid), mapOf("cleanup" to value))
+            }
         }
     }
 
@@ -211,6 +237,9 @@ internal class AccountDeletion(
         do {
             val ids = db.list("championships", after, limit = 50)
             for (id in ids) {
+                // Ignore unrelated legacy documents rather than blocking
+                // deletion of a valid account.
+                if (!id.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) continue
                 val root = event(id)
                 db.atomic { tx ->
                     val docs = tx.read(listOf(root, "$root/private/validation", "$root/private/settlement"))
