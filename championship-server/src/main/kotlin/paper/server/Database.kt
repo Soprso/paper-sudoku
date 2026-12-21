@@ -19,7 +19,12 @@ internal interface Transaction {
     fun update(path: String, fields: Fields)
 }
 
+internal enum class ClosureScan(val collection: String) {
+    PENDING("accountClosures"), SWEEP("accountClosures"), EVENTS("championships")
+}
+
 internal interface Database {
+    fun closurePage(scan: ClosureScan, after: String?, limit: Int): List<String> = error("Scan unavailable")
     fun matching(collection: String, field: String, value: String): List<String> = error("Query unavailable")
     fun eraseTree(path: String) { error("Deletion unavailable") }
     fun <T> atomic(operation: (Transaction) -> T): T
@@ -34,6 +39,15 @@ private fun DocumentSnapshot.record(): Document? {
 }
 
 internal class FirestoreDatabase(private val db: Firestore) : Database {
+    override fun closurePage(scan: ClosureScan, after: String?, limit: Int): List<String> {
+        var query: Query = db.collection(scan.collection)
+        if (scan == ClosureScan.PENDING) query = query.whereEqualTo("pending", true)
+        query = query.orderBy(FieldPath.documentId(), Query.Direction.ASCENDING)
+        // Use the ID, not a fresh snapshot: processing may remove the cursor from the query.
+        if (after != null) query = query.startAfter(after)
+        return query.limit(limit).get().get(15, TimeUnit.SECONDS).documents.map { it.id }
+    }
+
     override fun matching(collection: String, field: String, value: String) =
         db.collection(collection).whereEqualTo(field, value).limit(100).get()
             .get(15, TimeUnit.SECONDS).documents.map { it.id }

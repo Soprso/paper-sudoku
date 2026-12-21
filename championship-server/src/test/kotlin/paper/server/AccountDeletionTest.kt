@@ -14,6 +14,39 @@ class AccountDeletionTest {
     private val ticket = "a".repeat(64)
     private val deletion = AccountDeletion(db, f.clock, false) { check(it == "alice") }
 
+    @Test fun sweepFailureDoesNotBlockPaginatedPendingWork() {
+        var fail = true
+        val store = object : Database by db {
+            override fun closurePage(scan: ClosureScan, after: String?, limit: Int): List<String> {
+                if (scan == ClosureScan.SWEEP && fail) error("maintenance unavailable")
+                return db.closurePage(scan, after, limit)
+            }
+        }
+        val removed = mutableListOf<String>()
+        val worker = AccountDeletion(store, f.clock, false) { removed.add(it) }
+        val owners = (1..101).map { "owner$it" }
+        owners.forEach { worker.begin(alice.copy(uid = it), it, ticket) }
+        worker.resume()
+        assertEquals(owners.sorted(), removed)
+        assertTrue(owners.all { worker.status(ticket, it)["stage"] == "DONE" })
+        fail = false
+        f.clock.time = f.clock.time.plusSeconds(31 * 86400L)
+        worker.resume()
+        assertTrue(owners.all { db.read("accountClosures/$it") == null })
+        assertEquals(owners.size, removed.size)
+    }
+
+    @Test fun removesOwnerAcrossEventPageBoundary() {
+        val roots = (1L..51L).map { event(f.week.saturday.plusWeeks(it).toString()) }
+        db.atomic { tx ->
+            roots.forEach { tx.create(it, record("roster" to listOf("bob", "alice"))) }
+        }
+        deletion.begin(alice, "alice", ticket)
+        deletion.resume()
+        assertEquals("DONE", deletion.status(ticket, "alice")["stage"])
+        assertTrue(roots.all { db.read(it)!!.data.roster() == listOf("bob") })
+    }
+
     @Test fun rejectsUnauthenticatedStaleAndSubstitutedTargets() = testApplication {
         val identity = object : Identity {
             override fun verify(token: String) = "alice"

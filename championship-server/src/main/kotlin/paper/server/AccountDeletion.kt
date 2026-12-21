@@ -53,27 +53,46 @@ internal class AccountDeletion(
 
     fun start() {
         executor.scheduleWithFixedDelay({
-            runCatching { resume() }.onFailure { log("closure_retry", "scan", it.javaClass.simpleName) }
+            runCatching { resume() }.onFailure { failure("worker", it) }
         }, 0, 120, TimeUnit.SECONDS)
     }
 
     fun stop() = executor.shutdownNow()
 
     internal fun resume() {
-        val sweep = clock.millis() - lastSweep >= TimeUnit.DAYS.toMillis(1)
+        runCatching {
+            scan(ClosureScan.PENDING) { uid ->
+                runCatching { process(uid) }.onFailure { failure("cleanup", it) }
+            }
+        }.onFailure { failure("pending_scan", it) }
+        if (clock.millis() - lastSweep < TimeUnit.DAYS.toMillis(1)) return
+        runCatching {
+            scan(ClosureScan.SWEEP) { uid ->
+                db.atomic { tx ->
+                    val data = tx.get(job(uid))?.data ?: return@atomic
+                    if (data["stage"] == "DONE" && clock.millis() - data.number("finished") > TimeUnit.DAYS.toMillis(30)) {
+                        tx.delete(job(uid))
+                    }
+                }
+            }
+            lastSweep = clock.millis()
+        }.onFailure { failure("maintenance", it) }
+    }
+
+    private fun failure(operation: String, error: Throwable) {
+        val causes = generateSequence(error) { it.cause }.take(12).toList()
+        val code = causes.filterIsInstance<com.google.api.gax.rpc.ApiException>().firstOrNull()
+            ?.statusCode?.code?.name ?: causes.last().javaClass.simpleName
+        log("closure_retry", operation, code)
+    }
+
+    private fun scan(scan: ClosureScan, visit: (String) -> Unit) {
         var after: String? = null
         do {
-            val page = db.list("accountClosures", after, pending = if (sweep) null else true, limit = 50)
-            for (uid in page) runCatching {
-                val data = db.read(job(uid))?.data ?: return@runCatching
-                if (data["stage"] != "DONE") process(uid)
-                else if (clock.millis() - data.number("finished") > TimeUnit.DAYS.toMillis(30)) {
-                    db.atomic { it.delete(job(uid)) }
-                }
-            }.onFailure { log("closure_retry", "cleanup", it.javaClass.simpleName) }
+            val page = db.closurePage(scan, after, 50)
+            page.forEach(visit)
             after = page.lastOrNull()
         } while (page.size == 50)
-        if (sweep) lastSweep = clock.millis()
     }
 
     fun begin(actor: Principal, expectedUid: String, ticket: String): Fields {
@@ -111,7 +130,7 @@ internal class AccountDeletion(
             "FROZEN"
         }
         if (dispatch && result != "DONE") executor.execute {
-            runCatching { process(uid) }.onFailure { log("closure_retry", "cleanup", it.javaClass.simpleName) }
+            runCatching { process(uid) }.onFailure { failure("cleanup", it) }
         }
         return mapOf("stage" to result, "uid" to uid)
     }
@@ -148,7 +167,7 @@ internal class AccountDeletion(
         if (db.read(job(uid))?.data?.get("stage") == "FROZEN") {
             val cleanup = db.read(job(uid))?.data?.get("cleanup") as? String
             if (cleanup == null) {
-                eraseChampionship(uid)
+                runCatching { eraseChampionship(uid) }.onFailure { failure("event_cleanup", it) }.getOrThrow()
                 checkpoint(uid, "CHAMPIONSHIP")
             }
             if ((db.read(job(uid))?.data?.get("cleanup") as? String) == "CHAMPIONSHIP") {
@@ -233,28 +252,21 @@ internal class AccountDeletion(
     }
 
     private fun eraseChampionship(uid: String) {
-        var after: String? = null
-        do {
-            val ids = db.list("championships", after, limit = 50)
-            for (id in ids) {
-                // Ignore unrelated legacy documents rather than blocking
-                // deletion of a valid account.
-                if (!id.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) continue
-                val root = event(id)
-                db.atomic { tx ->
-                    val docs = tx.read(listOf(root, "$root/private/validation", "$root/private/settlement"))
-                    for ((path, doc) in docs) {
-                        val field = if (path == root) "roster" else "rows"
-                        val rows = doc.data[field] as? List<*> ?: continue
-                        val kept = rows.filterNot { it == uid || (it as? Map<*, *>)?.get("uid") == uid }
-                        if (kept.size != rows.size) tx.update(path, mapOf(field to kept))
-                    }
-                    for (collection in listOf("registrations", "attempts", "drafts")) {
-                        tx.delete("$root/$collection/$uid")
-                    }
+        scan(ClosureScan.EVENTS) { id ->
+            if (!id.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) return@scan
+            val root = event(id)
+            db.atomic { tx ->
+                val docs = tx.read(listOf(root, "$root/private/validation", "$root/private/settlement"))
+                for ((path, doc) in docs) {
+                    val field = if (path == root) "roster" else "rows"
+                    val rows = doc.data[field] as? List<*> ?: continue
+                    val kept = rows.filterNot { it == uid || (it as? Map<*, *>)?.get("uid") == uid }
+                    if (kept.size != rows.size) tx.update(path, mapOf(field to kept))
+                }
+                for (collection in listOf("registrations", "attempts", "drafts")) {
+                    tx.delete("$root/$collection/$uid")
                 }
             }
-            after = ids.lastOrNull()
-        } while (ids.size == 50)
+        }
     }
 }

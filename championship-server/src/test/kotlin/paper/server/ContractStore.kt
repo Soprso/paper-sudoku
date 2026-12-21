@@ -15,6 +15,11 @@ internal class ContractStore : Database {
     var denyCreate: String? = null
     private var generation = 0
     override fun read(path: String) = docs[path]
+    override fun closurePage(scan: ClosureScan, after: String?, limit: Int) =
+        docs.filter { (path, doc) ->
+            path.substringBeforeLast('/') == scan.collection &&
+                (scan != ClosureScan.PENDING || doc.data["pending"] == true)
+        }.keys.map { it.substringAfterLast('/') }.filter { after == null || it > after }.sorted().take(limit)
     override fun matching(collection: String, field: String, value: String) =
         docs.filter { (path, row) -> path.substringBeforeLast('/') == collection && row.data[field] == value }
             .keys.map { it.substringAfterLast('/') }
