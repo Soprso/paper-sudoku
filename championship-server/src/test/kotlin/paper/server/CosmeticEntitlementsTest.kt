@@ -20,7 +20,9 @@ class CosmeticEntitlementsTest {
     private val keys = GoogleSsvKeySource().parse(
         """{"keys":[{"keyId":3335741209,"base64":"${Base64.getEncoder().encodeToString(pair.public.encoded)}"}]}"""
     )
-    private fun service() = CosmeticEntitlements(f.db, f.clock, "1234567890") { keys[it] }
+    private val marker = "paper_sudoku_ssv_verification_v1"
+    private fun service(grants: Boolean = true, verification: Boolean = false) =
+        CosmeticEntitlements(f.db, f.clock, "1234567890", grants, verification) { keys[it] }
     private val path = "users/alice/cosmetics/entitlements"
     private fun start(id: String, uid: String = "alice") = service().begin(uid, id).text("sessionId")
     private fun signed(nonce: String, transaction: String = "a".repeat(32), unit: String = "1234567890"): String {
@@ -32,6 +34,38 @@ class CosmeticEntitlementsTest {
             Base64.getUrlEncoder().withoutPadding().encodeToString(sign())
         }
         return "$content&signature=$sig&key_id=3335741209"
+    }
+
+    @Test fun `verification only accepts fresh signed probes and never processes rewards`() = testApplication {
+        val verifier = service(grants = false, verification = true)
+        application { api(f.events, Identity { "alice" }, saturdayChampionshipEnabled = false, cosmetics = verifier) }
+        // A real pending session can outlive a switch to verification-only mode.
+        val nonce = start("cyber_neon")
+        val before = f.db.docs.toMap()
+        val endpoint = "/v1/cosmetics/ssv?"
+        val probe = signed(marker)
+        assertEquals(200, client.get(endpoint + probe).status.value)
+        assertEquals(401, client.get(endpoint + signed(nonce).replace(nonce, marker)).status.value)
+        assertEquals(400, client.get(endpoint + signed(marker, unit = "9999999999")).status.value)
+        assertEquals(400, client.get(endpoint + signed(marker + "x")).status.value)
+        assertEquals(404, client.get(endpoint + signed(nonce)).status.value)
+        assertEquals(404, client.post("/v1/cosmetics/reward-session").status.value)
+        assertThrows(Rejected::class.java) { verifier.begin("alice", "sakura_gate") }
+        f.clock.time = f.clock.time.plusSeconds(301)
+        assertEquals(410, client.get(endpoint + probe).status.value)
+        assertEquals(before, f.db.docs)
+    }
+
+    @Test fun `probe never consumes a transaction or grants when rewards are enabled`() {
+        val nonce = start("cyber_neon")
+        val before = f.db.docs.toMap()
+        val probe = signed(marker)
+        assertThrows(Rejected::class.java) { service().verifySsv(probe) }
+        val both = service(verification = true)
+        repeat(2) { both.verifySsv(probe) }
+        assertEquals(before, f.db.docs)
+        both.verifySsv(signed(nonce)) // Same transaction ID, now a valid reward.
+        assertEquals(listOf("cyber_neon"), f.db.read(path)!!.data["skins"])
     }
 
     @Test fun `raw query is verified before any grant and the authenticated caller controls no UID`() = testApplication {

@@ -17,6 +17,8 @@ internal class CosmeticEntitlements(
     private val db: Database,
     private val clock: Clock,
     adUnit: String,
+    val grantsEnabled: Boolean,
+    private val verificationEnabled: Boolean,
     private val keys: SsvKeySource = GoogleSsvKeySource()
 ) {
     private val unit = adUnit.substringAfterLast('/')
@@ -24,6 +26,7 @@ internal class CosmeticEntitlements(
     private fun path(uid: String) = "${user(uid)}/cosmetics/entitlements"
 
     fun begin(uid: String, cosmeticId: String): Fields {
+        ensure(grantsEnabled, 404, "NOT_FOUND")
         ensure(uid != "guest" && (cosmeticId in skins || cosmeticId in wallpapers), 400, "INVALID_COSMETIC")
         val nonce = Base64.getUrlEncoder().withoutPadding()
             .encodeToString(ByteArray(32).also(random::nextBytes))
@@ -44,7 +47,15 @@ internal class CosmeticEntitlements(
     }
 
     fun verifySsv(rawQuery: String) {
-        val reward = verifyAdMob(rawQuery, unit, keys)
+        val reward = when (val callback = verifyAdMob(rawQuery, unit, keys)) {
+            is VerifiedSsv.Probe -> {
+                ensure(verificationEnabled, 404, "NOT_FOUND")
+                ensure(clock.millis() - callback.time in -60_000L..300_000L, 410, "PROBE_EXPIRED")
+                return // No Firestore access, even when grants are enabled.
+            }
+            is VerifiedSsv.Reward -> callback
+        }
+        ensure(grantsEnabled, 404, "NOT_FOUND")
         val sessionId = tokenDigest(reward.nonce)
         val sessionPath = "$SESSIONS/$sessionId"
         val receiptPath = "$RECEIPTS/${tokenDigest(reward.transaction)}"

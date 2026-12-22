@@ -11,11 +11,14 @@ import java.util.Base64
 import javax.net.ssl.HttpsURLConnection
 
 internal fun interface SsvKeySource { fun get(id: String): PublicKey? }
-internal data class AdReward(val nonce: String, val transaction: String, val time: Long)
+internal sealed interface VerifiedSsv {
+    data class Probe(val time: Long) : VerifiedSsv
+    data class Reward(val nonce: String, val transaction: String, val time: Long) : VerifiedSsv
+}
 
 // https://developers.google.com/admob/android/ssv — sign the unmodified encoded
 // query, excluding the final &signature=...&key_id=... (not the URL or path).
-internal fun verifyAdMob(query: String, unit: String, keys: SsvKeySource): AdReward {
+internal fun verifyAdMob(query: String, unit: String, keys: SsvKeySource): VerifiedSsv {
     fun invalid(): Nothing = throw Rejected(400, "INVALID_SSV")
     if (query.length !in 1..4096 || query.any { it.code !in 33..126 }) invalid()
     val signed = query.substringBefore("&signature=")
@@ -40,11 +43,14 @@ internal fun verifyAdMob(query: String, unit: String, keys: SsvKeySource): AdRew
     }
     ensure(fields["ad_unit"] == unit && fields["reward_amount"] == "1" &&
         fields["reward_item"] == "cosmetic", 400, "UNEXPECTED_REWARD")
-    val nonce = fields["custom_data"]?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{43}")) } ?: invalid()
+    val customData = fields["custom_data"] ?: invalid()
     val transaction = fields["transaction_id"]?.takeIf { it.matches(Regex("[a-fA-F0-9]{16,128}")) } ?: invalid()
     // Google documents epoch milliseconds but also supplies microsecond examples.
     val time = fields["timestamp"]?.toLongOrNull()?.takeIf { it > 0 } ?: invalid()
-    return AdReward(nonce, transaction.lowercase(), if (time >= 1_000_000_000_000_000L) time / 1000 else time)
+    val millis = if (time >= 1_000_000_000_000_000L) time / 1000 else time
+    if (customData == "paper_sudoku_ssv_verification_v1") return VerifiedSsv.Probe(millis)
+    if (!customData.matches(Regex("[A-Za-z0-9_-]{43}"))) invalid()
+    return VerifiedSsv.Reward(customData, transaction.lowercase(), millis)
 }
 
 internal class GoogleSsvKeySource : SsvKeySource {

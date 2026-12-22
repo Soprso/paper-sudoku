@@ -25,6 +25,15 @@ class SettingsTest {
         )
     }
 
+    @Test fun cosmeticVerificationRequiresDedicatedUnitAndDoesNotEnableGrants() {
+        assertFalse(Settings(env).cosmeticSsvEnabled)
+        val probe = env + ("COSMETIC_SSV_VERIFICATION_ENABLED" to "true")
+        assertThrows(IllegalArgumentException::class.java) { Settings(probe) }
+        val settings = Settings(probe + ("COSMETIC_REWARDED_AD_UNIT_ID" to "ca-app-pub-1234567890123456/1234567890"))
+        org.junit.Assert.assertTrue(settings.cosmeticSsvEnabled)
+        assertFalse(settings.cosmeticEntitlementsEnabled)
+    }
+
     @Test fun championshipFlagRejectsInvalidValues() {
         assertThrows(
             IllegalArgumentException::class.java

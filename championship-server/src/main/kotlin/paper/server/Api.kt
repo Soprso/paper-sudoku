@@ -192,7 +192,7 @@ internal fun Application.api(
                     at.epochSecond - actor.authenticatedAt in 0..300) pencils.recover(actor)
                 else pencils.balance(uid)
             }
-            if (cosmetics != null) endpoint("cosmetics/reward-session", HttpMethod.Post, "cosmeticId") {
+            if (cosmetics?.grantsEnabled == true) endpoint("cosmetics/reward-session", HttpMethod.Post, "cosmeticId") {
                 limits.take("cosmetics:$uid", 6)
                 cosmetics.begin(uid, field("cosmeticId"))
             }
