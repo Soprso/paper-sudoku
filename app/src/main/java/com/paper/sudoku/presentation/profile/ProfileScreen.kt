@@ -38,11 +38,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.LocalFireDepartment
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MilitaryTech
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Refresh
@@ -138,7 +140,8 @@ fun ProfileScreen(
     onRetrySync: () -> Unit,
     onImportGuestProgress: () -> Unit,
     onKeepGuestSeparate: () -> Unit,
-    onDismissGuestClaimNotice: () -> Unit
+    onDismissGuestClaimNotice: () -> Unit,
+    onOpenChallengeVault: () -> Unit = {}
 ) {
     val colors = LocalSudokuColors.current
     val context = LocalContext.current
@@ -200,7 +203,9 @@ fun ProfileScreen(
                     onDismissAchievement = onDismissAchievement,
                     onSignIn = { onSignIn(context) },
                     onSignOut = { onSignOut(context) },
-                    onRetrySync = onRetrySync
+                    onRetrySync = onRetrySync,
+                    vaultPurchased = state.challengeVaultPurchased,
+                    onOpenChallengeVault = onOpenChallengeVault
                 )
             }
         }
@@ -232,7 +237,9 @@ private fun ProfileContent(
     onDismissAchievement: (String) -> Unit,
     onSignIn: () -> Unit,
     onSignOut: () -> Unit,
-    onRetrySync: () -> Unit
+    onRetrySync: () -> Unit,
+    vaultPurchased: Boolean,
+    onOpenChallengeVault: () -> Unit
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showAvatarPicker by remember { mutableStateOf(false) }
@@ -294,7 +301,11 @@ private fun ProfileContent(
                     )
                     3 -> NumberedBoardTab(stats.mini, achievements)
                     4 -> NumberedBoardTab(stats.hex, achievements, hex = true)
-                    5 -> ShopTab(stats.shop)
+                    5 -> ShopTab(
+                        stats = stats.shop,
+                        vaultPurchased = vaultPurchased,
+                        onOpenChallengeVault = onOpenChallengeVault
+                    )
                     else -> ClassicTab(stats.classic)
                 }
             }
@@ -799,9 +810,53 @@ private fun NumberedBoardTab(stats: BoardStatistics, achievements: AchievementUi
 }
 
 @Composable
-private fun ShopTab(stats: ModeStatistics) {
+private fun ShopTab(
+    stats: ModeStatistics,
+    vaultPurchased: Boolean,
+    onOpenChallengeVault: () -> Unit
+) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         SummaryGrid(stats)
+        PaperCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenChallengeVault),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            borderColor = if (vaultPurchased) {
+                LocalSudokuColors.current.correct.copy(alpha = 0.5f)
+            } else {
+                Color(0xFFD9A62E).copy(alpha = 0.7f)
+            }
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "The Challenge Vault",
+                        style = PaperTypography.titleMedium,
+                        color = LocalSudokuColors.current.ink
+                    )
+                    Text(
+                        if (vaultPurchased) {
+                            "Lifetime access · available offline"
+                        } else {
+                            "Premium collection · open Shop to unlock"
+                        },
+                        style = PaperTypography.bodySmall,
+                        color = LocalSudokuColors.current.inkSecondary
+                    )
+                }
+                Icon(
+                    imageVector = if (vaultPurchased) Icons.Outlined.CheckCircle else Icons.Outlined.Lock,
+                    contentDescription = if (vaultPurchased) "Challenge Vault unlocked" else "Challenge Vault locked",
+                    tint = if (vaultPurchased) {
+                        LocalSudokuColors.current.correct
+                    } else {
+                        Color(0xFFD9A62E)
+                    },
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
         if (stats.totalPuzzles == 0) {
             EmptyNote("No Puzzle Shop challenges yet. Open The Challenge Vault to start one.")
         }

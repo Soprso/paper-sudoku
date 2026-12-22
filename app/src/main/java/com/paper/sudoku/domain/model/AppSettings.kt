@@ -3,11 +3,14 @@ package com.paper.sudoku.domain.model
 import com.paper.sudoku.domain.retention.ReminderFrequency
 
 enum class ThemeMode {
-    LIGHT;
+    LIGHT, DARK, SYSTEM;
+
+    fun usesDarkColors(systemDark: Boolean): Boolean =
+        this == DARK || (this == SYSTEM && systemDark)
 
     companion object {
         fun fromStorage(value: String?): ThemeMode =
-            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: LIGHT
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: SYSTEM
     }
 }
 
@@ -20,7 +23,7 @@ enum class AppFont(val displayName: String, val description: String) {
 
     companion object {
         fun fromStorage(value: String?): AppFont =
-            entries.firstOrNull { it.name == value } ?: PATRICK_HAND
+            entries.firstOrNull { it.name == value } ?: MANROPE
     }
 }
 
@@ -32,10 +35,18 @@ data class AppSettings(
     val immediateConflictWarnings: Boolean = true,
     val autoRemoveConflictingNotes: Boolean = true,
     val mistakeLimit: Int = 3,
-    val themeMode: ThemeMode = ThemeMode.LIGHT,
-    val fontStyle: AppFont = AppFont.PATRICK_HAND,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val fontStyle: AppFont = AppFont.MANROPE,
     val remindersEnabled: Boolean = true,
     val reminderFrequency: ReminderFrequency = ReminderFrequency.BALANCED,
+    val dailyChallengeRemindersEnabled: Boolean = false,
+    val streakProtectionEnabled: Boolean = false,
+    val comebackRemindersEnabled: Boolean = true,
+    val unfinishedPuzzleRemindersEnabled: Boolean = false,
+    val quietHoursEnabled: Boolean = true,
+    val quietHoursStartMinutes: Int = 22 * 60,
+    val quietHoursEndMinutes: Int = 8 * 60,
+    val dailyReminderMinutes: Int = 19 * 60,
     val notificationPermissionAsked: Boolean = false,
     val notificationOnboardingCompleted: Boolean = false,
     val remindersPreferenceSet: Boolean = false

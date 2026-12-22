@@ -18,7 +18,8 @@ internal interface LeaderboardStore {
 }
 
 internal class LeaderboardRepository(firestore: FirebaseFirestore? = null) : LeaderboardStore {
-    private val db by lazy { firestore ?: FirebaseFirestore.getInstance() }
+    private val injected = firestore
+    private val db get() = injected ?: FirebaseFirestore.getInstance()
     private val players get() = db.collection("globalPlayers")
     private fun membership(uid: String) = db.document("users/$uid/global/member")
 

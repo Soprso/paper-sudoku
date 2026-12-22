@@ -48,7 +48,7 @@ fun AppFont.fontFamily(): FontFamily = when (this) {
     AppFont.LORA -> LoraFamily
 }
 
-val LocalAppFontFamily = staticCompositionLocalOf { PatrickHandFamily }
+val LocalAppFontFamily = staticCompositionLocalOf { ManropeFamily }
 
 /** Keeps existing explicit-font consumers (including board digits) theme-aware. */
 val HandwrittenFamily: FontFamily

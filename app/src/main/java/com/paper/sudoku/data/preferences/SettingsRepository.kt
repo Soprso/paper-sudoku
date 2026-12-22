@@ -18,6 +18,7 @@ import com.paper.sudoku.data.partition.GUEST_CLAIM_VERSION
 import com.paper.sudoku.data.partition.GuestClaim
 import com.paper.sudoku.data.partition.PartitionIds
 import com.paper.sudoku.data.partition.PartitionState
+import com.paper.sudoku.data.repository.ChallengeVaultAccess
 import com.paper.sudoku.domain.model.AppSettings
 import com.paper.sudoku.domain.model.AppFont
 import com.paper.sudoku.domain.model.PlayerProfile
@@ -67,11 +68,25 @@ class SettingsRepository(
         val lastActivityAt: Long,
         val lastReminderStage: Int,
         val lastMessageId: String?,
+        val scheduleGeneration: Long,
         val usedMini: Boolean,
         val usedHex: Boolean,
         val usedDaily: Boolean,
         val hasAchievements: Boolean,
         val now: Long
+        ,
+        val dailyEnabled: Boolean = false,
+        val streakEnabled: Boolean = false,
+        val comebackEnabled: Boolean = enabled,
+        val unfinishedEnabled: Boolean = false,
+        val quietHoursEnabled: Boolean = true,
+        val quietStartMinutes: Int = 22 * 60,
+        val quietEndMinutes: Int = 8 * 60,
+        val dailyReminderMinutes: Int = 19 * 60,
+        val lastEngagementAt: Long? = null,
+        val lastEngagementDate: String? = null,
+        val lastUnfinishedSessionKey: String? = null,
+        val lastUnfinishedUpdatedAt: Long? = null
     )
 
     /**
@@ -116,6 +131,16 @@ class SettingsRepository(
             , notificationPermissionAsked = prefs[Keys.notificationPermissionAsked(owner)] ?: false
             , notificationOnboardingCompleted = prefs[Keys.notificationOnboardingCompleted(owner)] ?: false
             , remindersPreferenceSet = prefs[Keys.remindersPreferenceSet(owner)] ?: false
+            , dailyChallengeRemindersEnabled =
+                prefs[Keys.dailyChallengeEnabled(owner)] ?: false
+            , streakProtectionEnabled = prefs[Keys.streakEnabled(owner)] ?: false
+            , comebackRemindersEnabled = prefs[Keys.comebackEnabled(owner)]
+                ?: (prefs[Keys.remindersEnabled(owner)] ?: true)
+            , unfinishedPuzzleRemindersEnabled = prefs[Keys.unfinishedEnabled(owner)] ?: false
+            , quietHoursEnabled = prefs[Keys.quietHoursEnabled(owner)] ?: true
+            , quietHoursStartMinutes = prefs[Keys.quietStart(owner)] ?: 22 * 60
+            , quietHoursEndMinutes = prefs[Keys.quietEnd(owner)] ?: 8 * 60
+            , dailyReminderMinutes = prefs[Keys.dailyReminderMinutes(owner)] ?: 19 * 60
         )
     }
 
@@ -149,6 +174,51 @@ class SettingsRepository(
         decodeTimestampMap(prefs[Keys.achievementUnlockedAt(owner)])
     }
 
+    /** Local, account-partitioned Challenge Vault access used by the Shop UI. */
+    val challengeVaultAccess: Flow<ChallengeVaultAccess> = partitioned { prefs, owner ->
+        ChallengeVaultAccess(
+            vaultPurchased = prefs[Keys.challengeVaultPurchased(owner)] ?: false
+        )
+    }
+
+    suspend fun hasPurchasedChallengeVault(): Boolean {
+        partitionState.awaitReady()
+        val prefs = preferences().first()
+        val owner = partitionState.current
+        return prefs[Keys.challengeVaultPurchased(owner)] == true
+    }
+
+    /** Writes a Play-verified entitlement to the specified account partition. */
+    suspend fun grantChallengeVaultPurchaseFor(owner: String) = editPartition(owner) { prefs ->
+        prefs[Keys.challengeVaultPurchased(owner)] = true
+    }
+
+    internal suspend fun eraseAccount(uid: String): String? {
+        require(partitionState.retired(uid))
+        var photo: String? = null
+        dataStore.edit { prefs ->
+            photo = prefs[Keys.googlePhoto(uid)]
+            // Match exact keys: a UID may itself contain the '_' prefix separator.
+            Keys.accountKeys(uid).forEach { prefs.remove(it) }
+            if (prefs[LEGACY_MIGRATION_OWNER] == uid) {
+                prefs.remove(LEGACY_MIGRATION_OWNER)
+                prefs.remove(LEGACY_ROOM_ADOPTION_PENDING)
+            }
+            if (prefs[LEGACY_GOOGLE_UID] == uid) prefs.remove(LEGACY_GOOGLE_UID)
+            if (prefs[GUEST_CLAIM_OWNER] == uid) {
+                // Do not make previously claimed guest history importable by another account.
+                prefs[GUEST_CLAIM_OWNER] = com.paper.sudoku.data.partition.LEGACY_MULTI_CLAIM_OWNER
+                prefs[GUEST_CLAIM_PENDING] = false
+                prefs.remove(GUEST_CLAIM_LAST_IMPORT)
+                prefs.remove(GUEST_CLAIM_IMPORTED_RECORDS)
+            }
+            prefs.asMap().filter { (key, value) ->
+                key.name.endsWith("_guest_claim_notice_owner") && value == uid
+            }.keys.toList().forEach { prefs.remove(it) }
+        }
+        return photo
+    }
+
     /**
      * UID whose cloud history must be cleared before the next merge because the
      * player reset statistics, possibly while offline. The marker lives in the
@@ -162,7 +232,7 @@ class SettingsRepository(
         // Stored in the UID's own partition even if the active account already
         // moved on, so the marker can never be applied to a different account.
         partitionState.awaitReady()
-        dataStore.edit { prefs -> prefs[Keys.pendingCloudResetUid(uid)] = uid }
+        editPartition(uid) { prefs -> prefs[Keys.pendingCloudResetUid(uid)] = uid }
     }
 
     override suspend fun pendingUid(): String? = pendingCloudResetUid.first()
@@ -325,6 +395,19 @@ class SettingsRepository(
         prefs[Keys.gameplayModes(owner)] = modes
     }
 
+    /**
+     * Gives reminders enabled before the first game a stable scheduling baseline.
+     * This is deliberately separate from gameplay activity and is replaced by
+     * real activity as soon as the player starts using the app.
+     */
+    suspend fun ensureReminderAnchor() = edit { prefs, owner ->
+        if (prefs[Keys.lastGameplayActivity(owner)] == null &&
+            prefs[Keys.reminderAnchor(owner)] == null
+        ) {
+            prefs[Keys.reminderAnchor(owner)] = clock()
+        }
+    }
+
     suspend fun reminderState(now: Long = clock()): ReminderState {
         partitionState.awaitReady()
         return preferences().map { prefs ->
@@ -332,13 +415,28 @@ class SettingsRepository(
             ReminderState(
                 enabled = prefs[Keys.remindersEnabled(owner)] ?: true,
                 frequency = ReminderFrequency.fromStorage(prefs[Keys.reminderFrequency(owner)]),
-                lastActivityAt = prefs[Keys.lastGameplayActivity(owner)] ?: 0L,
+                lastActivityAt = prefs[Keys.lastGameplayActivity(owner)]
+                    ?: prefs[Keys.reminderAnchor(owner)] ?: 0L,
                 lastReminderStage = prefs[Keys.lastReminderStage(owner)] ?: -1,
                 lastMessageId = prefs[Keys.lastReminderMessage(owner)],
+                scheduleGeneration = prefs[Keys.reminderScheduleGeneration(owner)] ?: 0L,
                 usedMini = "MINI" in prefs[Keys.gameplayModes(owner)].orEmpty(),
                 usedHex = "HEX" in prefs[Keys.gameplayModes(owner)].orEmpty(),
                 usedDaily = "DAILY" in prefs[Keys.gameplayModes(owner)].orEmpty(),
                 hasAchievements = prefs[Keys.unlockedAchievements(owner)].orEmpty().isNotEmpty(),
+                dailyEnabled = prefs[Keys.dailyChallengeEnabled(owner)] ?: false,
+                streakEnabled = prefs[Keys.streakEnabled(owner)] ?: false,
+                comebackEnabled = prefs[Keys.comebackEnabled(owner)]
+                    ?: (prefs[Keys.remindersEnabled(owner)] ?: true),
+                unfinishedEnabled = prefs[Keys.unfinishedEnabled(owner)] ?: false,
+                quietHoursEnabled = prefs[Keys.quietHoursEnabled(owner)] ?: true,
+                quietStartMinutes = prefs[Keys.quietStart(owner)] ?: 22 * 60,
+                quietEndMinutes = prefs[Keys.quietEnd(owner)] ?: 8 * 60,
+                dailyReminderMinutes = prefs[Keys.dailyReminderMinutes(owner)] ?: 19 * 60,
+                lastEngagementAt = prefs[Keys.lastEngagementAt(owner)],
+                lastEngagementDate = prefs[Keys.lastEngagementDate(owner)],
+                lastUnfinishedSessionKey = prefs[Keys.lastUnfinishedSession(owner)],
+                lastUnfinishedUpdatedAt = prefs[Keys.lastUnfinishedUpdatedAt(owner)],
                 now = now
             )
         }.first()
@@ -347,6 +445,51 @@ class SettingsRepository(
     suspend fun recordReminderShown(stage: Int, messageId: String) = edit { prefs, owner ->
         prefs[Keys.lastReminderStage(owner)] = stage
         prefs[Keys.lastReminderMessage(owner)] = messageId
+    }
+
+    suspend fun setEngagementCategoryEnabled(category: String, enabled: Boolean) = edit { prefs, owner ->
+        when (category) {
+            "daily" -> prefs[Keys.dailyChallengeEnabled(owner)] = enabled
+            "streak" -> prefs[Keys.streakEnabled(owner)] = enabled
+            "comeback" -> {
+                prefs[Keys.comebackEnabled(owner)] = enabled
+                prefs[Keys.remindersEnabled(owner)] = enabled
+                prefs[Keys.remindersPreferenceSet(owner)] = true
+            }
+            "unfinished" -> prefs[Keys.unfinishedEnabled(owner)] = enabled
+        }
+    }
+
+    suspend fun setQuietHours(enabled: Boolean, startMinutes: Int, endMinutes: Int) =
+        edit { prefs, owner ->
+            prefs[Keys.quietHoursEnabled(owner)] = enabled
+            prefs[Keys.quietStart(owner)] = startMinutes.coerceIn(0, 1439)
+            prefs[Keys.quietEnd(owner)] = endMinutes.coerceIn(0, 1439)
+        }
+
+    suspend fun setDailyReminderMinutes(minutes: Int) = edit { prefs, owner ->
+        prefs[Keys.dailyReminderMinutes(owner)] = minutes.coerceIn(0, 1439)
+    }
+
+    suspend fun recordEngagementPosted(
+        category: String,
+        sessionKey: String? = null,
+        sessionUpdatedAt: Long? = null
+    ) =
+        edit { prefs, owner ->
+            prefs[Keys.lastEngagementAt(owner)] = clock()
+            prefs[Keys.lastEngagementDate(owner)] =
+                java.time.LocalDate.now().toString()
+            if (category == "unfinished" && sessionKey != null) {
+                prefs[Keys.lastUnfinishedSession(owner)] = sessionKey
+                sessionUpdatedAt?.let { prefs[Keys.lastUnfinishedUpdatedAt(owner)] = it }
+            }
+        }
+
+    suspend fun advanceReminderScheduleGeneration(): Long {
+        val next = reminderState().scheduleGeneration + 1L
+        edit { prefs, owner -> prefs[Keys.reminderScheduleGeneration(owner)] = next }
+        return next
     }
 
     /**
@@ -387,6 +530,7 @@ class SettingsRepository(
     internal suspend fun recordAchievements(owner: String, earned: Set<String>, notify: Boolean):
         Pair<Set<String>, Set<String>> {
         val saved = dataStore.edit { prefs ->
+            if (partitionState.retired(owner)) return@edit
             val new = earned - prefs[Keys.unlockedAchievements(owner)].orEmpty()
             val now = clock()
             writeSyncedAchievements(prefs, owner, new.associateWith { now })
@@ -525,7 +669,7 @@ class SettingsRepository(
     /** Applies merged settings to an explicit partition (UID-bound merge). */
     suspend fun applySyncedSettingsFor(owner: String, settings: SyncableSettings) {
         partitionState.awaitReady()
-        dataStore.edit { prefs -> writeSyncedSettings(prefs, owner, settings) }
+        editPartition(owner) { prefs -> writeSyncedSettings(prefs, owner, settings) }
     }
 
     private fun writeSyncedSettings(
@@ -552,7 +696,7 @@ class SettingsRepository(
     /** Applies a merged profile to an explicit partition (UID-bound merge). */
     suspend fun applySyncedProfileFor(owner: String, profile: SyncableProfile) {
         partitionState.awaitReady()
-        dataStore.edit { prefs -> writeSyncedProfile(prefs, owner, profile) }
+        editPartition(owner) { prefs -> writeSyncedProfile(prefs, owner, profile) }
     }
 
     private fun writeSyncedProfile(
@@ -599,7 +743,7 @@ class SettingsRepository(
     /** Applies merged achievements to an explicit partition (UID-bound merge). */
     suspend fun applySyncedAchievementsFor(owner: String, unlocked: Map<String, Long>) {
         partitionState.awaitReady()
-        dataStore.edit { prefs -> writeSyncedAchievements(prefs, owner, unlocked) }
+        editPartition(owner) { prefs -> writeSyncedAchievements(prefs, owner, unlocked) }
     }
 
     private fun writeSyncedAchievements(
@@ -849,7 +993,7 @@ class SettingsRepository(
     ) {
         partitionState.awaitReady()
         val owner = partitionState.current
-        dataStore.edit { prefs -> block(prefs, owner) }
+        editPartition(owner) { prefs -> block(prefs, owner) }
     }
 
     /** Writes into an explicit partition regardless of the active account. */
@@ -858,7 +1002,7 @@ class SettingsRepository(
         block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit
     ) {
         partitionState.awaitReady()
-        dataStore.edit { prefs -> block(prefs) }
+        dataStore.edit { prefs -> if (!partitionState.retired(owner)) block(prefs) }
     }
 
     private fun copyValue(
@@ -884,6 +1028,20 @@ class SettingsRepository(
     }
 
     private object Keys {
+        fun accountKeys(u: String): List<Preferences.Key<*>> = listOf(
+            sound(u), haptics(u), highlightMatching(u), highlightMistakes(u), conflictWarnings(u),
+            autoRemoveNotes(u), mistakeLimit(u), themeMode(u), dailyPromptDate(u), interruptedSessions(u),
+            playerName(u), playerAvatar(u), unlockedAchievements(u), challengeVaultPurchased(u),
+            pendingAchievementNotifications(u), achievementsInitialized(u), googleUid(u), googleName(u),
+            googlePhoto(u), profileCustomized(u), nameCustomized(u), avatarCustomized(u), profileUpdatedAt(u),
+            achievementUnlockedAt(u), settingsSyncTs(u), pendingCloudResetUid(u), guestImportResolved(u),
+            guestClaimNoticeOwner(u), remindersEnabled(u), reminderFrequency(u), notificationPermissionAsked(u),
+            notificationOnboardingCompleted(u), remindersPreferenceSet(u), lastGameplayActivity(u),
+            reminderAnchor(u), lastReminderStage(u), lastReminderMessage(u), reminderScheduleGeneration(u),
+            gameplayModes(u), dailyChallengeEnabled(u), streakEnabled(u), comebackEnabled(u), unfinishedEnabled(u),
+            quietHoursEnabled(u), quietStart(u), quietEnd(u), dailyReminderMinutes(u), lastEngagementAt(u),
+            lastEngagementDate(u), lastUnfinishedSession(u), lastUnfinishedUpdatedAt(u)
+        )
         private fun name(base: String, owner: String): String =
             PartitionIds.dataPrefix(owner) + base
 
@@ -907,6 +1065,8 @@ class SettingsRepository(
         fun playerAvatar(owner: String) = stringPreferencesKey(name("player_avatar", owner))
         fun unlockedAchievements(owner: String) =
             stringSetPreferencesKey(name("unlocked_achievements", owner))
+        fun challengeVaultPurchased(owner: String) =
+            booleanPreferencesKey(name("challenge_vault_purchased", owner))
         fun pendingAchievementNotifications(owner: String) =
             stringSetPreferencesKey(name("pending_achievement_notifications", owner))
         fun achievementsInitialized(owner: String) =
@@ -943,9 +1103,34 @@ class SettingsRepository(
         fun remindersPreferenceSet(owner: String) =
             booleanPreferencesKey(name("reminders_preference_set", owner))
         fun lastGameplayActivity(owner: String) = longPreferencesKey(name("last_gameplay_activity", owner))
+        fun reminderAnchor(owner: String) = longPreferencesKey(name("reminder_anchor", owner))
         fun lastReminderStage(owner: String) = intPreferencesKey(name("last_reminder_stage", owner))
         fun lastReminderMessage(owner: String) = stringPreferencesKey(name("last_reminder_message", owner))
+        fun reminderScheduleGeneration(owner: String) =
+            longPreferencesKey(name("reminder_schedule_generation", owner))
         fun gameplayModes(owner: String) = stringSetPreferencesKey(name("gameplay_modes", owner))
+        fun dailyChallengeEnabled(owner: String) =
+            booleanPreferencesKey(name("engagement_daily_enabled", owner))
+        fun streakEnabled(owner: String) =
+            booleanPreferencesKey(name("engagement_streak_enabled", owner))
+        fun comebackEnabled(owner: String) =
+            booleanPreferencesKey(name("engagement_comeback_enabled", owner))
+        fun unfinishedEnabled(owner: String) =
+            booleanPreferencesKey(name("engagement_unfinished_enabled", owner))
+        fun quietHoursEnabled(owner: String) =
+            booleanPreferencesKey(name("engagement_quiet_enabled", owner))
+        fun quietStart(owner: String) = intPreferencesKey(name("engagement_quiet_start", owner))
+        fun quietEnd(owner: String) = intPreferencesKey(name("engagement_quiet_end", owner))
+        fun dailyReminderMinutes(owner: String) =
+            intPreferencesKey(name("engagement_daily_minutes", owner))
+        fun lastEngagementAt(owner: String) =
+            longPreferencesKey(name("engagement_last_post_at", owner))
+        fun lastEngagementDate(owner: String) =
+            stringPreferencesKey(name("engagement_last_post_date", owner))
+        fun lastUnfinishedSession(owner: String) =
+            stringPreferencesKey(name("engagement_last_unfinished_session", owner))
+        fun lastUnfinishedUpdatedAt(owner: String) =
+            longPreferencesKey(name("engagement_last_unfinished_updated_at", owner))
     }
 
     private fun encodeTimestampMap(values: Map<String, Long>): String =

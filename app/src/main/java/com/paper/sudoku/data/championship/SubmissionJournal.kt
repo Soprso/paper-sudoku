@@ -56,6 +56,13 @@ internal class SubmissionJournal(
     private fun hash(text: String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
         .joinToString("") { "%02x".format(it) }
     private fun directory(owner: String) = File(root, hash("$environment\u0000$owner"))
+    internal fun eraseAccount(owner: String) = synchronized(lock) {
+        val dir = directory(owner)
+        if (dir.exists()) {
+            checkNotNull(dir.listFiles()).forEach { check(it.isFile && it.delete()) }
+            check(dir.delete())
+        }
+    }
     private fun file(id: SubmissionId) = File(directory(id.owner), hash("${id.event}:${id.round}") + ".sealed")
     private fun aad(file: File) = "v1/${file.parentFile!!.name}/${file.name}".toByteArray()
 

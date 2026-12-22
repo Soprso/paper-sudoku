@@ -5,6 +5,9 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.paper.sudoku.TestPuzzles
 import com.paper.sudoku.data.database.AppDatabase
+import com.paper.sudoku.data.auth.eraseAccount
+import com.paper.sudoku.data.repository.PencilPurchase
+import com.paper.sudoku.data.repository.PencilOperation
 import com.paper.sudoku.data.entity.CompletedGameEntity
 import com.paper.sudoku.data.entity.DailyPuzzleEntity
 import com.paper.sudoku.data.partition.PartitionIds
@@ -82,6 +85,46 @@ class LocalPartitionIsolationTest {
         state.activate(null)
         assertNull(games.getSessionByKey(storedA.entity.sessionKey))
         assertEquals(0, statistics.overview().totalCompleted)
+    }
+
+    @Test
+    fun `deletion is pinned to the confirmed owner even after switch`() = runBlocking {
+        val owners = listOf("alice", PartitionIds.GUEST, "bob")
+        for (owner in owners) {
+            state.activate(owner)
+            games.ensureSession(TestPuzzles.easyPuzzle, GameMode.LEVEL)
+            insertDaily(owner, LocalDate.of(2026, 12, 14))
+            database.completedGameDao().insertIfAbsent(completed(owner, "old"))
+            database.pencilPurchaseDao().insert(PencilPurchase(owner, "mock", "fast_pencil_5", 5))
+            database.pencilDao().insert(PencilOperation(owner, "id", "attempt", "board", "input", "result"))
+        }
+        repeat(2) { database.eraseAccount("alice") }
+        for (owner in owners) {
+            val expected = if (owner == "alice") 0 else 1
+            assertEquals(expected, database.gameSessionDao().getAllForOwner(owner).size)
+            assertEquals(expected, database.completedGameDao().getAllForOwner(owner).size)
+            assertEquals(expected, database.dailyPuzzleDao().countForOwner(owner))
+            assertEquals(expected, database.pencilPurchaseDao().pending(owner).size)
+            assertEquals(expected == 0, database.pencilDao().pending(owner) == null)
+        }
+        assertEquals("bob", state.current)
+        assertTrue(runCatching { database.eraseAccount(PartitionIds.GUEST) }.isFailure)
+    }
+
+    @Test
+    fun `hint usage follows the saved attempt and its owner`() = runBlocking {
+        state.activate("uid-a")
+        val a = games.ensureSession(TestPuzzles.easyPuzzle, GameMode.LEVEL)
+        games.saveProgress(a, a.snapshot.copy(hintsUsed = 2), 1000)
+        assertEquals(0, games.ensureSession(TestPuzzles.easyPuzzle, GameMode.REPLAY).snapshot.hintsUsed)
+        state.activate("uid-b")
+        val b = games.ensureSession(TestPuzzles.easyPuzzle, GameMode.LEVEL)
+        assertEquals(0, b.snapshot.hintsUsed)
+        games.saveProgress(b, b.snapshot.copy(hintsUsed = 1), 1000)
+        state.activate("uid-a")
+        assertEquals(2, games.ensureSession(TestPuzzles.easyPuzzle, GameMode.LEVEL).snapshot.hintsUsed)
+        state.activate("uid-b")
+        assertEquals(1, games.ensureSession(TestPuzzles.easyPuzzle, GameMode.LEVEL).snapshot.hintsUsed)
     }
 
     @Test

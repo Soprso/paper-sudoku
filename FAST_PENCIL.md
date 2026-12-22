@@ -6,7 +6,7 @@ surface and rules. Mini currently means 6×6 with 2×3 boxes.
 
 ## Configuration (manual, before enabling sales)
 
-* The baseline contains no BillingClient integration. The app uses Play Billing 8.3.0.
+* The app uses Play Billing 8.3.0.
   Create these **one-time products** in Google Play Console for `com.paper.sudoku`:
 
   | Product | Units | US target |
@@ -35,10 +35,32 @@ surface and rules. Mini currently means 6×6 with 2×3 boxes.
   debug) in private Gradle properties to a trusted HTTPS origin without a path or
   trailing slash. These are independent of championship UI enablement. An origin
   receives Firebase bearer tokens: only use a reviewed service for that build's
-  Firebase project. The separate championship staging variant has pencils disabled.
+  Firebase project. Championship-only staging keeps pencils disabled.
   Empty origins fail closed: gameplay and sign-in work but balances, spends and
   checkout are unavailable. The one-time credit is created on the first successful
   authenticated inventory sync, including existing signed-in users after upgrade.
+
+## Pencil-only Android staging
+
+From the repository root, with `~/.config/paper-sudoku/staging/google-services.json`
+for `com.paper.sudoku.staging`, run:
+
+```sh
+./gradlew :app:assembleDebug -PpencilStagingEnabled=true \
+  -PpencilStagingOrigin=https://paper-sudoku-staging.onrender.com
+```
+
+The pencil flag selects isolated debug Firebase and app data for inventory testing.
+Leave `championshipDevelopmentOrigin` unset: Pencil staging rejects a combined
+configuration and keeps Championship disabled. The staging-only property is
+ignored by ordinary debug and release builds.
+
+For Play Internal testing use the `com.paper.sudoku` release bundle, not
+`.staging`. Use the existing purchase-enabled wallet origin matching the
+build's Firebase project. Enroll the purchasing account in the internal track
+and license testing. Check localized prices, pending/cancelled payments,
+interruption and restart, repeat purchases and account switching. A missing
+origin or `shop=false` disables checkout even if Play returns prices.
 
 ## Accounting and recovery
 
@@ -109,10 +131,11 @@ temporary connectivity retry the same opaque token. `OK` and
 `ITEM_NOT_OWNED` are terminal successful consumption outcomes; every other
 result leaves the row for retry. The server's token receipt is the
 idempotency boundary, so a repeated verification cannot grant twice.
-The application-scoped retry worker checks all persisted purchases with
-bounded backoff (2–60 seconds), independently of product details, and wakes
-on Billing reconnection and connectivity recovery. A 30-second callback
-watchdog releases the in-process token lease; late callbacks cannot complete
+Callbacks and owned-item queries only enqueue purchases. One application-scoped
+reader processes the signed-in account's rows serially and sleeps when idle.
+It retries unfinished work with bounded backoff (2–60 seconds), independently
+of product details. A 30-second consumption timeout lets it move to the next
+row; late callbacks cannot complete
 the next attempt. A timed-out Play SDK request cannot be proven to have
 stopped remotely: Google Play must resolve repeated token consumption
 idempotently. Local fake-callback tests do not verify real Play behavior.

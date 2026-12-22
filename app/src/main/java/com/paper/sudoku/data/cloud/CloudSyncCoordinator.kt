@@ -84,6 +84,14 @@ class CloudSyncCoordinator(
     private val requests = Channel<String>(capacity = Channel.CONFLATED)
     private val mutex = Mutex()
 
+    internal suspend fun drain(uid: String) {
+        if (readyUid == uid) {
+            readyUid = null
+            cancelScheduled()
+        }
+        mutex.withLock { Unit }
+    }
+
     private var started = false
     private var lastUid: String? = null
     @Volatile private var readyUid: String? = null
@@ -397,7 +405,7 @@ class CloudSyncCoordinator(
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (!isActive() || !SyncFailure(error).authentication) throw error
-                Log.w("PaperSync", "Firebase session rejected; refreshing once", error)
+                Log.w("PaperSync", "Firebase session rejected; refreshing once")
                 attempt(refresh = true)
             }
             // A sign-out during a merge must win; the auth collector already set
@@ -422,7 +430,7 @@ class CloudSyncCoordinator(
             pending = true
             val failure = SyncFailure(error)
             val state = failure.state()
-            Log.e("PaperSync", CloudSyncPolicy.statusMessage(state), error)
+            Log.e("PaperSync", CloudSyncPolicy.statusMessage(state))
             if (!connectivity.isCurrentlyOnline()) {
                 _state.value = CloudSyncState.OfflinePending
             } else {

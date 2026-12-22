@@ -51,7 +51,7 @@ internal class SyncFailure(error: Exception) {
         val detail = "$operation ($reason)."
         return when {
             authentication -> CloudSyncState.AuthenticationRequired("$detail Retry or sign in again.")
-            denied -> CloudSyncState.Failed("$detail Firestore denied access. Check the published rules.")
+            denied -> CloudSyncState.Failed("$detail Firestore denied access. Local progress is safe. Check the account and project rules.")
             transient -> CloudSyncState.Failed("$detail Cloud temporarily unavailable. Changes are queued.")
             code == Code.RESOURCE_EXHAUSTED -> CloudSyncState.Failed("$detail Cloud limit reached. Retry later.")
             else -> CloudSyncState.Failed("$detail Changes are saved locally. Please retry.")

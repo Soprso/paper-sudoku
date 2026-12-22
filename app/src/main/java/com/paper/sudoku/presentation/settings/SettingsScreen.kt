@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -47,6 +48,9 @@ import android.os.Build
 import android.content.pm.PackageManager
 import android.content.Intent
 import android.net.Uri
+import android.app.TimePickerDialog
+import java.text.DateFormat
+import java.util.Locale
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.compose.runtime.Composable
@@ -70,8 +74,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.paper.sudoku.R
+import com.paper.sudoku.BuildConfig
+import com.paper.sudoku.data.retention.ReminderNotificationStatus
 import com.paper.sudoku.domain.model.AppFont
+import com.paper.sudoku.domain.model.ThemeMode
 import com.paper.sudoku.domain.retention.ReminderFrequency
+import com.paper.sudoku.domain.retention.EngagementCategory
 import com.paper.sudoku.presentation.components.HandDrawnDivider
 import com.paper.sudoku.presentation.components.PaperCard
 import com.paper.sudoku.presentation.components.PrimaryActionButton
@@ -91,6 +99,7 @@ import com.paper.sudoku.presentation.theme.paperTypography
 fun SettingsScreen(
     modifier: Modifier = Modifier,
     viewModel: SettingsViewModel,
+    signedIn: Boolean,
     onBackToGame: (() -> Unit)? = null,
     navController: NavController
 ) {
@@ -104,10 +113,16 @@ fun SettingsScreen(
     var showResetDialog by remember { mutableStateOf(false) }
     var showPrivacy by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    val notificationStatus by viewModel.notificationStatus.collectAsStateWithLifecycle()
+    val nextReminderAt by viewModel.nextReminderAt.collectAsStateWithLifecycle()
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { }
+    ) { granted -> viewModel.handleNotificationPermissionResult(granted) }
     val privacyUrl = "https://shadow-studio-labs.netlify.app/privacy/paper-sudoku"
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshNotificationStatus()
+    }
 
     LaunchedEffect(message) {
         val text = message ?: return@LaunchedEffect
@@ -229,8 +244,9 @@ fun SettingsScreen(
                         checked = settings.remindersEnabled,
                         onCheckedChange = { value ->
                             feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
-                            viewModel.setRemindersEnabled(value)
-                            if (value && Build.VERSION.SDK_INT >= 33 &&
+                            if (!value) {
+                                viewModel.setRemindersEnabled(false)
+                            } else if (Build.VERSION.SDK_INT >= 33 &&
                                 ContextCompat.checkSelfPermission(
                                     context,
                                     Manifest.permission.POST_NOTIFICATIONS
@@ -238,10 +254,147 @@ fun SettingsScreen(
                             ) {
                                 viewModel.markNotificationPermissionAsked()
                                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                viewModel.setRemindersEnabled(true)
                             }
                         }
                     )
+                    val statusText = when (notificationStatus) {
+                        ReminderNotificationStatus.AVAILABLE ->
+                            "Notifications are available. Reminders use inactivity, not a fixed daily time."
+                        ReminderNotificationStatus.PERMISSION_REQUIRED ->
+                            "Android notification permission is required."
+                        ReminderNotificationStatus.APP_BLOCKED ->
+                            "Notifications are blocked for Paper Sudoku in Android settings."
+                        ReminderNotificationStatus.CHANNEL_BLOCKED ->
+                            "The Sudoku reminders channel is disabled in Android settings."
+                    }
+                    Text(statusText, style = PaperTypography.bodySmall, color = colors.inkSecondary)
+                    if (settings.remindersEnabled && nextReminderAt != null) {
+                        Text(
+                            "Estimated eligible time: ${
+                                DateFormat.getDateTimeInstance(
+                                    DateFormat.MEDIUM,
+                                    DateFormat.SHORT
+                                ).format(java.util.Date(nextReminderAt!!))
+                            }. Android may deliver later.",
+                            style = PaperTypography.labelSmall,
+                            color = colors.inkFaint
+                        )
+                    }
+                    if (notificationStatus != ReminderNotificationStatus.AVAILABLE) {
+                        ActionRow(
+                            icon = Icons.Outlined.Settings,
+                            title = "Open notification settings",
+                            description = "Allow Paper Sudoku reminders in Android settings.",
+                            onClick = { viewModel.openNotificationSettings(context) }
+                        )
+                    }
                     if (settings.remindersEnabled) {
+                        HandDrawnDivider()
+                        Text("Engagement reminders", style = PaperTypography.bodyMedium, color = colors.ink)
+                        ToggleRow(
+                            title = "Daily Challenge",
+                            description = "A local-time reminder for today's unsolved challenge.",
+                            checked = settings.dailyChallengeRemindersEnabled,
+                            onCheckedChange = { viewModel.setEngagementCategory("daily", it) }
+                        )
+                        ActionRow(
+                            icon = Icons.Outlined.Settings,
+                            title = "Daily reminder time",
+                            description = String.format(
+                                Locale.getDefault(),
+                                "%02d:%02d local time",
+                                settings.dailyReminderMinutes / 60,
+                                settings.dailyReminderMinutes % 60
+                            ),
+                            onClick = {
+                                val current = settings.dailyReminderMinutes
+                                TimePickerDialog(
+                                    context,
+                                    { _, hour, minute ->
+                                        viewModel.setDailyReminderMinutes(hour * 60 + minute)
+                                    },
+                                    current / 60,
+                                    current % 60,
+                                    android.text.format.DateFormat.is24HourFormat(context)
+                                ).show()
+                            }
+                        )
+                        ToggleRow(
+                            title = "Streak protection",
+                            description = "Only appears when an existing daily streak can be continued.",
+                            checked = settings.streakProtectionEnabled,
+                            onCheckedChange = { viewModel.setEngagementCategory("streak", it) }
+                        )
+                        ToggleRow(
+                            title = "Comeback reminders",
+                            description = "Friendly nudges after a quiet stretch.",
+                            checked = settings.comebackRemindersEnabled,
+                            onCheckedChange = { viewModel.setEngagementCategory("comeback", it) }
+                        )
+                        ToggleRow(
+                            title = "Unfinished puzzles",
+                            description = "Remind me about a saved puzzle after six quiet hours.",
+                            checked = settings.unfinishedPuzzleRemindersEnabled,
+                            onCheckedChange = { viewModel.setEngagementCategory("unfinished", it) }
+                        )
+                        ToggleRow(
+                            title = "Quiet hours",
+                            description = "Defer reminders from 10:00 PM to 8:00 AM.",
+                            checked = settings.quietHoursEnabled,
+                            onCheckedChange = {
+                                viewModel.setQuietHours(it, settings.quietHoursStartMinutes, settings.quietHoursEndMinutes)
+                            }
+                        )
+                        if (settings.quietHoursEnabled) {
+                            ActionRow(
+                                icon = Icons.Outlined.Settings,
+                                title = "Quiet hours start",
+                                description = String.format(
+                                    Locale.getDefault(),
+                                    "%02d:%02d",
+                                    settings.quietHoursStartMinutes / 60,
+                                    settings.quietHoursStartMinutes % 60
+                                ),
+                                onClick = {
+                                    val current = settings.quietHoursStartMinutes
+                                    TimePickerDialog(
+                                        context,
+                                        { _, hour, minute ->
+                                            viewModel.setQuietHours(
+                                                true, hour * 60 + minute, settings.quietHoursEndMinutes
+                                            )
+                                        },
+                                        current / 60, current % 60,
+                                        android.text.format.DateFormat.is24HourFormat(context)
+                                    ).show()
+                                }
+                            )
+                            ActionRow(
+                                icon = Icons.Outlined.Settings,
+                                title = "Quiet hours end",
+                                description = String.format(
+                                    Locale.getDefault(),
+                                    "%02d:%02d",
+                                    settings.quietHoursEndMinutes / 60,
+                                    settings.quietHoursEndMinutes % 60
+                                ),
+                                onClick = {
+                                    val current = settings.quietHoursEndMinutes
+                                    TimePickerDialog(
+                                        context,
+                                        { _, hour, minute ->
+                                            viewModel.setQuietHours(
+                                                true, settings.quietHoursStartMinutes, hour * 60 + minute
+                                            )
+                                        },
+                                        current / 60, current % 60,
+                                        android.text.format.DateFormat.is24HourFormat(context)
+                                    ).show()
+                                }
+                            )
+                        }
                         HandDrawnDivider()
                         Text("Reminder frequency", style = PaperTypography.bodyMedium, color = colors.ink)
                         Spacer(Modifier.height(8.dp))
@@ -260,9 +413,50 @@ fun SettingsScreen(
                         }
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            "Preview: “Your brain called! 🧠” — It misses those satisfying Sudoku moments.",
+                            "Gentle: 24 hours, 72 hours • Balanced: 12 hours, 48 hours, 7 days • Occasional: 72 hours, 7 days",
                             style = PaperTypography.bodySmall,
                             color = colors.inkSecondary
+                        )
+                    }
+                    if (BuildConfig.DEBUG) {
+                        HandDrawnDivider()
+                        Text("Developer notification checks", style = PaperTypography.bodyMedium, color = colors.ink)
+                        listOf(
+                            EngagementCategory.DAILY to "Daily Challenge",
+                            EngagementCategory.STREAK to "Streak protection",
+                            EngagementCategory.UNFINISHED to "Unfinished puzzle",
+                            EngagementCategory.COMEBACK to "Comeback"
+                        ).forEach { (category, label) ->
+                            ActionRow(
+                                icon = Icons.Outlined.Refresh,
+                                title = "Preview $label",
+                                description = "Post a category-specific appearance preview.",
+                                onClick = { viewModel.previewDebugCategory(category) }
+                            )
+                            ActionRow(
+                                icon = Icons.Outlined.Refresh,
+                                title = "Background $label test",
+                                description = "Run an isolated delayed category preview.",
+                                onClick = { viewModel.scheduleDebugCategory(category) }
+                            )
+                            ActionRow(
+                                icon = Icons.Outlined.Refresh,
+                                title = "Evaluate $label eligibility",
+                                description = "Run the real decision logic without changing reminder history.",
+                                onClick = { viewModel.scheduleDebugEligibility(category) }
+                            )
+                        }
+                        ActionRow(
+                            icon = Icons.Outlined.Refresh,
+                            title = "Send test notification",
+                            description = "Posts immediately using the production notification component.",
+                            onClick = { viewModel.sendDebugNotification() }
+                        )
+                        ActionRow(
+                            icon = Icons.Outlined.Refresh,
+                            title = "Test background reminder",
+                            description = "Runs ReminderWorker after 30 seconds without changing reminder state.",
+                            onClick = { viewModel.scheduleDebugBackgroundTest() }
                         )
                     }
                 }
@@ -313,6 +507,35 @@ fun SettingsScreen(
 
             item {
                 SettingsGroup(title = "Appearance & Typography") {
+                    Text("Theme", style = PaperTypography.titleSmall, color = colors.ink)
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.fillMaxWidth().selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            ThemeMode.LIGHT to "Light",
+                            ThemeMode.DARK to "Dark",
+                            ThemeMode.SYSTEM to "System Default"
+                        ).forEach { (mode, label) ->
+                            LimitChoice(
+                                label = label,
+                                selected = settings.themeMode == mode,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                                    viewModel.setThemeMode(mode)
+                                }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Dark uses Midnight Paper. System Default follows your device.",
+                        style = PaperTypography.bodySmall,
+                        color = colors.inkSecondary
+                    )
+                    Spacer(Modifier.height(16.dp))
                     Text(
                         text = "Warm paper, your kind of type. This choice stays on this device across accounts.",
                         style = PaperTypography.bodySmall,
@@ -334,6 +557,21 @@ fun SettingsScreen(
                 }
             }
 
+            if (signedIn) item {
+                SettingsGroup(title = "Account") {
+                    if (com.paper.sudoku.BuildConfig.CHALLENGE_VAULT_PURCHASE_ENABLED) {
+                        ActionRow(Icons.Outlined.Lock, "Restore Challenge Vault",
+                            "Verify a permanent purchase after account deletion.",
+                            onClick = { navController.navigate(Routes.RESTORE_VAULT) })
+                    }
+                    ActionRow(Icons.Outlined.DeleteOutline, "Delete Account",
+                        "Permanently remove your Paper Sudoku account and progress.",
+                        tint = colors.error, onClick = {
+                            feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                            navController.navigate(Routes.DELETE_ACCOUNT)
+                        })
+                }
+            }
             item {
                 SettingsGroup(title = "Your data") {
                     ActionRow(
@@ -536,7 +774,7 @@ private fun ToggleRow(
             checked = checked,
             onCheckedChange = null,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color(0xFFFFFDF8),
+                checkedThumbColor = if (colors.isDark) colors.paper else Color(0xFFFFFDF8),
                 checkedTrackColor = colors.accent,
                 checkedBorderColor = colors.accent,
                 uncheckedThumbColor = colors.paperElevated,
@@ -567,7 +805,9 @@ private fun LimitChoice(
         Text(
             text = label,
             style = PaperTypography.labelMedium,
-            color = if (selected) Color(0xFFFFFDF8) else colors.inkSecondary
+            color = if (selected) {
+                if (colors.isDark) colors.onAccent else Color(0xFFFFFDF8)
+            } else colors.inkSecondary
         )
     }
 }
@@ -702,7 +942,7 @@ private fun ConfirmDialog(
                         Text(
                             text = confirmLabel,
                             style = PaperTypography.labelLarge,
-                            color = Color(0xFFFFFDF8)
+                            color = if (colors.isDark) colors.paper else Color(0xFFFFFDF8)
                         )
                     }
                 }

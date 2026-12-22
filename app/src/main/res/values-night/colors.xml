@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Native launch/window colors follow system night mode before Compose loads. -->
+    <color name="paper">#151923</color>
+    <color name="ink">#F1F0EA</color>
+</resources>

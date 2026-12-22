@@ -20,7 +20,10 @@ object Routes {
 
     fun isGlobal(route: String?) = route == GLOBAL || route?.startsWith("$GLOBAL/") == true
     const val SETTINGS = "settings"
+    const val DELETE_ACCOUNT = "delete_account"
+    const val RESTORE_VAULT = "restore_vault"
     const val HOW_TO_PLAY = "how_to_play"
+    const val PRACTICE = "guided_practice"
 
     const val PUZZLE_SHOP = "puzzle_shop"
     const val PENCIL_ITEMS = "pencil-items"

@@ -55,6 +55,12 @@ abstract class BoardRepository internal constructor(
     // after the previous game screen has left the navigation stack.
     private val access = Mutex()
 
+    internal suspend fun eraseAccount(uid: String) = access.withLock {
+        require(partitions.retired(uid))
+        store.edit { it.remove(stringPreferencesKey(uid)) }
+        Unit
+    }
+
     private class Archive(val root: JSONObject) {
         val records = mutableMapOf<String, BoardDocument>()
         init {
@@ -117,7 +123,7 @@ abstract class BoardRepository internal constructor(
                     .toList().forEach(archive::put)
                 result = Result.success(archive.block())
                 val encoded = root.toString()
-                if (encoded != prefs[key]) prefs[key] = encoded
+                if (!partitions.retired(owner) && encoded != prefs[key]) prefs[key] = encoded
             }
             checkNotNull(result).getOrThrow()
         }

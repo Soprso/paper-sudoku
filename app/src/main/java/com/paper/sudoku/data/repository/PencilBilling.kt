@@ -2,12 +2,14 @@ package com.paper.sudoku.data.repository
 
 import android.app.Activity
 import android.content.Context
+import android.util.Log
 import com.android.billingclient.api.*
+import com.paper.sudoku.BuildConfig
 import com.paper.sudoku.data.cloud.Connectivity
+import com.paper.sudoku.data.preferences.SettingsRepository
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.security.MessageDigest
 
@@ -20,48 +22,56 @@ enum class PencilPack(val product: String, val count: Int, val title: String) {
 internal fun playAccount(uid: String) = MessageDigest.getInstance("SHA-256")
     .digest("paper-sudoku:$uid".toByteArray()).joinToString("") { "%02x".format(it) }
 
-internal enum class Checkout { CANCELLED, FAILED, PENDING, VERIFY, OTHER_ACCOUNT }
+internal enum class Checkout { FAILED, PENDING, VERIFY, OTHER_ACCOUNT }
 
-internal fun checkout(code: Int, state: Int, account: String?, uid: String?): Checkout = when {
-    code == BillingClient.BillingResponseCode.USER_CANCELED -> Checkout.CANCELLED
-    code != BillingClient.BillingResponseCode.OK -> Checkout.FAILED
+private suspend inline fun attempt(block: () -> Boolean): Boolean = try {
+    block()
+} catch (e: CancellationException) {
+    throw e
+} catch (_: Exception) {
+    false
+}
+
+internal fun checkout(state: Int, account: String?, uid: String?): Checkout = when {
     uid == null || account != playAccount(uid) -> Checkout.OTHER_ACCOUNT
     state == Purchase.PurchaseState.PENDING -> Checkout.PENDING
     state == Purchase.PurchaseState.PURCHASED -> Checkout.VERIFY
     else -> Checkout.FAILED
 }
 
-internal class PurchaseFlight {
-    class Lease internal constructor(internal val token: String)
-    private val owners = mutableMapOf<String, Lease>()
+internal fun isVaultOwnershipConflict(
+    purchaseOwner: String?,
+    vaultUid: String?,
+    currentUid: String?
+): Boolean =
+    currentUid != null &&
+        vaultUid == currentUid &&
+        purchaseOwner != null &&
+        purchaseOwner != playAccount(currentUid)
 
-    @Synchronized fun acquire(token: String): Lease? =
-        if (owners.containsKey(token)) null else Lease(token).also { owners[token] = it }
-
-    @Synchronized fun release(lease: Lease) {
-        if (owners[lease.token] === lease) owners.remove(lease.token)
-    }
-}
-
-/** Callback boundary shared by production Play and deterministic local fakes.
- * A timed-out callback may arrive later; it must never complete another attempt. */
-internal class PurchaseConsumption(
-    private val start: (String, (Int) -> Unit) -> Unit,
-    private val timeoutMillis: Long = 30_000L
-) {
-    suspend fun await(token: String): Int = withTimeout(timeoutMillis) {
+/** Only the single outbox reader calls this. Each attempt has its own callback. */
+internal suspend fun PencilPurchaseDao.fulfill(
+    purchase: PencilPurchase,
+    owner: () -> String?,
+    redeem: suspend (String, String, String) -> Unit,
+    consume: (String, (Int) -> Unit) -> Unit,
+    timeoutMillis: Long = 30_000L
+): Boolean {
+    val (uid, token, product) = purchase
+    if (owner() != uid || PencilPack.entries.none { it.product == product }) return false
+    if (purchase.state == "CREDIT_PENDING") {
+        redeem(uid, product, token)
+        check(transition(uid, token, "CREDIT_PENDING", "CREDITED") == 1)
+    } else check(purchase.state == "CREDITED")
+    if (owner() != uid) return false
+    val result = withTimeoutOrNull(timeoutMillis) {
         val reply = CompletableDeferred<Int>()
-        start(token) { code -> reply.complete(code) }
+        consume(token) { reply.complete(it) }
         reply.await()
-    }
-
-    suspend fun <T> withAttempt(
-        flight: PurchaseFlight, lease: PurchaseFlight.Lease, block: suspend (Int) -> T
-    ): T = try {
-        block(await(lease.token))
-    } finally {
-        flight.release(lease)
-    }
+    } ?: return false
+    if (!consumeResult(result)) return false
+    remove(uid, token)
+    return true
 }
 
 /** One process-wide Play connection. Both updates and owned-item queries use the same fulfillment path. */
@@ -69,267 +79,341 @@ class PencilBilling(
     context: Context,
     private val inventory: PencilRepository,
     private val scope: CoroutineScope,
-    private val purchases: PencilPurchaseDao? = null
+    private val purchases: PencilPurchaseDao,
+    private val vaultSettings: SettingsRepository? = null,
+    private val vaultOwner: StateFlow<String?>? = null,
+    private val redeemVault: (suspend (String, String) -> Boolean)? = null,
+    private val recoverVault: (suspend (String, String) -> Boolean)? = null
 ) {
+    private val playPackage = context.packageName == "com.paper.sudoku"
     private val client = BillingClient.newBuilder(context)
         .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
         .enableAutoServiceReconnection()
         .setListener { result, purchases ->
-            if (result.responseCode == BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED) refresh()
-            else receive(result, purchases.orEmpty())
+            Log.d("PencilBilling", "Purchase update code=${result.responseCode}")
+            scope.launch(Dispatchers.Main.immediate) {
+                if (result.responseCode != BillingClient.BillingResponseCode.OK) showFailure(result)
+                else if (enqueue(purchases.orEmpty())) recoveryWake.trySend(Unit)
+                else refresh()
+            }
         }.build()
     private val details = mutableMapOf<String, ProductDetails>()
-    private val inFlight = PurchaseFlight()
     private val recoveryWake = Channel<Unit>(Channel.CONFLATED)
-    private val recoveryLock = Mutex()
-    private val consumption = PurchaseConsumption(start = { token, callback ->
-        client.consumeAsync(ConsumeParams.newBuilder().setPurchaseToken(token).build()) { result, _ ->
-            callback(result.responseCode)
-        }
-    })
-    private var connecting = false
+    private var checkOwned = false
+    private var catalogRequested = false
+    private var catalogGeneration = 0L
+    private var querying = false
     private var started = false
     val prices = MutableStateFlow<Map<String, String>>(emptyMap())
+    val catalogMessage = MutableStateFlow<String?>(null)
     val message = MutableStateFlow<String?>(null)
+    private val _vaultOwnershipConflict = MutableStateFlow(false)
+    val vaultOwnershipConflict: StateFlow<Boolean> = _vaultOwnershipConflict.asStateFlow()
 
-    fun start(connectivity: Connectivity? = null) {
-        if (started) return
+    fun start(connectivity: Connectivity) {
+        if (started || !playPackage) return
         started = true
+        val ownerFlow: StateFlow<String?> = vaultOwner ?: MutableStateFlow<String?>(null)
         scope.launch(Dispatchers.Main.immediate) {
-            inventory.balance.map { it?.takeIf { w -> w.shop }?.uid }.distinctUntilChanged().collect {
+            inventory.owner.collect {
                 message.value = null
-                if (it != null) {
-                    refresh()
-                    recoveryWake.trySend(Unit)
-                }
-            }
-        }
-        connectivity?.let { source ->
-            scope.launch(Dispatchers.Main.immediate) {
-                source.isOnline.collect { online ->
-                    if (online) {
-                        refresh()
-                        recoveryWake.trySend(Unit)
-                    }
-                }
+                _vaultOwnershipConflict.value = false
+                recoveryWake.trySend(Unit)
             }
         }
         scope.launch(Dispatchers.Main.immediate) {
-            var backoff = 2_000L
-            while (isActive) {
-                val uid = inventory.owner.value
-                if (uid != null && inventory.balance.value?.shop == true) {
-                    try {
-                        if (!client.isReady) refresh() else recover(uid)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        if (inventory.owner.value == uid) message.value = "Purchase recovery pending. Retrying."
+            combine(inventory.balance, ownerFlow, connectivity.isOnline) { wallet, vault, online ->
+                if (!online) null else vault ?: wallet?.takeIf { it.shop }?.uid
+            }.distinctUntilChanged().collect { if (it != null) refresh() }
+        }
+        scope.launch(Dispatchers.Main.immediate) {
+            for (wake in recoveryWake) {
+                var wait = 2_000L
+                while (isActive) {
+                    val uid = inventory.owner.value ?: break
+                    if (attempt { recover(uid) }) break
+                    if (withTimeoutOrNull(wait) { recoveryWake.receive() } != null) wait = 2_000L
+                    else wait = (wait * 2).coerceAtMost(60_000L)
+                }
+            }
+        }
+    }
+
+    private suspend fun recover(uid: String): Boolean {
+        if (!client.isReady) {
+            if (!checkOwned && purchases.pending(uid).isEmpty()) return true
+            connect()
+            return false
+        }
+        var done = true
+        if (checkOwned && (checkoutReady() || vaultOwner?.value == uid)) {
+            checkOwned = false
+            done = attempt { queryOwned(uid) }
+            if (!done) checkOwned = true
+        }
+        for (row in purchases.pending(uid)) {
+            if (inventory.owner.value != uid) break
+            val success = attempt {
+                purchases.fulfill(row, { inventory.owner.value }, { user, product, token ->
+                    inventory.redeem(user, product, token)
+                }, { token, reply ->
+                    client.consumeAsync(ConsumeParams.newBuilder().setPurchaseToken(token).build()) { result, _ ->
+                        reply(result.responseCode)
                     }
-                }
-                if (withTimeoutOrNull(backoff) { recoveryWake.receive() } != null) {
-                    backoff = 2_000L
-                } else {
-                    backoff = (backoff * 2L).coerceAtMost(60_000L)
-                }
+                })
             }
+            if (!success) done = false
+            if (inventory.owner.value == uid) message.value =
+                if (success) "Purchase complete. Fast Pencil balance updated."
+                else "Purchase pending. Retrying automatically."
+        }
+        return done
+    }
+
+    private fun checkoutReady() = inventory.balance.value?.let {
+        it.uid == inventory.owner.value && it.shop
+    } == true
+
+    // Play prices are public to the Play account. Only fulfillment needs a verified wallet.
+    fun refresh(showCatalog: Boolean = false) {
+        if (!playPackage) return
+        if (showCatalog) _vaultOwnershipConflict.value = false
+        if (checkoutReady() || vaultOwner?.value != null) {
+            checkOwned = true
+            recoveryWake.trySend(Unit)
+        }
+        if (!showCatalog) return
+        if (client.isReady) query() else {
+            catalogRequested = true
+            connect()
         }
     }
 
-    private suspend fun recover(uid: String) = recoveryLock.withLock {
-        val dao = purchases ?: return
-        dao.pending(uid).forEach { pending ->
-            if (inventory.owner.value != uid) return@forEach
-            val pack = PencilPack.entries.firstOrNull { it.product == pending.product } ?: return@forEach
-            try {
-                recoverOne(pending, uid, pack)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                if (inventory.owner.value == uid) message.value = "Purchase recovery pending. Retrying."
-            }
-        }
-    }
-
-    private suspend fun recoverOne(
-        pending: PencilPurchase, uid: String, pack: PencilPack,
-        owned: PurchaseFlight.Lease? = null
-    ): Boolean {
-        val dao = purchases ?: return false
-        if (inventory.owner.value != uid) return false
-        if (pending.state == "CREDIT_PENDING") {
-            try {
-                inventory.redeem(uid, pack.product, pending.token)
-                if (dao.transition(uid, pending.token, "CREDIT_PENDING", "CREDITED") != 1 &&
-                        dao.pending(uid).none { it.token == pending.token && it.state == "CREDITED" }) return false
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                if (inventory.owner.value == uid) message.value = "Purchase verification pending. Retry when online."
-                return false
-            }
-        }
-        if (dao.pending(uid).any { it.token == pending.token && it.state == "CREDITED" }) {
-            val lease = owned ?: inFlight.acquire(pending.token) ?: return false
-            launchConsumption(pending.copy(state = "CREDITED"), uid, pack, lease)
-            return true
-        }
-        return false
-    }
-
-    private fun launchConsumption(purchase: PencilPurchase, uid: String, pack: PencilPack,
-                                  lease: PurchaseFlight.Lease) {
-        val job = scope.launch(Dispatchers.Main.immediate) {
-            consume(purchase, uid, pack, lease)
-        }
-        // Also release when cancellation happens before the coroutine starts.
-        job.invokeOnCompletion { inFlight.release(lease) }
-    }
-
-    fun refresh() {
-        if (inventory.balance.value?.shop != true || connecting) return
-        if (client.isReady) return query()
-        connecting = true
+    private fun connect() {
+        if (client.connectionState == BillingClient.ConnectionState.CONNECTING) return
+        Log.d("PencilBilling", "Connecting state=${client.connectionState}")
         client.startConnection(object : BillingClientStateListener {
             override fun onBillingSetupFinished(result: BillingResult) {
-                connecting = false
-                if (result.responseCode == 0) {
+                Log.d("PencilBilling", "Setup code=${result.responseCode} ready=${client.isReady}")
+                if (result.responseCode == BillingClient.BillingResponseCode.OK && client.isReady) {
                     recoveryWake.trySend(Unit)
-                    query()
-                } else unavailable()
+                    if (catalogRequested) query()
+                } else clearCatalog("Cannot connect to Google Play (${result.responseCode}). Check the Play Store and retry.")
             }
             override fun onBillingServiceDisconnected() {
-                connecting = false
-                unavailable()
+                Log.w("PencilBilling", "Disconnected state=${client.connectionState}")
+                clearCatalog("Google Play disconnected. Retry to reconnect.")
+                refresh()
             }
         })
     }
 
-    private fun unavailable() {
+    private fun clearCatalog(reason: String?) {
+        catalogGeneration++
+        querying = false
+        details.clear()
         prices.value = emptyMap()
-        message.value = "Google Play is unavailable. Please retry."
+        catalogMessage.value = reason
     }
 
     private fun query() {
-        val products = PencilPack.entries.map {
+        if (querying) return
+        catalogRequested = false
+        if (!client.isReady) return clearCatalog("Google Play disconnected. Retry to reconnect.")
+        querying = true
+        val generation = ++catalogGeneration
+        catalogMessage.value = null
+        Log.d("PencilBilling", "Query INAPP state=${client.connectionState}")
+        val products = (PencilPack.entries.map {
             QueryProductDetailsParams.Product.newBuilder().setProductType(BillingClient.ProductType.INAPP)
                 .setProductId(it.product).build()
-        }
+        } + QueryProductDetailsParams.Product.newBuilder()
+            .setProductType(BillingClient.ProductType.INAPP)
+            .setProductId(CHALLENGE_VAULT_PRODUCT_ID).build())
         client.queryProductDetailsAsync(QueryProductDetailsParams.newBuilder().setProductList(products).build()) { r, data ->
             scope.launch(Dispatchers.Main.immediate) {
+                if (generation != catalogGeneration) return@launch
+                querying = false
                 details.clear()
-                if (r.responseCode != 0 || data.productDetailsList.isEmpty()) unavailable()
-                else {
-                    data.productDetailsList.forEach { details[it.productId] = it }
-                    prices.value = details.mapNotNull { (id, d) ->
-                        d.oneTimePurchaseOfferDetails?.formattedPrice?.let { id to it }
-                    }.toMap()
+                if (r.responseCode == BillingClient.BillingResponseCode.OK) {
+                    data.productDetailsList.filter { it.oneTimePurchaseOfferDetails != null }
+                        .associateByTo(details) { it.productId }
                 }
-                inventory.owner.value?.let { uid ->
-                    try { recover(uid) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { message.value = "Purchase recovery pending. Retrying." }
+                prices.value = details.mapValues { checkNotNull(it.value.oneTimePurchaseOfferDetails).formattedPrice }
+                val missingPacks = PencilPack.entries.map { it.product } - details.keys
+                val missingProducts = (PencilPack.entries.map { it.product } + CHALLENGE_VAULT_PRODUCT_ID) - details.keys
+                val unfetched = data.unfetchedProductList.associate { it.productId to it.statusCode }
+                Log.d("PencilBilling", "INAPP code=${r.responseCode} returned=${data.productDetailsList.map { it.productId }} " +
+                    "missingOrNoOffer=$missingProducts unfetched=$unfetched")
+                catalogMessage.value = when {
+                    r.responseCode != BillingClient.BillingResponseCode.OK ->
+                        "Google Play couldn't load prices (${r.responseCode}). Retry."
+                    data.productDetailsList.isEmpty() -> "Google Play returned no eligible products for this app and Play account."
+                    details.isEmpty() -> "Google Play returned no eligible purchase offers."
+                    missingPacks.isNotEmpty() -> "Some packs are unavailable for this Play account."
+                    else -> null
                 }
             }
         }
+    }
+
+    suspend fun restoreVault(uid: String): Boolean {
+        check(playPackage && BuildConfig.CHALLENGE_VAULT_PURCHASE_ENABLED && vaultOwner?.value == uid)
+        if (!client.isReady) {
+            connect()
+            withTimeout(15_000) { while (!client.isReady) delay(200) }
+        }
+        return queryOwned(uid, recovery = true)
+    }
+
+    private suspend fun queryOwned(uid: String, recovery: Boolean = false): Boolean {
+        val reply = CompletableDeferred<Pair<BillingResult, List<Purchase>>>()
         client.queryPurchasesAsync(QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.INAPP)
-            .build()) { r, purchases -> receive(r, purchases) }
+            .build()) { result, owned -> reply.complete(result to owned) }
+        val (result, owned) = withTimeoutOrNull(30_000L) { reply.await() } ?: return false
+        if (inventory.owner.value != uid) return !recovery
+        if (result.responseCode != BillingClient.BillingResponseCode.OK) return false
+        if (recovery) {
+            val vault = owned.singleOrNull { it.products.singleOrNull() == CHALLENGE_VAULT_PRODUCT_ID &&
+                it.purchaseState == Purchase.PurchaseState.PURCHASED } ?: return false
+            return enqueue(listOf(vault), recoveryUid = uid)
+        }
+        return enqueue(owned)
     }
 
     fun buy(activity: Activity, pack: PencilPack) {
         val wallet = inventory.balance.value ?: return
         if (!wallet.shop || wallet.uid != inventory.owner.value) return
-        val detail = details[pack.product] ?: return unavailable()
+        if (!client.isReady) return refresh(showCatalog = true)
+        val detail = details[pack.product] ?: return refresh(showCatalog = true)
         val item = BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(detail)
         detail.oneTimePurchaseOfferDetails?.offerToken?.takeIf { it.isNotEmpty() }?.let { item.setOfferToken(it) }
         val params = BillingFlowParams.newBuilder().setProductDetailsParamsList(listOf(item.build()))
             .setObfuscatedAccountId(playAccount(wallet.uid)).build()
         message.value = null
         val result = client.launchBillingFlow(activity, params)
-        if (result.responseCode == BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED) refresh()
-        else if (result.responseCode != 0) receive(result, emptyList())
+        Log.d("PencilBilling", "Launch product=${pack.product} code=${result.responseCode}")
+        if (result.responseCode != BillingClient.BillingResponseCode.OK) showFailure(result)
     }
 
-    private fun receive(result: BillingResult, purchases: List<Purchase>) {
-        scope.launch(Dispatchers.Main.immediate) {
-            val uid = inventory.owner.value
-            if (result.responseCode != 0) {
-                message.value = if (checkout(result.responseCode, 0, null, uid) == Checkout.CANCELLED)
-                    "Purchase cancelled." else "Purchase unavailable. Retry with Google Play."
-                return@launch
-            }
-            if (purchases.isEmpty() && uid != null) {
-                try { recover(uid) }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { message.value = "Purchase recovery pending. Retrying." }
-            }
-            for (purchase in purchases) {
-                val pack = PencilPack.entries.find { it.product == purchase.products.singleOrNull() } ?: continue
-                val token = purchase.purchaseToken
-                when (checkout(result.responseCode, purchase.purchaseState,
-                    purchase.accountIdentifiers?.obfuscatedAccountId, uid)) {
-                    Checkout.PENDING -> message.value = "Payment pending. Pencils arrive after verification."
-                    Checkout.OTHER_ACCOUNT -> message.value = "Sign in with the account that bought this pack."
-                    Checkout.VERIFY -> process(PencilPurchase(
-                        checkNotNull(uid), token, pack.product, pack.count
-                    ), uid, pack)
-                    else -> Unit
-                }
-            }
+    fun buyChallengeVault(activity: Activity) {
+        if (!BuildConfig.CHALLENGE_VAULT_PURCHASE_ENABLED) {
+            message.value = "Purchases are temporarily unavailable. Please try again later."
+            return
         }
-    }
-
-    private fun process(purchase: PencilPurchase, uid: String, pack: PencilPack) {
-        val dao = purchases
-        scope.launch(Dispatchers.Main.immediate) {
-            val lease = inFlight.acquire(purchase.token) ?: return@launch
-            var handedOff = false
-            try {
-                if (dao != null) {
-                    dao.insert(purchase)
-                    handedOff = recoverOne(purchase, uid, pack, lease)
-                } else {
-                    inventory.redeem(uid, pack.product, purchase.token)
-                    launchConsumption(purchase.copy(state = "CREDITED"), uid, pack, lease)
-                    handedOff = true
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                if (inventory.owner.value == uid) message.value = "Purchase recovery pending. Retrying."
-            } finally {
-                if (!handedOff) inFlight.release(lease)
-            }
+        val uid = vaultOwner?.value
+        val settings = vaultSettings
+        if (uid == null || settings == null) {
+            message.value = "Sign in to unlock the Challenge Vault."
+            return
         }
+        if (!client.isReady) return refresh(showCatalog = true)
+        val detail = details[CHALLENGE_VAULT_PRODUCT_ID] ?: return refresh(showCatalog = true)
+        val item = BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(detail)
+        detail.oneTimePurchaseOfferDetails?.offerToken?.takeIf { it.isNotEmpty() }?.let { item.setOfferToken(it) }
+        val params = BillingFlowParams.newBuilder()
+            .setProductDetailsParamsList(listOf(item.build()))
+            .setObfuscatedAccountId(playAccount(uid))
+            .build()
+        message.value = null
+        val result = client.launchBillingFlow(activity, params)
+        if (result.responseCode != BillingClient.BillingResponseCode.OK) showFailure(result)
     }
 
-    private suspend fun consume(
-        purchase: PencilPurchase,
-        uid: String,
-        pack: PencilPack,
-        lease: PurchaseFlight.Lease
-    ) {
-        try {
-            consumption.withAttempt(inFlight, lease) { result ->
-                if (consumeResult(result)) {
-                    purchases?.remove(uid, purchase.token)
-                    if (inventory.owner.value == uid) {
-                        message.value = "${pack.count} Fast Pencils credited."
+    private fun showFailure(result: BillingResult) {
+        if (result.responseCode == BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED) return refresh()
+        message.value = if (result.responseCode == BillingClient.BillingResponseCode.USER_CANCELED)
+            "Purchase cancelled." else "Purchase unavailable. Retry with Google Play."
+    }
+
+    private val callbackLock = kotlinx.coroutines.sync.Mutex()
+    internal suspend fun drainCallbacks() = callbackLock.withLock { Unit }
+
+    private suspend fun enqueue(owned: List<Purchase>, recoveryUid: String? = null): Boolean = callbackLock.withLock {
+        val uid = inventory.owner.value
+        if (recoveryUid != null && (uid != recoveryUid || vaultOwner?.value != uid)) return false
+        var saved = true
+        for (purchase in owned) {
+            if (inventory.owner.value != uid) return false
+            if (purchase.products.singleOrNull() == CHALLENGE_VAULT_PRODUCT_ID) {
+                if (!BuildConfig.CHALLENGE_VAULT_PURCHASE_ENABLED) {
+                    message.value = "Challenge Vault purchases require verification setup."
+                    continue
+                }
+                val vaultUid = vaultOwner?.value
+                val settings = vaultSettings
+                val purchaseOwner = purchase.accountIdentifiers?.obfuscatedAccountId
+                when {
+                    vaultUid == null || vaultUid != uid ->
+                        message.value = "Sign in with the account that bought this Vault."
+                    purchase.purchaseState == Purchase.PurchaseState.PENDING ->
+                        message.value = "Payment pending. Vault access arrives after verification."
+                    purchase.purchaseState == Purchase.PurchaseState.PURCHASED && settings != null -> {
+                    val account = vaultUid ?: continue
+                        val verified = runCatching {
+                            val verify = if (recoveryUid == null) redeemVault else recoverVault
+                            verify?.invoke(account, purchase.purchaseToken) == true
+                        }.getOrDefault(false)
+                        if (!verified) {
+                            if (isVaultOwnershipConflict(purchaseOwner, vaultUid, uid)) {
+                                _vaultOwnershipConflict.value = true
+                                message.value = "Purchase linked to another profile."
+                                if (recoveryUid != null) return false
+                                continue
+                            }
+                            saved = false
+                            message.value = "Purchase pending verification. Retrying automatically."
+                            continue
+                        }
+                        // The backend has verified permanent ownership. Persist the
+                        // account-partitioned offline cache before acknowledgement so
+                        // an interruption at either boundary remains recoverable.
+                        val persisted = runCatching {
+                            settings.grantChallengeVaultPurchaseFor(account)
+                        }.isSuccess
+                        if (!persisted) {
+                            saved = false
+                            message.value = "Purchase pending. Retrying automatically."
+                            continue
+                        }
+                        if (!purchase.isAcknowledged) {
+                            val acknowledged = withTimeoutOrNull(30_000L) {
+                                val reply = CompletableDeferred<Int>()
+                                client.acknowledgePurchase(
+                                    AcknowledgePurchaseParams.newBuilder()
+                                        .setPurchaseToken(purchase.purchaseToken).build()
+                                ) { result -> reply.complete(result.responseCode) }
+                                reply.await()
+                            } == BillingClient.BillingResponseCode.OK
+                            if (!acknowledged) {
+                                saved = false
+                                message.value = "Purchase pending. Retrying automatically."
+                                continue
+                            }
+                        }
+                        if (vaultOwner?.value == vaultUid) {
+                            _vaultOwnershipConflict.value = false
+                            message.value = "Challenge Vault unlocked."
+                        } else {
+                            saved = false
+                        }
                     }
-                } else {
-                    if (inventory.owner.value == uid) {
-                        message.value = "Credited. Retry to finish with Google Play."
-                    }
                 }
+                continue
             }
-        } catch (_: TimeoutCancellationException) {
-            // Our watchdog elapsed, not a request to cancel the worker.
-            // The deferred callback is now inert; the durable row is retried.
-            if (inventory.owner.value == uid) message.value = "Credited. Retrying Google Play confirmation."
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            if (inventory.owner.value == uid) message.value = "Credited. Retry to finish with Google Play."
+            val pack = PencilPack.entries.find { it.product == purchase.products.singleOrNull() } ?: continue
+            when (checkout(purchase.purchaseState,
+                purchase.accountIdentifiers?.obfuscatedAccountId, uid)) {
+                Checkout.PENDING -> message.value = "Payment pending. Pencils arrive after verification."
+                Checkout.OTHER_ACCOUNT -> message.value = "Sign in with the account that bought this pack."
+                Checkout.VERIFY -> {
+                    val row = PencilPurchase(checkNotNull(uid), purchase.purchaseToken, pack.product, pack.count)
+                    // INSERT IGNORE never resets a previously credited token.
+                    if (!attempt { purchases.insert(row); true }) saved = false
+                }
+                else -> Unit
+            }
         }
+        saved
     }
 }

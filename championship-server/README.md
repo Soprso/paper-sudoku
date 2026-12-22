@@ -8,6 +8,50 @@ rollout](../CHAMPIONSHIP.md). **Starting the real application can write papers
 and settle overdue events.** Only run it against an explicitly approved project.
 The automated tests use no credentials, external database, Android device or server account.
 
+## Development milestone status
+
+**LOCAL IMPLEMENTATION VALIDATED — PRODUCTION DEPLOYMENT DEFERRED**
+
+On 2026-12-20, the local milestone completed with 82 passing tests:
+
+* 13 championship domain tests
+* 50 championship-server tests
+* 14 Android championship client tests
+* 5 Firestore rules emulator tests
+
+The complete two-week local rehearsal also passed:
+
+```sh
+./gradlew --offline --no-daemon -p championship-server \
+  rehearseChampionship --console=plain
+```
+
+Run it only after starting the local Firestore emulator with the documented
+demo project:
+
+```sh
+firebase emulators:start --only firestore --project demo-paper-sudoku
+```
+
+The rehearsal uses synthetic identities, controlled time and a disposable
+`championshipRehearsals/test-<UUID>` subtree. It does not contact Firebase
+projects, use production credentials or issue real rewards. It covers two event
+weeks, including preparation, four-round participation, drafts, restart and
+receipt recovery, incorrect and duplicate submissions, withdrawal, validation,
+ranking, publication, credits, medals, settlement retry and next-event
+preparation.
+
+Docker validation remains pending because the current user cannot access the
+local Docker socket. Physical Android validation, measured server resource
+requirements and measured 100-participant capacity also remain outstanding.
+The accepted client-supplied timezone remains a future fairness issue; valid
+extreme zones can change the registration deadline by approximately 26 hours.
+No competition rule was changed.
+
+Render Free or another sleeping/free host is not considered suitable for an
+active timed competition. Until a reliable zero-cost always-on deployment is
+established, official production participation must remain disabled.
+
 ## Build and separation
 
 From the repository root with Java 21:

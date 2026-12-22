@@ -1,9 +1,5 @@
 package com.paper.sudoku.data.repository
 
-import com.paper.sudoku.BuildConfig
-import com.paper.sudoku.data.auth.GoogleAuthRepository
-import com.paper.sudoku.data.championship.ChampionshipApiClient
-import com.paper.sudoku.data.championship.FirebaseContestIdentity
 import com.paper.sudoku.data.cloud.Connectivity
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -38,19 +34,11 @@ class PencilRepository internal constructor(
     private val journal: PencilDao,
     override val owner: StateFlow<String?>,
     private val scope: CoroutineScope,
-    private val api: ChampionshipApiClient?,
+    private val api: (suspend (String, String, JSONObject) -> JSONObject)?,
     private val numberedApplied: suspend (PencilOperation) -> Boolean = { false }
 ) : PencilInventory {
-    constructor(dao: PencilDao, auth: GoogleAuthRepository, scope: CoroutineScope,
-                numberedApplied: suspend (PencilOperation) -> Boolean) : this(
-        dao, auth.currentAccount.map { it?.uid }
-            .stateIn(scope, SharingStarted.Eagerly, auth.currentAccount.value?.uid),
-        scope, BuildConfig.PENCIL_ORIGIN.takeIf { it.isNotEmpty() }?.let {
-            ChampionshipApiClient(it, FirebaseContestIdentity(auth))
-        }, numberedApplied
-    )
-
     private val lock = Mutex()
+    internal suspend fun drain() = lock.withLock { Unit }
     private val requests = Channel<Unit>(Channel.CONFLATED)
     private val current = MutableStateFlow<PencilBalance?>(null)
     private val status = MutableStateFlow<PencilProgress?>(null)
@@ -97,7 +85,7 @@ class PencilRepository internal constructor(
 
     private suspend fun request(uid: String, path: String = "", body: JSONObject = JSONObject()): JSONObject {
         check(owner.value == uid)
-        val json = checkNotNull(api).request("/pencils$path", uid, "POST", body).json
+        val json = checkNotNull(api)(uid, "/pencils$path", body)
         val result = PencilBalance(uid, json.getLong("free"), json.getLong("paid"), json.getLong("revision"),
             json.getBoolean("busy"), json.getBoolean("shop"), json.getString("delivery"),
             json.optLong("paidDebt", 0L))

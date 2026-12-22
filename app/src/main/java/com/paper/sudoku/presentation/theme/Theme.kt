@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
@@ -18,14 +20,48 @@ import com.paper.sudoku.domain.model.AppFont
 @Composable
 fun PaperSudokuTheme(
     themeMode: ThemeMode,
-    fontStyle: AppFont = AppFont.PATRICK_HAND,
+    fontStyle: AppFont = AppFont.MANROPE,
     content: @Composable () -> Unit
 ) {
-    val colors = LightPaperColors
+    val dark = themeMode.usesDarkColors(isSystemInDarkTheme())
+    val colors = if (dark) DarkPaperColors else LightPaperColors
     val family = fontStyle.fontFamily()
     val opticalScale = remember(fontStyle) { OpticalScale.forFont(fontStyle) }
     val typography = remember(fontStyle) { paperTypography(fontStyle) }
-    val scheme = lightColorScheme(
+    val scheme = if (dark) darkColorScheme(
+        primary = colors.accent,
+        onPrimary = colors.onAccent,
+        primaryContainer = colors.accentSoft,
+        onPrimaryContainer = colors.ink,
+        secondary = colors.hint,
+        onSecondary = colors.paper,
+        secondaryContainer = colors.hintWash,
+        onSecondaryContainer = colors.ink,
+        tertiary = colors.pinkAccent,
+        onTertiary = colors.paper,
+        tertiaryContainer = colors.pinkAccentSoft,
+        onTertiaryContainer = colors.ink,
+        background = colors.paper,
+        onBackground = colors.ink,
+        surface = colors.paperElevated,
+        onSurface = colors.ink,
+        surfaceVariant = colors.paperSecondary,
+        onSurfaceVariant = colors.inkSecondary,
+        surfaceDim = colors.paper,
+        surfaceBright = colors.surfaceRaised,
+        surfaceContainerLowest = colors.paper,
+        surfaceContainerLow = colors.paperSecondary,
+        surfaceContainer = colors.paperElevated,
+        surfaceContainerHigh = colors.surfaceRaised,
+        surfaceContainerHighest = colors.border,
+        outline = colors.outerLine,
+        outlineVariant = colors.border,
+        error = colors.error,
+        onError = colors.paper,
+        errorContainer = colors.errorWash,
+        onErrorContainer = colors.ink,
+        surfaceTint = colors.accent
+    ) else lightColorScheme(
         primary = colors.accent,
         onPrimary = colors.paperElevated,
         primaryContainer = colors.accentSoft,
@@ -52,16 +88,16 @@ fun PaperSudokuTheme(
             window.statusBarColor = colors.paper.toArgb()
             window.navigationBarColor = colors.paper.toArgb()
             WindowCompat.getInsetsController(window, view).apply {
-                isAppearanceLightStatusBars = true
-                isAppearanceLightNavigationBars = true
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
             }
         }
     }
 
     CompositionLocalProvider(
         LocalSudokuColors provides colors,
-        LocalDifficultyColors provides LightDifficultyColors,
-        LocalStatsPalette provides LightStatsPalette,
+        LocalDifficultyColors provides if (dark) DarkDifficultyColors else LightDifficultyColors,
+        LocalStatsPalette provides if (dark) DarkStatsPalette else LightStatsPalette,
         LocalAppFontFamily provides family,
         LocalOpticalScale provides opticalScale
     ) {

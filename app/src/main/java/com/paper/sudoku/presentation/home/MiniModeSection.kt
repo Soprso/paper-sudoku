@@ -161,7 +161,8 @@ private fun NumberedModeCard(
  * It lives in the empty space to the right of the 48dp illustration. */
 @Composable
 private fun NewRibbon(modifier: Modifier) {
-    val tint = LocalSudokuColors.current.sageAccent
+    val colors = LocalSudokuColors.current
+    val tint = colors.sageAccent
     Box(modifier.size(68.dp)) {
         Box(
             Modifier.align(Alignment.TopEnd).offset(x = 23.dp, y = 17.dp)
@@ -170,7 +171,7 @@ private fun NewRibbon(modifier: Modifier) {
                 .background(tint),
             contentAlignment = Alignment.Center
         ) {
-            Text("NEW", color = Color.White,
+            Text("NEW", color = if (colors.isDark) colors.paper else Color.White,
                 style = PaperTypography.labelSmall.copy(fontWeight = FontWeight.Bold))
         }
     }

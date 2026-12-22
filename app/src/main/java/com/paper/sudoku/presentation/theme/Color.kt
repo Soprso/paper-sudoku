@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import com.paper.sudoku.domain.model.Difficulty
 
 @Immutable
@@ -42,7 +43,12 @@ data class SudokuColors(
     val sageAccentSoft: Color,
     /** Soft sage green background for completion animation highlights. */
     val completionHighlight: Color
-)
+) {
+    val isDark: Boolean get() = paper.luminance() < 0.5f
+    /** Bright Midnight accents need dark ink, not white labels. */
+    val onAccent: Color get() = if (isDark) paper else Color(0xFFFDFBF6)
+    val surfaceRaised: Color get() = if (isDark) Color(0xFF293347) else paperElevated
+}
 
 val LightPaperColors = SudokuColors(
     paper = Color(0xFFFAF7EF),
@@ -79,37 +85,37 @@ val LightPaperColors = SudokuColors(
 )
 
 val DarkPaperColors = SudokuColors(
-    paper = Color(0xFF1B2028),
-    paperSecondary = Color(0xFF242A33),
-    paperElevated = Color(0xFF20262F),
-    gridBackground = Color(0xFF20262F),
-    ink = Color(0xFFEDE7DA),
-    inkSecondary = Color(0xFF9CA6B3),
-    inkFaint = Color(0xFF69727D),
-    fixedClue = Color(0xFFF2EBDD),
-    userNumber = Color(0xFF82B7F2),
-    selectedCell = Color(0xFF3A2E3A),
-    relatedCell = Color(0xFF252C36),
-    matchingCell = Color(0xFF304C6B),
-    matchingNumberCell = Color(0xFF3B5544),
-    correct = Color(0xFF6BC7A0),
-    error = Color(0xFFE98B8B),
-    errorWash = Color(0xFF4A2D31),
-    hint = Color(0xFFE8B25E),
-    hintWash = Color(0xFF463A26),
-    pencil = Color(0xFF9FB0C4),
-    lineThin = Color(0xFF39414B),
-    lineThick = Color(0xFF59636F),
-    outerLine = Color(0xFF7A8592),
-    border = Color(0xFF343C46),
+    paper = Color(0xFF151923),
+    paperSecondary = Color(0xFF1B2130),
+    paperElevated = Color(0xFF222A3A),
+    gridBackground = Color(0xFF202838),
+    ink = Color(0xFFF1F0EA),
+    inkSecondary = Color(0xFFB2BAC8),
+    inkFaint = Color(0xFF9CA6B7),
+    fixedClue = Color(0xFFAFC4E5),
+    userNumber = Color(0xFFF2F0E8),
+    selectedCell = Color(0xFF354C70),
+    relatedCell = Color(0xFF2D3A50),
+    matchingCell = Color(0xFF3B4666),
+    matchingNumberCell = Color(0xFF3B4666),
+    correct = Color(0xFF86B99F),
+    error = Color(0xFFE58B8B),
+    errorWash = Color(0xFF442F3A),
+    hint = Color(0xFFD6B875),
+    hintWash = Color(0xFF393529),
+    pencil = Color(0xFFB8C2D3),
+    lineThin = Color(0xFF465268),
+    lineThick = Color(0xFF75839A),
+    outerLine = Color(0xFF8996AA),
+    border = Color(0xFF343E50),
     shadow = Color(0x33000000),
-    accent = Color(0xFF82B7F2),
-    accentSoft = Color(0xFF26384D),
-    pinkAccent = Color(0xFFE8A5C8),
-    pinkAccentSoft = Color(0xFF3A2E3A),
-    sageAccent = Color(0xFFA8D5A8),
-    sageAccentSoft = Color(0xFF2A3A2A),
-    completionHighlight = Color(0xFF3A5A3A)
+    accent = Color(0xFF83AEEA),
+    accentSoft = Color(0xFF293C59),
+    pinkAccent = Color(0xFFB8A4DE),
+    pinkAccentSoft = Color(0xFF354C70),
+    sageAccent = Color(0xFF86B99F),
+    sageAccentSoft = Color(0xFF273B35),
+    completionHighlight = Color(0xFF334E43)
 )
 
 val LocalSudokuColors = staticCompositionLocalOf { LightPaperColors }
@@ -128,10 +134,10 @@ val LightDifficultyColors: Map<Difficulty, Color> = mapOf(
 )
 
 val DarkDifficultyColors: Map<Difficulty, Color> = mapOf(
-    Difficulty.EASY to Color(0xFF6BC7A0),
-    Difficulty.MEDIUM to Color(0xFFE8B25E),
-    Difficulty.HARD to Color(0xFFE98B8B),
-    Difficulty.DIABOLICAL to Color(0xFFEDE7DA)
+    Difficulty.EASY to Color(0xFF86B99F),
+    Difficulty.MEDIUM to Color(0xFFE8B77C),
+    Difficulty.HARD to Color(0xFFDE9292),
+    Difficulty.DIABOLICAL to Color(0xFFF1F0EA)
 )
 
 val LocalDifficultyColors =

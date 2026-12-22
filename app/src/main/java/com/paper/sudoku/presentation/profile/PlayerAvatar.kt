@@ -128,6 +128,9 @@ private fun LocalAvatar(option: AvatarOption, modifier: Modifier) {
 }
 
 private val AvatarImageCache = LruCache<String, ImageBitmap>(8)
+internal fun forgetAvatar(url: String?) {
+    url?.let { AvatarImageCache.remove(it) }
+}
 
 private fun loadAvatarBitmap(url: String): ImageBitmap? = runCatching {
     val connection = (URL(url).openConnection() as HttpURLConnection).apply {

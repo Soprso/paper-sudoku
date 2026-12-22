@@ -73,10 +73,7 @@ private val PaperClassic = ShopTheme(
     margin = Color(0xFFE8A5C8)
 )
 
-/**
- * The Themes tab. Only Paper Classic is shown because it is the only theme the
- * board actually supports today; the card is marked as the active paper.
- */
+/** Preview the active appearance without introducing a separate theme selector. */
 @Composable
 internal fun ThemeGallery(
     state: LazyListState,
@@ -110,7 +107,17 @@ internal fun ThemeGallery(
 
         item {
             ThemeCard(
-                theme = PaperClassic,
+                theme = if (colors.isDark) PaperClassic.copy(
+                    name = "Midnight Paper",
+                    description = "Layered navy paper, soft blue ink and quiet lavender accents.",
+                    paper = colors.paper,
+                    board = colors.gridBackground,
+                    thinLine = colors.lineThin,
+                    thickLine = colors.lineThick,
+                    ink = colors.fixedClue,
+                    accent = colors.accent,
+                    margin = colors.pinkAccent
+                ) else PaperClassic,
                 modifier = Modifier.fillMaxWidth()
             )
         }

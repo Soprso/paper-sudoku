@@ -62,6 +62,27 @@ class SettingsPartitionIsolationTest {
     }
 
     @Test
+    fun `deleted owner cannot be recreated by a late Vault callback`() = runBlocking {
+        repository.setPlayerName("Guest")
+        state.activate("uid_other")
+        repository.setPlayerName("Other")
+        state.activate("uid")
+        repository.beginGuestClaim("uid")
+        repository.setPlayerName("Deleted")
+        repository.grantChallengeVaultPurchaseFor("uid")
+        state.retire("uid")
+        repository.eraseAccount("uid")
+        repository.grantChallengeVaultPurchaseFor("uid")
+        state.activate("uid")
+        assertEquals("Guest", repository.playerProfile.first().name)
+        assertFalse(dataStore.data.first().asMap().keys.any { PartitionIds.ownerOfKey(it.name) == "uid" &&
+            !it.name.startsWith("p_uid_other_") })
+        assertNull(repository.beginGuestClaim("another"))
+        state.activate("uid_other")
+        assertEquals("Other", repository.playerProfile.first().name)
+    }
+
+    @Test
     fun `settings and avatars are isolated per account`() = runBlocking {
         state.activate("uid-a")
         repository.setPlayerName("Ada")

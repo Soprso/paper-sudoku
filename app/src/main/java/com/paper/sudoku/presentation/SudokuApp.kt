@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,6 +75,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.paper.sudoku.R
 import com.paper.sudoku.SudokuApplication
+import com.paper.sudoku.BuildConfig
 import com.paper.sudoku.domain.model.AppSettings
 import com.paper.sudoku.domain.model.Difficulty
 import com.paper.sudoku.domain.model.GameMode
@@ -91,10 +93,13 @@ import com.paper.sudoku.presentation.profile.ProfileScreen
 import com.paper.sudoku.presentation.profile.ProfileViewModel
 import com.paper.sudoku.presentation.settings.HowToPlayScreen
 import com.paper.sudoku.presentation.settings.SettingsScreen
+import com.paper.sudoku.presentation.settings.AccountScreen
+import com.paper.sudoku.data.auth.DeletionState
 import com.paper.sudoku.presentation.settings.SettingsViewModel
 import com.paper.sudoku.presentation.shop.PuzzleCollectionScreen
 import com.paper.sudoku.presentation.shop.PuzzleShopScreen
 import com.paper.sudoku.presentation.shop.PuzzleShopViewModel
+import com.paper.sudoku.data.repository.CHALLENGE_VAULT_PRODUCT_ID
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.PaperTypography
@@ -105,13 +110,26 @@ import com.paper.sudoku.presentation.components.QuietActionButton
 import com.paper.sudoku.util.rememberFeedbackController
 
 @Composable
-fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
+fun SudokuApp(
+    app: SudokuApplication,
+    showLaunchAnimation: Boolean = false,
+    notificationRoute: String? = null,
+    onNotificationRouteConsumed: () -> Unit = {}
+) {
+    val deletion by app.deletion.state.collectAsStateWithLifecycle()
+    if (deletion != DeletionState.IDLE) {
+        AccountScreen(app, deletion = deletion)
+        return
+    }
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val colors = LocalSudokuColors.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val account by app.authRepository.currentAccount.collectAsStateWithLifecycle()
+    var showGlobalSignInPrompt by remember { mutableStateOf(false) }
+    var globalSignInInProgress by remember { mutableStateOf(false) }
     suspend fun signInForPencils(): Boolean {
         app.cloudSync.onSignInStarted()
         return app.authRepository.signIn(context).onFailure {
@@ -131,10 +149,10 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
         coroutineScope.launch {
             if (granted) {
                 app.settingsRepository.setRemindersEnabled(true)
-                app.reminderScheduler.reschedule()
+                app.reminderScheduler.reschedule("onboarding permission granted")
             } else {
                 app.settingsRepository.setRemindersEnabled(false)
-                app.reminderScheduler.cancel()
+                app.reminderScheduler.cancel("onboarding permission denied")
             }
         }
     }
@@ -170,6 +188,10 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
         currentRoute == Routes.SETTINGS
 
     fun navigateToTab(route: String) {
+        if (route == Routes.GLOBAL && account == null) {
+            showGlobalSignInPrompt = true
+            return
+        }
         if (route == Routes.GLOBAL && Routes.isGlobal(currentRoute)) {
             navController.popBackStack(Routes.GLOBAL, inclusive = false)
             return
@@ -184,20 +206,41 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
     val puzzleShopViewModel: PuzzleShopViewModel =
         viewModel(factory = PuzzleShopViewModel.factory(app))
     val puzzleShopState by puzzleShopViewModel.state.collectAsStateWithLifecycle()
+    val billingPrices by app.billing.prices.collectAsStateWithLifecycle()
+    val billingCatalogMessage by app.billing.catalogMessage.collectAsStateWithLifecycle()
+    val billingMessage by app.billing.message.collectAsStateWithLifecycle()
+    val vaultOwnershipConflict by app.billing.vaultOwnershipConflict.collectAsStateWithLifecycle()
     // Reload permanent Shop progress whenever the Shop or collection is opened
     // (including returning from a completed challenge).
     LaunchedEffect(currentRoute) {
         if (currentRoute == Routes.PUZZLE_SHOP || currentRoute == Routes.PUZZLE_COLLECTION) {
             puzzleShopViewModel.refresh()
         }
+        if (currentRoute == Routes.PUZZLE_COLLECTION) {
+            app.billing.refresh(showCatalog = true)
+        }
     }
 
-    val backgroundPainter = painterResource(id = R.drawable.background)
+    // The CompositionLocal already reflects the effective Light/Dark/System
+    // choice from PaperSudokuTheme, so this follows both explicit preference
+    // and the system setting without duplicating theme detection here.
+    val backgroundPainter = painterResource(
+        id = if (colors.isDark) R.drawable.paper_background_dark else R.drawable.background
+    )
     var launchVisible by remember(showLaunchAnimation) {
         mutableStateOf(showLaunchAnimation)
     }
     var homeReady by remember(showLaunchAnimation) {
         mutableStateOf(!showLaunchAnimation)
+    }
+    LaunchedEffect(notificationRoute) {
+        if (!notificationRoute.isNullOrBlank()) {
+            // A notification may deep-link before Home composes, so do not
+            // leave the launch overlay waiting for Home's loading callback.
+            homeReady = true
+            navController.navigate(notificationRoute) { launchSingleTop = true }
+            onNotificationRouteConsumed()
+        }
     }
 
     Box(
@@ -245,6 +288,7 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
                         onResume = { viewModel.refresh() }
                     )
                     HomeScreen(
+                        onPractice = { navController.navigate(Routes.PRACTICE) { launchSingleTop = true } },
                         hexHistory = hexHistory,
                         onChooseHexBoard = { board ->
                             hexHistory?.let { history ->
@@ -330,7 +374,12 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
                         onRetrySync = viewModel::retrySync,
                         onImportGuestProgress = viewModel::importGuestProgress,
                         onKeepGuestSeparate = viewModel::keepGuestSeparate,
-                        onDismissGuestClaimNotice = viewModel::dismissGuestClaimNotice
+                        onDismissGuestClaimNotice = viewModel::dismissGuestClaimNotice,
+                        onOpenChallengeVault = {
+                            navController.navigate(Routes.PUZZLE_SHOP) {
+                                launchSingleTop = true
+                            }
+                        }
                     )
                 }
 
@@ -357,11 +406,21 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
                     }
                 }
 
+                for (route in listOf(Routes.DELETE_ACCOUNT, Routes.RESTORE_VAULT)) {
+                    composable(route) {
+                        val owner = remember { account?.uid }
+                        if (owner == null || owner != account?.uid) {
+                            LaunchedEffect(Unit) { navController.popBackStack() }
+                        } else AccountScreen(app, owner = owner, restore = route == Routes.RESTORE_VAULT,
+                            back = { navController.popBackStack() })
+                    }
+                }
                 composable(Routes.SETTINGS) {
                     val viewModel: SettingsViewModel = viewModel(factory = SettingsViewModel.factory(app))
                     val openedFromGame =
                         navController.previousBackStackEntry?.destination?.route == Routes.GAME_PATTERN
                     SettingsScreen(
+                        signedIn = account != null,
                         modifier = Modifier.padding(innerPadding),
                         viewModel = viewModel,
                         onBackToGame = if (openedFromGame) {
@@ -378,7 +437,15 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
                         modifier = Modifier.padding(innerPadding), settings = settings, state = puzzleShopState,
                         items = { com.paper.sudoku.presentation.shop.PencilItems(app, true,
                             { coroutineScope.launch { signInForPencils() } }, { navController.popBackStack() }) },
-                        onOpenCollection = { navController.navigate(Routes.PUZZLE_COLLECTION) }
+                        onOpenCollection = { navController.navigate(Routes.PUZZLE_COLLECTION) },
+                        vaultPrice = billingPrices[CHALLENGE_VAULT_PRODUCT_ID],
+                        purchaseMessage = billingCatalogMessage ?: billingMessage,
+                        purchaseEnabled = BuildConfig.CHALLENGE_VAULT_PURCHASE_ENABLED,
+                        ownershipConflict = vaultOwnershipConflict,
+                        onBuyVault = {
+                            (context as? android.app.Activity)?.let { app.billing.buyChallengeVault(it) }
+                        },
+                        onRestoreVault = { app.billing.refresh(showCatalog = true) }
                     )
                 }
                 composable(Routes.PUZZLE_SHOP) {
@@ -392,7 +459,15 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
                             navController.navigate(Routes.PUZZLE_COLLECTION) {
                                 launchSingleTop = true
                             }
-                        }
+                        },
+                        vaultPrice = billingPrices[CHALLENGE_VAULT_PRODUCT_ID],
+                        purchaseMessage = billingCatalogMessage ?: billingMessage,
+                        purchaseEnabled = BuildConfig.CHALLENGE_VAULT_PURCHASE_ENABLED,
+                        ownershipConflict = vaultOwnershipConflict,
+                        onBuyVault = {
+                            (context as? android.app.Activity)?.let { app.billing.buyChallengeVault(it) }
+                        },
+                        onRestoreVault = { app.billing.refresh(showCatalog = true) }
                     )
                 }
 
@@ -402,6 +477,15 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
                         settings = settings,
                         state = puzzleShopState,
                         onBack = { navController.popBackStack() },
+                        vaultPurchased = puzzleShopState.vaultPurchased,
+                        vaultPrice = billingPrices[CHALLENGE_VAULT_PRODUCT_ID],
+                        purchaseMessage = billingCatalogMessage ?: billingMessage,
+                        purchaseEnabled = BuildConfig.CHALLENGE_VAULT_PURCHASE_ENABLED,
+                        ownershipConflict = vaultOwnershipConflict,
+                        onBuyVault = {
+                            (context as? android.app.Activity)?.let { app.billing.buyChallengeVault(it) }
+                        },
+                        onRestoreVault = { app.billing.refresh(showCatalog = true) },
                         onOpenPuzzle = { puzzle, replay ->
                             navController.navigate(
                                 Routes.game(
@@ -412,6 +496,38 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
                                 )
                             ) {
                                 launchSingleTop = true
+                            }
+                        }
+                    )
+                }
+
+                composable(Routes.PRACTICE) { entry ->
+                    val scope = rememberCoroutineScope()
+                    var opening by remember { mutableStateOf(false) }
+                    var failed by remember { mutableStateOf(false) }
+                    com.paper.sudoku.presentation.practice.PracticeScreen(
+                        modifier = Modifier.padding(innerPadding),
+                        settings = settings,
+                        onExit = { navController.popBackStack() },
+                        opening = opening,
+                        failed = failed,
+                        onEasy = {
+                            // Resolve Home's resume-first choice only after explicitly leaving practice.
+                            if (!opening) scope.launch {
+                                opening = true
+                                failed = false
+                                val easy = Difficulty.EASY
+                                val route = runCatching {
+                                    val active = app.gameRepository.getActiveSessionByDifficulty(easy)
+                                    val mode = active?.let { GameMode.fromStorage(it.mode) } ?: GameMode.LEVEL
+                                    val level = active?.level ?: app.statisticsRepository.levelProgress(easy).currentLevel
+                                    Routes.game(mode, easy, level, replay = mode == GameMode.REPLAY)
+                                }.getOrNull()
+                                opening = false
+                                if (route == null) failed = true
+                                else if (navController.currentBackStackEntry == entry) {
+                                    navController.navigate(route) { popUpTo(Routes.HOME) }
+                                }
                             }
                         }
                     )
@@ -538,7 +654,7 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
             appReady = homeReady,
             onDismiss = { launchVisible = false }
         )
-        if (showNotificationIntro && !permissionRequestStarted) {
+        if (showNotificationIntro && !permissionRequestStarted && currentRoute != Routes.PRACTICE) {
             NotificationIntroduction(
                 onEnable = {
                     showNotificationIntro = false
@@ -548,6 +664,18 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
                     }
                     if (Build.VERSION.SDK_INT >= 33) {
                         permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        coroutineScope.launch {
+                            if (app.reminderNotificationManager.status() ==
+                                com.paper.sudoku.data.retention.ReminderNotificationStatus.AVAILABLE
+                            ) {
+                                app.settingsRepository.setRemindersEnabled(true)
+                                app.reminderScheduler.reschedule("onboarding enabled")
+                            } else {
+                                app.settingsRepository.setRemindersEnabled(false)
+                            }
+                            permissionRequestStarted = false
+                        }
                     }
                 },
                 onLater = {
@@ -555,8 +683,26 @@ fun SudokuApp(app: SudokuApplication, showLaunchAnimation: Boolean = false) {
                     coroutineScope.launch {
                         app.settingsRepository.completeNotificationOnboarding()
                         app.settingsRepository.setRemindersEnabled(false)
+                        app.reminderScheduler.cancel("onboarding declined")
                     }
                 }
+            )
+        }
+        if (showGlobalSignInPrompt) {
+            GlobalSignInPrompt(
+                signingIn = globalSignInInProgress,
+                onContinue = {
+                    if (!globalSignInInProgress) {
+                        globalSignInInProgress = true
+                        coroutineScope.launch {
+                            val signedIn = signInForPencils()
+                            globalSignInInProgress = false
+                            showGlobalSignInPrompt = false
+                            if (signedIn) navigateToTab(Routes.GLOBAL)
+                        }
+                    }
+                },
+                onDismiss = { if (!globalSignInInProgress) showGlobalSignInPrompt = false }
             )
         }
     }
@@ -595,6 +741,50 @@ private fun NotificationIntroduction(
                 QuietActionButton(
                     text = "Maybe Later",
                     onClick = onLater,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlobalSignInPrompt(
+    signingIn: Boolean,
+    onContinue: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalSudokuColors.current
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = colors.paper,
+            tonalElevation = 6.dp
+        ) {
+            Column(Modifier.padding(24.dp)) {
+                Text(
+                    "Join the Global community 🌍",
+                    style = PaperTypography.headlineMedium,
+                    color = colors.ink
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Sign in with Google to view leaderboards and take part in Global features.",
+                    style = PaperTypography.bodyMedium,
+                    color = colors.inkSecondary
+                )
+                Spacer(Modifier.height(20.dp))
+                PrimaryActionButton(
+                    text = if (signingIn) "Signing in…" else "Continue with Google",
+                    onClick = onContinue,
+                    enabled = !signingIn,
+                    leadingIcon = ImageVector.vectorResource(R.drawable.ic_google_g),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                QuietActionButton(
+                    text = "Not now",
+                    onClick = onDismiss,
+                    enabled = !signingIn,
                     modifier = Modifier.fillMaxWidth()
                 )
             }

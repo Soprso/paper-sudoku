@@ -256,9 +256,9 @@ fun PrimaryActionButton(
         shape = RoundedCornerShape(16.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = colors.accent,
-            contentColor = Color(0xFFFDFBF6),
+            contentColor = colors.onAccent,
             disabledContainerColor = colors.inkFaint.copy(alpha = 0.25f),
-            disabledContentColor = colors.paper
+            disabledContentColor = if (colors.isDark) colors.inkFaint else colors.paper
         ),
         contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp)
     ) {

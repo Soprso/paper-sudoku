@@ -12,8 +12,8 @@ class ReminderFrequencyTest {
 
     @Test
     fun frequenciesHaveTheAdvertisedStages() {
-        assertEquals(1, ReminderFrequency.GENTLE.delaysMillis.size)
-        assertEquals(2, ReminderFrequency.BALANCED.delaysMillis.size)
+        assertEquals(2, ReminderFrequency.GENTLE.delaysMillis.size)
+        assertEquals(3, ReminderFrequency.BALANCED.delaysMillis.size)
         assertEquals(2, ReminderFrequency.OCCASIONAL.delaysMillis.size)
     }
 }

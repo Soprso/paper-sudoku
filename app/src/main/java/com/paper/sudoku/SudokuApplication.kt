@@ -5,6 +5,8 @@ import android.os.Build
 import android.util.Log
 import com.google.android.gms.ads.MobileAds
 import com.paper.sudoku.data.auth.GoogleAuthRepository
+import com.paper.sudoku.data.championship.ChampionshipApiClient
+import com.paper.sudoku.data.championship.FirebaseContestIdentity
 import com.paper.sudoku.data.cloud.CloudSyncCoordinator
 import com.paper.sudoku.data.cloud.CloudSyncRepository
 import com.paper.sudoku.data.cloud.ConnectivityMonitor
@@ -15,7 +17,9 @@ import com.paper.sudoku.data.partition.PartitionState
 import com.paper.sudoku.data.preferences.SettingsRepository
 import com.paper.sudoku.data.preferences.sudokuSettingsDataStore
 import com.paper.sudoku.data.retention.GameplayActivityTracker
+import com.paper.sudoku.data.retention.ReminderNotificationManager
 import com.paper.sudoku.data.retention.ReminderScheduler
+import com.paper.sudoku.data.retention.EngagementCoordinator
 import com.paper.sudoku.data.repository.AchievementsRepository
 import com.paper.sudoku.data.repository.GameRepository
 import com.paper.sudoku.data.repository.PencilRepository
@@ -29,6 +33,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONObject
 
 class SudokuApplication : Application() {
 
@@ -36,6 +47,12 @@ class SudokuApplication : Application() {
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val reminderScheduler: ReminderScheduler by lazy {
         ReminderScheduler(this, settingsRepository)
+    }
+    val reminderNotificationManager: ReminderNotificationManager by lazy {
+        ReminderNotificationManager(this)
+    }
+    val engagementCoordinator: EngagementCoordinator by lazy {
+        EngagementCoordinator(settingsRepository, gameRepository, statisticsRepository)
     }
     val gameplayActivityTracker: GameplayActivityTracker by lazy {
         GameplayActivityTracker(settingsRepository, reminderScheduler, applicationScope)
@@ -46,13 +63,23 @@ class SudokuApplication : Application() {
      * UID) repositories read and write. It starts not-ready so no repository
      * can observe account data before the one-time ownership migration ends.
      */
-    private val partitionState = PartitionState(
+    internal val partitionState = PartitionState(
         initialOwner = PartitionIds.GUEST,
         initiallyReady = false
     )
 
+    internal fun configureFirestore() {
+        // Room / DataStore own offline state. Do not persist a second multi-user write queue.
+        val db = com.google.firebase.firestore.FirebaseFirestore.getInstance()
+        db.firestoreSettings = com.google.firebase.firestore.FirebaseFirestoreSettings.Builder()
+            .setLocalCacheSettings(com.google.firebase.firestore.MemoryCacheSettings.newBuilder().build())
+            .build()
+    }
+
     override fun onCreate() {
         super.onCreate()
+        if (!Build.FINGERPRINT.contains("robolectric")) configureFirestore()
+        reminderNotificationManager.ensureChannel()
         // Mobile Ads is initialised exactly once per process, before the first
         // rewarded ad is loaded. Robolectric skips it because unit tests never
         // exercise the real SDK or any ad traffic.
@@ -81,9 +108,10 @@ class SudokuApplication : Application() {
             // Robolectric has no Firebase project, so unit tests skip the
             // listeners while still exercising the same coordinator with fakes.
             if (!Build.FINGERPRINT.contains("robolectric")) {
-                cloudSync.start()
+                deletion.resume()
                 pencils.start(connectivityMonitor)
-                    billing.start(connectivityMonitor)
+                billing.start(connectivityMonitor)
+                cloudSync.start()
             }
 
             // Completions written before scoring was functional have score = 0.
@@ -97,6 +125,19 @@ class SudokuApplication : Application() {
             runCatching { achievementsRepository.initialize() }
                 .onFailure { exception ->
                     Log.e("SudokuApplication", "Achievement initialisation failed", exception)
+                }
+
+            // Keep the single local reminder schedule aligned with the active
+            // owner. WorkManager itself survives restarts; this repairs work
+            // that was never registered because permission or activity was
+            // unavailable, without resetting an existing pending request.
+            settingsRepository.activePartition
+                .distinctUntilChanged()
+                .collectLatest {
+                    runCatching { reminderScheduler.recover(force = true) }
+                        .onFailure { error ->
+                            Log.w("SudokuApplication", "Reminder recovery failed", error)
+                        }
                 }
         }
     }
@@ -151,9 +192,23 @@ class SudokuApplication : Application() {
         )
     }
 
-    val authRepository: GoogleAuthRepository by lazy { GoogleAuthRepository() }
+    internal val deletion by lazy { com.paper.sudoku.data.auth.AccountDeletion(this) }
+    val authRepository: GoogleAuthRepository by lazy { GoogleAuthRepository(closing = deletion.acceptedUid) }
+    val accountOwner: StateFlow<String?> by lazy {
+        authRepository.currentAccount
+            .map { it?.uid }
+            .stateIn(applicationScope, SharingStarted.Eagerly, authRepository.currentAccount.value?.uid)
+    }
     val pencils by lazy {
-        PencilRepository(database.pencilDao(), authRepository, applicationScope) { op ->
+        val account = authRepository.currentAccount
+        val owner = account.map { it?.uid }.stateIn(applicationScope, SharingStarted.Eagerly, account.value?.uid)
+        // Reuse the authenticated HTTP transport, with only the pencil origin.
+        val client = BuildConfig.PENCIL_ORIGIN.takeIf { it.isNotEmpty() }?.let {
+            ChampionshipApiClient(it, FirebaseContestIdentity(authRepository))
+        }
+        PencilRepository(database.pencilDao(), owner, applicationScope, client?.let { http ->
+            { uid, path, body -> http.request(path, uid, "POST", body).json }
+        }) { op ->
             when (op.geometry) {
                 com.paper.sudoku.domain.model.BoardGeometry.MINI -> miniRepository.applied(op)
                 com.paper.sudoku.domain.model.BoardGeometry.HEX -> hexRepository.applied(op)
@@ -161,7 +216,35 @@ class SudokuApplication : Application() {
             }
         }
     }
-    val billing by lazy { PencilBilling(this, pencils, applicationScope, database.pencilPurchaseDao()) }
+    val billing by lazy {
+        val client = BuildConfig.PENCIL_ORIGIN.takeIf { it.isNotEmpty() }?.let {
+            ChampionshipApiClient(it, FirebaseContestIdentity(authRepository))
+        }
+        PencilBilling(
+            this,
+            pencils,
+            applicationScope,
+            database.pencilPurchaseDao(),
+            settingsRepository,
+            accountOwner,
+            redeemVault = client?.let { http ->
+                { uid, token ->
+                    http.request(
+                        "/challenge-vault/redeem",
+                        uid,
+                        "POST",
+                        JSONObject().put("token", token)
+                    ).json.optBoolean("unlocked", false)
+                }
+            },
+            recoverVault = client?.let { http ->
+                { uid, token ->
+                    http.request("/challenge-vault/recover", uid, "POST", JSONObject().put("token", token))
+                        .json.optBoolean("unlocked", false)
+                }
+            }
+        )
+    }
 
     val connectivityMonitor: ConnectivityMonitor by lazy { ConnectivityMonitor(this) }
 

@@ -22,13 +22,13 @@ import com.paper.sudoku.presentation.theme.LocalSudokuColors
 
 /** Home-only palettes: decorations never tint shared application surfaces. */
 internal enum class HomeTone(val wash: Color, val ink: Color, val nightInk: Color) {
-    Sage(Color(0xFFDCE9D8), Color(0xFF346F59), Color(0xFFA4CFB7)),
-    Peach(Color(0xFFF5DFC6), Color(0xFF885C27), Color(0xFFE3BC8C)),
-    Rose(Color(0xFFF0DCD8), Color(0xFF9B4B50), Color(0xFFE6ACA9)),
+    Sage(Color(0xFFDCE9D8), Color(0xFF346F59), Color(0xFF86B99F)),
+    Peach(Color(0xFFF5DFC6), Color(0xFF885C27), Color(0xFFE8B77C)),
+    Rose(Color(0xFFF0DCD8), Color(0xFF9B4B50), Color(0xFFDE9292)),
     Stone(Color(0xFFE5E5DF), Color(0xFF454545), Color(0xFFD0D0C8)),
-    Blue(Color(0xFFD8E5F0), Color(0xFF476982), Color(0xFFACCAE1)),
-    Violet(Color(0xFFE3D9EF), Color(0xFF705589), Color(0xFFCAB7DF)),
-    Gold(Color(0xFFF3E1BA), Color(0xFF805C23), Color(0xFFE8C78D))
+    Blue(Color(0xFFD8E5F0), Color(0xFF476982), Color(0xFF83AEEA)),
+    Violet(Color(0xFFE3D9EF), Color(0xFF705589), Color(0xFFB8A4DE)),
+    Gold(Color(0xFFF3E1BA), Color(0xFF805C23), Color(0xFFD6B875))
 }
 
 internal fun homeTone(difficulty: Difficulty) = when (difficulty) {
@@ -60,8 +60,8 @@ internal fun HomeCard(
 ) {
     val colors = LocalSudokuColors.current
     val dark = colors.paper.luminance() < 0.5f
-    val base = if (dark) colors.paperElevated else Color(0xFFFFFEFA)
-    val pigment = if (dark) lerp(base, tone.wash, 0.15f) else tone.wash
+    val base = if (dark) lerp(colors.paperElevated, tone.nightInk, 0.035f) else Color(0xFFFFFEFA)
+    val pigment = if (dark) lerp(base, tone.nightInk, 0.16f) else tone.wash
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(22.dp),

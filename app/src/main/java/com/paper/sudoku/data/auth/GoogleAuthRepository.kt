@@ -14,6 +14,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingExcept
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.paper.sudoku.R
 import com.paper.sudoku.data.cloud.AuthSession
 import com.paper.sudoku.data.cloud.CloudAccount
 import com.paper.sudoku.data.cloud.awaitResult
@@ -38,13 +39,20 @@ class SignInUnavailableException(message: String) : Exception(message)
  * anonymous or guest accounts are ever created, and Google is the only provider.
  */
 class GoogleAuthRepository(
-    private val auth: FirebaseAuth = FirebaseAuth.getInstance()
+    private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
+    private var closing: String? = null
 ) : AuthSession {
-    private val _currentAccount = MutableStateFlow(auth.currentUser?.toCloudAccount())
+    private fun visible() = auth.currentUser?.takeUnless { it.uid == closing }?.toCloudAccount()
+    private val _currentAccount = MutableStateFlow(visible())
     override val currentAccount: StateFlow<CloudAccount?> = _currentAccount.asStateFlow()
 
-    private val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-        _currentAccount.value = firebaseAuth.currentUser?.toCloudAccount()
+    private val listener = FirebaseAuth.AuthStateListener {
+        _currentAccount.value = visible()
+    }
+
+    internal fun isolate(uid: String?) {
+        closing = uid
+        _currentAccount.value = visible()
     }
 
     init {
@@ -52,15 +60,41 @@ class GoogleAuthRepository(
     }
 
     override suspend fun ensureAuthenticated(uid: String, refresh: Boolean) {
-        idToken(uid, refresh)
+        val result = verifiedToken(uid, refresh)
+        val google = result.signInProvider == GoogleAuthProvider.PROVIDER_ID
+        android.util.Log.d("PaperSync", "Token verified uidMatch=true googleProvider=$google refreshed=$refresh")
+        if (!google) throw AuthenticationRequiredException()
     }
 
-    internal suspend fun idToken(uid: String, refresh: Boolean): String {
+    internal suspend fun idToken(uid: String, refresh: Boolean): String =
+        checkNotNull(verifiedToken(uid, refresh).token)
+
+    suspend fun reauthenticate(context: Context, uid: String) {
+        val user = checkNotNull(auth.currentUser).also { check(it.uid == uid) }
+        val request = googleIdRequest(checkNotNull(webClientId(context)), authorizedOnly = false)
+        val credential = CredentialManager.create(context).getCredential(context, request).credential
+        check(credential is CustomCredential &&
+            credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL)
+        val google = GoogleIdTokenCredential.createFrom(credential.data)
+        check(auth.currentUser?.uid == uid)
+        user.reauthenticate(GoogleAuthProvider.getCredential(google.idToken, null)).awaitResult()
+        ensureAuthenticated(uid, refresh = true)
+    }
+
+    internal suspend fun signOutDeleted(context: Context, uid: String) {
+        if (auth.currentUser?.uid == uid) signOut(context)
+        else if (auth.currentUser == null) {
+            runCatching { CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest()) }
+        }
+    }
+
+    private suspend fun verifiedToken(uid: String, refresh: Boolean): com.google.firebase.auth.GetTokenResult {
         val user = auth.currentUser ?: throw AuthenticationRequiredException()
         if (user.uid != uid) throw StaleSyncException(uid)
         val result = user.getIdToken(refresh).awaitResult()
         if (auth.currentUser?.uid != uid) throw StaleSyncException(uid)
-        return result.token?.takeIf { it.isNotBlank() } ?: throw AuthenticationRequiredException()
+        if (result.token.isNullOrBlank()) throw AuthenticationRequiredException()
+        return result
     }
 
     /**
@@ -76,21 +110,22 @@ class GoogleAuthRepository(
                         "Google sign-in is not configured for this build. " +
                             "Add the web OAuth client to google-services.json."
                     )
-                )
+            )
 
             val credentialManager = CredentialManager.create(activityContext)
-            val googleIdOption = GetGoogleIdOption.Builder()
-                // Show every Google account, not just previously authorized ones.
-                .setFilterByAuthorizedAccounts(false)
-                .setServerClientId(serverClientId)
-                // Never sign in silently; the tap is the only trigger.
-                .setAutoSelectEnabled(false)
-                .build()
-            val request = GetCredentialRequest.Builder()
-                .addCredentialOption(googleIdOption)
-                .build()
-
-            val result = credentialManager.getCredential(activityContext, request)
+            // Prefer an account that has already authorized the app. A new
+            // production install may have no authorized account yet, so retry
+            // with all device accounts before reporting that no credential is
+            // available.
+            val authorizedRequest = googleIdRequest(serverClientId, authorizedOnly = true)
+            val result = try {
+                credentialManager.getCredential(activityContext, authorizedRequest)
+            } catch (_: NoCredentialException) {
+                credentialManager.getCredential(
+                    activityContext,
+                    googleIdRequest(serverClientId, authorizedOnly = false)
+                )
+            }
             val credential = result.credential
             if (credential !is CustomCredential ||
                 credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
@@ -117,6 +152,7 @@ class GoogleAuthRepository(
                     )
                 )
             val account = user.toCloudAccount()
+            check(account.uid != closing)
             _currentAccount.value = account
             Result.success(account)
         } catch (_: GetCredentialCancellationException) {
@@ -124,8 +160,8 @@ class GoogleAuthRepository(
         } catch (_: NoCredentialException) {
             Result.failure(
                 SignInUnavailableException(
-                    "No Google account is available on this device. " +
-                        "Add one in Android settings and try again."
+                    "No Google account could be selected for Paper Sudoku. " +
+                        "Please choose an account and try again."
                 )
             )
         } catch (error: GetCredentialException) {
@@ -158,14 +194,27 @@ class GoogleAuthRepository(
     }
 
     private fun webClientId(context: Context): String? {
-        val resources = context.resources
-        val id = resources.getIdentifier(
-            "default_web_client_id",
-            "string",
-            context.packageName
-        )
-        if (id == 0) return null
-        return context.getString(id).takeIf { it.isNotBlank() }
+        // A direct generated resource reference keeps this value reachable when
+        // release resource shrinking is enabled. Dynamic getIdentifier() calls
+        // are not visible to the resource shrinker.
+        return runCatching { context.getString(R.string.default_web_client_id) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    private fun googleIdRequest(
+        serverClientId: String,
+        authorizedOnly: Boolean
+    ): GetCredentialRequest {
+        val googleIdOption = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(authorizedOnly)
+            .setServerClientId(serverClientId)
+            // Never sign in silently; the tap is the only trigger.
+            .setAutoSelectEnabled(false)
+            .build()
+        return GetCredentialRequest.Builder()
+            .addCredentialOption(googleIdOption)
+            .build()
     }
 
     companion object {

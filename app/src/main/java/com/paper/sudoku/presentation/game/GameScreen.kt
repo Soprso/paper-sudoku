@@ -76,6 +76,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -167,6 +169,7 @@ fun GameScreen(
     val receipt = activation?.receipt
     LaunchedEffect(inventory, state.boardLoadId) { inventory.refresh() }
     var showReceipt by remember(receipt?.id) { mutableStateOf(false) }
+    var showFastPencilNotice by remember { mutableStateOf(false) }
     if (receipt != null && showReceipt) {
         val rows = remember(receipt) { receipt.rows() }
         androidx.compose.material3.AlertDialog(
@@ -220,6 +223,15 @@ fun GameScreen(
         if (state.rewardedOffer != null) {
             rewardedHintAdManager.prepareForOffer()
         }
+    }
+    if (showFastPencilNotice) {
+        FastPencilNoticeDialog(
+            onContinue = {
+                showFastPencilNotice = false
+                viewModel.onFastPencil({ login = true }, onItems)
+            },
+            onDismiss = { showFastPencilNotice = false }
+        )
     }
 
     var pencilMessage by remember(state.boardLoadId) { mutableStateOf<String?>(null) }
@@ -575,7 +587,12 @@ fun GameScreen(
                 },
                 onFastPencil = {
                     idleTracker.mark()
-                    viewModel.onFastPencil({ login = true }, onItems)
+                    val available = wallet?.takeIf { it.uid == account }?.total ?: 0L
+                    if (available > 0L) {
+                        showFastPencilNotice = true
+                    } else {
+                        viewModel.onFastPencil({ login = true }, onItems)
+                    }
                 },
                 onHint = {
                     idleTracker.mark()
@@ -682,6 +699,62 @@ fun GameScreen(
                     viewModel.dismissRewardedOffer()
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun FastPencilNoticeDialog(
+    onContinue: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalSudokuColors.current
+    Dialog(onDismissRequest = onDismiss) {
+        PaperCard(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(22.dp)
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .background(colors.correct.copy(alpha = 0.14f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoFixHigh,
+                        contentDescription = null,
+                        tint = colors.correct,
+                        modifier = Modifier.size(25.dp)
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Fast Pencil Notice",
+                    style = PaperTypography.headlineSmall,
+                    color = colors.ink,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Fast Pencil automatically fills a cell with all valid candidate numbers (notes). These are possible values, not the final answer. You must still solve the cell and enter the correct number yourself.",
+                    style = PaperTypography.bodyMedium,
+                    color = colors.inkSecondary,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(20.dp))
+                PrimaryActionButton(
+                    text = "Continue",
+                    onClick = onContinue,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(4.dp))
+                QuietActionButton(
+                    text = "Not now",
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 }
@@ -1687,6 +1760,8 @@ internal fun ToolsRow(
             ToolButton(
                 icon = Icons.Outlined.Lightbulb,
                 label = "Hint",
+                badge = state.freeHintBadge,
+                badgeDescription = state.freeHintBadge?.let { "Free hints remaining: $it" },
                 enabled = state.status == GameStatus.IN_PROGRESS && !state.paused,
                 tint = colors.hint,
                 onClick = onHint,
@@ -1699,7 +1774,7 @@ internal fun ToolsRow(
 }
 
 @Composable
-private fun ToolButton(
+internal fun ToolButton(
     icon: ImageVector,
     label: String,
     enabled: Boolean,
@@ -1710,7 +1785,8 @@ private fun ToolButton(
     tint: Color = LocalSudokuColors.current.inkSecondary,
     buttonHeight: Dp = 48.dp,
     iconSize: Dp = 22.dp,
-    badge: String? = null
+    badge: String? = null,
+    badgeDescription: String? = null
 ) {
     val colors = LocalSudokuColors.current
     val shape = RoundedCornerShape(14.dp)
@@ -1758,6 +1834,9 @@ private fun ToolButton(
                     style = PaperTypography.labelSmall.copy(fontFamily = HandwrittenFamily, fontSize = 15.sp),
                     color = colors.ink,
                     modifier = Modifier.align(Alignment.TopEnd)
+                        .then(if (badgeDescription == null) Modifier else Modifier.clearAndSetSemantics {
+                            contentDescription = badgeDescription
+                        })
                         .background(colors.paperElevated, RoundedCornerShape(8.dp))
                         .padding(horizontal = 4.dp, vertical = 1.dp)
                 )
@@ -1855,7 +1934,7 @@ private fun NumberPadButton(
         pressed && enabled && (isCompleted || isHighlighted) -> colors.sageAccentSoft
         pressed && enabled -> colors.pinkAccentSoft
         isCompleted -> colors.sageAccentSoft
-        else -> colors.paper
+        else -> if (colors.isDark) colors.paperElevated else colors.paper
     }
 
     val buttonColor = when {

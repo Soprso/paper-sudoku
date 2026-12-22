@@ -1,12 +1,92 @@
 # Saturday Championship — trust boundary and rollout
 
-**Phase 3C: local implementation, no deployment.** See [server operations](championship-server/README.md)
+**LOCAL IMPLEMENTATION VALIDATED — PRODUCTION DEPLOYMENT DEFERRED.** See [server operations](championship-server/README.md)
 and the [versioned API](championship-server/API.md). The Ktor host, Admin adapters and
 reconciliation are implemented. Android includes a gated HTTPS client, contest
 board and encrypted journal. Both default variants show rules and a local
 calendar preview. Do not enable official play based on this build.
 The release APK excludes the `championship` JVM service. The debug variant compiles
 the same reducers for an isolated simulation only. Its results have no authority.
+
+### Development milestone closure
+
+The zero-cost local validation milestone completed on 2026-12-20. No hosting,
+cloud billing, production Firebase project, production rules, real player account
+or Google Play publication was used.
+
+Passing automated tests:
+
+| Suite | Tests |
+|---|---:|
+| `:championship:test` | 13 |
+| `:championship-server:test` | 50 |
+| Android championship client tests (`ChampionshipClientTest`, `ContestDraftTest`, `ClientScenarioTest`) | 14 |
+| Firestore rules emulator suite | 5 |
+| **Total** | **82** |
+
+The JVM suites and Android tests were run with:
+
+```sh
+./gradlew --offline :championship-server:test :championship:test --console=plain
+./gradlew --offline :app:testDebugUnitTest \
+  --tests '*ChampionshipClientTest' \
+  --tests '*ContestDraftTest' \
+  --tests '*ClientScenarioTest' --console=plain
+./gradlew --offline -p championship-server \
+  test :championship:test installDist --console=plain
+```
+
+The Firestore rules suite uses only the local emulator and the demo project ID:
+
+```sh
+DEPS=$(mktemp -d)
+npm install --prefix "$DEPS" --no-save --no-package-lock \
+  @firebase/rules-unit-testing@3 firebase@10
+NODE_PATH="$DEPS/node_modules" \
+  node --test tools/firestore/sync.test.cjs
+rm -rf "$DEPS"
+```
+
+Start the emulator first with Firebase CLI, using no credentials:
+
+```sh
+firebase emulators:start --only firestore --project demo-paper-sudoku
+```
+
+In another shell, reproduce the complete isolated two-week rehearsal:
+
+```sh
+./gradlew --offline --no-daemon -p championship-server \
+  rehearseChampionship --console=plain
+```
+
+The rehearsal uses Firestore at `127.0.0.1:18787`, synthetic identities,
+controlled time, and a disposable `championshipRehearsals/test-<UUID>` subtree.
+It passed paper preparation, registration, four-round play, drafts, restart
+recovery, lost-response recovery, idempotent submissions, incorrect submissions,
+withdrawal, validation, ranking, publication, credits, medals, settlement retry,
+duplicate-award prevention and preparation of the next event.
+
+Known validation limitations remain:
+
+* Docker image/runtime validation is pending because the current user cannot
+  access the local Docker socket. The Dockerfile itself remains unchanged.
+* Physical Android championship validation remains outstanding; no device was
+  connected during this milestone.
+* Server RSS, cloud-provider behavior and concurrent capacity at 100 participants
+  remain unverified. The documented 100-registration limit is an operational
+  pilot bound, not a measured capacity guarantee.
+* The server accepts a valid client-supplied IANA timezone. Extreme valid zones
+  can create approximately a 26-hour difference in registration closing instants.
+  The deadline is frozen at registration, and round timers remain server
+  authoritative. Resolve this fairness concern before official play.
+* A reliable zero-cost always-on host has not been established. Render Free may
+  sleep during an active round, so production deployment remains deferred.
+
+Future deployment still requires approved always-on hosting, isolated staging,
+restricted credentials, deployed-and-compared rules, monitoring, resource/load
+validation and physical Android acceptance. No production Firebase changes are
+part of this milestone.
 
 ## Android client and staging gate
 

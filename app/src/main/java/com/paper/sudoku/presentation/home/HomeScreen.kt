@@ -21,6 +21,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -53,6 +55,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.outlined.School
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -107,6 +110,7 @@ fun HomeScreen(
     state: HomeUiState,
     settings: AppSettings,
     onPlayDaily: () -> Unit,
+    onPractice: () -> Unit,
     hexHistory: BoardHistory?,
     onChooseHexBoard: (BoardEntry) -> Unit,
     onAcknowledgeHex: () -> Unit,
@@ -144,14 +148,21 @@ fun HomeScreen(
             item(key = "heading") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Ready for a little brain exercise?",
-                        style = PaperTypography.headlineLarge,
-                        color = colors.ink,
-                        modifier = Modifier.weight(1f).padding(end = 8.dp)
-                    )
+                    BoxWithConstraints(Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = if (maxWidth < 150.dp) "Play" else "Ready to play?",
+                            style = if (maxWidth < 120.dp) PaperTypography.titleLarge else PaperTypography.headlineLarge,
+                            color = colors.ink
+                        )
+                    }
+                    TextButton(onClick = { tap(); onPractice() }, modifier = Modifier.widthIn(max = 150.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        Icon(Icons.Outlined.School, null, Modifier.size(20.dp), tint = colors.accent)
+                        Spacer(Modifier.width(5.dp))
+                        Text("How to Play", style = PaperTypography.labelLarge, color = colors.accent)
+                    }
                     IconButton(
                         enabled = !state.isRefreshing && !state.isLoading,
                         onClick = { soft(); onRefresh() },

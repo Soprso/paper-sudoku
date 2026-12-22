@@ -76,8 +76,19 @@ class PartitionState(
     }
 
     val current: String get() = _active.value
+    private val retired = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    fun retired(owner: String) = owner in retired
 
+    @Synchronized
+    fun retire(uid: String) {
+        require(uid.isNotBlank() && uid != PartitionIds.GUEST)
+        retired.add(uid)
+        if (current == uid) activate(null)
+    }
+
+    @Synchronized
     fun activate(uid: String?) {
+        if (uid != null && retired(uid)) return
         explicitlyActivated = true
         _active.value = PartitionIds.normalize(uid)
     }
@@ -315,6 +326,7 @@ class PartitionManager(
     override suspend fun importGuestInto(uid: String): GuestImportResult {
         partitionState.awaitReady()
         return guestImport.withLock {
+            if (partitionState.retired(uid)) return@withLock GuestImportResult.CLAIMED_BY_OTHER
             val existing = settingsRepository.guestClaim()
             if (existing != null && existing.ownerUid != uid) {
                 return@withLock GuestImportResult.CLAIMED_BY_OTHER

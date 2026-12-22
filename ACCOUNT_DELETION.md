@@ -2,16 +2,37 @@
 
 ## Direct production rollout — 2026-12-21 preflight
 
-**Prepared, not activated.** No staging rollout. Target: existing Render service
+**Production safeguards released; authenticated deletion route active.** No staging rollout. Target: existing Render service
 `https://paper-sudoku-production.onrender.com`, `Soprso/paper-sudoku` branch
 `master`, Firebase `sudoku-5469d` (default database). The development service
 and disabled auto-deploy in `render.yaml` are not evidence of production settings.
 Use the existing dashboard service, not a new Blueprint. No new infrastructure.
 Firestore reads, writes and deletes count against existing quotas.
 
+### Production record — 2026-12-21 UTC
+
+- `master` verified at `8511191f365eed41ba05970aea730ca583bf2cb7`.
+  Operator confirmed this SHA Live, automatic deployment on, free instance
+  retained, production project, purchase key and Publisher loaded, both
+  deletion and Saturday initially disabled.
+- Released `projects/sudoku-5469d/rulesets/c6ec1991-c9df-44e7-b33c-5d001e431065`
+  at 10:50:47.505426Z. Exact source readback matched `8511191`. The local
+  emulator denied stale writes and protected the marker while allowing the
+  other owner. The remote simulation API returned 403; no production test
+  documents were created.
+- Readiness returned 503 once, then 200 before and after the rules release.
+  Final probes at 10:51 UTC: health/readiness 200, both purchase redemption
+  routes 401 without credentials, deletion and Championship 404. No authenticated
+  purchase or account deletion was attempted.
+- After activation approval, 11:16 UTC probes returned 200 for health/readiness,
+  401 for unauthenticated deletion, both redemptions and Vault recovery, and 404
+  for Championship. The signed production APK (1.0.0, code 4) was verified.
+  End-to-end deletion is reserved for operator testing with a disposable identity.
+
 Baseline Git revision `4a872fe0e33494b5fba6e9d652355ef120bdf8f4`; production
 ruleset `projects/sudoku-5469d/rulesets/4a1838ab-dca7-4902-8a50-a1f1d7fb6fa5`.
-Live rules matched the base except for the proposed two owner/Google checks.
+The previous live rules matched the base exactly; the release changed only the
+two owner/Google checks.
 The local production Admin service account passed project `testIamPermissions`
 for Firebase Auth get/delete, Firestore entity get/list/create/update/delete,
 database get/metadata and Rules release get/update and ruleset get/create.

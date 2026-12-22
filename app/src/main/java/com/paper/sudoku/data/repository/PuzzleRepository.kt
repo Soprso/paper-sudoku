@@ -34,6 +34,7 @@ class PuzzleRepository(
     private val partitionState: PartitionState = PartitionState.readyGuest()
 ) {
     private val dailyMutex = Mutex()
+    internal suspend fun drainDaily() = dailyMutex.withLock { Unit }
     private val levelMutex = Mutex()
 
     private suspend fun activeOwner(): String {
@@ -47,6 +48,7 @@ class PuzzleRepository(
         dailyPuzzleDao.getByDateForOwner(key, owner)?.let { return it.toPuzzle() }
 
         return dailyMutex.withLock {
+            check(!partitionState.retired(owner))
             dailyPuzzleDao.getByDateForOwner(key, owner)?.let { return@withLock it.toPuzzle() }
 
             val difficulty = Difficulty.forDailyDate(date.toEpochDay())

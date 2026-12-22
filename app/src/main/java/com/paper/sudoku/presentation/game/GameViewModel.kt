@@ -46,6 +46,7 @@ import com.paper.sudoku.domain.model.Difficulty
 import com.paper.sudoku.domain.model.GameMode
 import com.paper.sudoku.domain.model.GameStatus
 import com.paper.sudoku.domain.model.SudokuCell
+import com.paper.sudoku.domain.model.SudokuPuzzle
 import com.paper.sudoku.domain.shop.ShopPuzzleCatalog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -124,6 +125,10 @@ data class HintHighlight(
     val candidateOverlay: Map<Int, Set<Int>> = emptyMap(),
     val eliminatedCandidates: Map<Int, Set<Int>> = emptyMap()
 )
+
+internal val GameUiState.freeHintBadge: String?
+    get() = if (isReview || status != GameStatus.IN_PROGRESS || isLoading) null
+    else hintAllowance.freeHintsRemaining.toString()
 
 data class GameUiState(
     val geometry: BoardGeometry = BoardGeometry.CLASSIC,
@@ -437,6 +442,11 @@ class GameViewModel(
 
                     else -> puzzleRepository.getOrCreateLevelPuzzle(routeDifficulty, routeLevel)
                 }
+                if (routeMode == GameMode.SHOP && !canOpenChallengeVault(puzzle)) {
+                    throw IllegalStateException(
+                        "The Challenge Vault is locked. Purchase access from the Shop to continue."
+                    )
+                }
                 val mode = when {
                     routeMode == GameMode.DAILY -> GameMode.DAILY
                     routeMode == GameMode.SHOP -> GameMode.SHOP
@@ -545,6 +555,17 @@ class GameViewModel(
                 }
             }
         }
+    }
+
+    /**
+     * The UI is not the security boundary. Existing in-progress and completed
+     * sessions remain playable, but a new/replayed Vault session requires the
+     * locally cached, Play-verified permanent entitlement.
+     */
+    private suspend fun canOpenChallengeVault(puzzle: SudokuPuzzle): Boolean {
+        if (settingsRepository.hasPurchasedChallengeVault()) return true
+        val key = GameRepository.shopSessionKey(puzzle)
+        return games.getSessionByKey(key) != null || games.getCompletion(key) != null
     }
 
     fun onCellSelected(index: Int) {

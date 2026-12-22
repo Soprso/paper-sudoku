@@ -93,6 +93,14 @@ class GameRepository(
                 key.removePrefix(SHOP_SESSION_PREFIX).takeIf { it.length == 81 }
             }
 
+    /** Existing unfinished Vault attempts are grandfathered for resume. */
+    suspend fun unfinishedShopGrids(): Set<String> =
+        sessionDao.getAllForOwner(owner())
+            .asSequence()
+            .filter { it.mode == GameMode.SHOP.name && it.status == GameStatus.IN_PROGRESS.name }
+            .mapNotNull { it.sessionKey.removePrefix(SHOP_SESSION_PREFIX).takeIf { grid -> grid.length == 81 } }
+            .toSet()
+
     /**
      * Repairs completions recorded before scoring was wired into the gameplay
      * flow. A legitimate solved game can never have a zero score, so zero is a
@@ -227,7 +235,10 @@ class GameRepository(
         }
 
         val entity = newSessionEntity(owner, key, puzzle, mode)
-        val inserted = sessionDao.insertIfAbsent(entity)
+        val inserted = database.withTransaction {
+            check(!partitionState.retired(owner))
+            sessionDao.insertIfAbsent(entity)
+        }
         val storedEntity = if (inserted == -1L) {
             sessionDao.getByKeyForOwner(key, owner)
                 ?: error("Session row disappeared after insert.")
@@ -322,6 +333,7 @@ class GameRepository(
         val multiplier = ScoringConfig.multiplierFor(stored.puzzle.difficulty)
         val adjustedScore = ScoringConfig.finalBoardScore(baseScore, stored.puzzle.difficulty)
         return database.withTransaction {
+            check(!partitionState.retired(partition))
             val fresh = sessionDao.getByKeyForOwner(stored.entity.sessionKey, partition)
                 ?: stored.entity
             val previousBest = completedDao.getAllForOwner(partition)

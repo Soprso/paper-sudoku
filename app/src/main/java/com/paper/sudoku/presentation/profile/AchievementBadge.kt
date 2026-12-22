@@ -17,6 +17,7 @@ import com.paper.sudoku.domain.achievements.AchievementDefinition
 import com.paper.sudoku.domain.achievements.AchievementIcon
 import com.paper.sudoku.domain.achievements.AchievementMetric
 import com.paper.sudoku.domain.model.Difficulty
+import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -38,8 +39,10 @@ fun AchievementBadge(
     modifier: Modifier = Modifier,
     tier: Int = 1
 ) {
+    val colors = LocalSudokuColors.current
     Canvas(modifier) {
-        drawBadge(icon, tint, unlocked, tier.coerceIn(1, 7))
+        drawBadge(icon, tint, unlocked, tier.coerceIn(1, 7),
+            faceColor = if (colors.isDark) colors.surfaceRaised else null)
     }
 }
 
@@ -96,11 +99,12 @@ private fun DrawScope.drawBadge(
     icon: AchievementIcon,
     tint: Color,
     unlocked: Boolean,
-    tier: Int
+    tier: Int,
+    faceColor: Color? = null
 ) {
     val s = minOf(size.width, size.height)
     val center = Offset(size.width / 2f, size.height / 2f)
-    val face = if (unlocked) Color(0xFFFFF7E8) else Color(0xFFEDEAE2)
+    val face = faceColor ?: if (unlocked) Color(0xFFFFF7E8) else Color(0xFFEDEAE2)
     val rim = if (unlocked) tint else lerp(tint, Color(0xFF9AA0A6), 0.78f)
     val symbol = if (unlocked) tint else lerp(tint, Color(0xFF7D838A), 0.62f)
     val line = s * 0.016f
@@ -132,7 +136,7 @@ private fun DrawScope.drawBadge(
     drawCircle(
         brush = Brush.radialGradient(
             colors = listOf(
-                lerp(face, Color.White, 0.55f),
+                lerp(face, if (faceColor != null) rim else Color.White, if (faceColor != null) 0.12f else 0.55f),
                 face,
                 lerp(face, rim, 0.14f)
             ),

@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -74,14 +75,25 @@ fun PuzzleCollectionScreen(
     settings: AppSettings = AppSettings(),
     state: PuzzleShopUiState = PuzzleShopUiState(),
     onBack: () -> Unit,
-    onOpenPuzzle: (ShopPuzzle, Boolean) -> Unit
+    onOpenPuzzle: (ShopPuzzle, Boolean) -> Unit,
+    vaultPurchased: Boolean = false,
+    vaultPrice: String? = null,
+    purchaseMessage: String? = null,
+    purchaseEnabled: Boolean = false,
+    ownershipConflict: Boolean = false,
+    onBuyVault: () -> Unit = {},
+    onRestoreVault: () -> Unit = {}
 ) {
     val colors = LocalSudokuColors.current
     val feedback = rememberFeedbackController()
     val puzzles = remember { ShopPuzzleCatalog.all }
+    val visiblePuzzles = remember(vaultPurchased, state.grandfatheredPuzzleIds) {
+        if (vaultPurchased) puzzles else puzzles.filter { it.id in state.grandfatheredPuzzleIds }
+    }
     val listState = rememberLazyListState()
     var solvedChoicePuzzle by remember { mutableStateOf<ShopPuzzle?>(null) }
     var replayConfirmPuzzle by remember { mutableStateOf<ShopPuzzle?>(null) }
+    var showPaywall by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -126,72 +138,84 @@ fun PuzzleCollectionScreen(
                     style = PaperTypography.bodyMedium,
                     color = colors.inkSecondary
                 )
+                if (vaultPurchased) {
+                    Text(
+                        text = "Vault unlocked · available offline",
+                        style = PaperTypography.labelSmall,
+                        color = colors.correct
+                    )
+                }
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 24.dp, top = 12.dp, end = 24.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SectionLabel("All challenges", modifier = Modifier.weight(1f))
-            Text(
-                text = "${state.completedCount} of ${state.totalPuzzles} completed",
-                style = PaperTypography.labelSmall,
-                color = if (state.totalPuzzles > 0 && state.completedCount == state.totalPuzzles) {
-                    colors.correct
-                } else {
-                    colors.inkFaint
-                }
-            )
-        }
-
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            state = listState,
-            contentPadding = PaddingValues(start = 24.dp, top = 12.dp, end = 24.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            items(puzzles.chunked(2), key = { row -> row.joinToString("|") { it.id } }) { row ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    row.forEach { puzzle ->
-                        ShopPuzzleCard(
-                            puzzle = puzzle,
-                            solved = puzzle.id in state.solvedPuzzleIds,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
-                                if (puzzle.id in state.solvedPuzzleIds) {
-                                    solvedChoicePuzzle = puzzle
-                                } else {
-                                    onOpenPuzzle(puzzle, false)
-                                }
-                            }
-                        )
-                    }
-                    repeat(2 - row.size) {
-                        Spacer(Modifier.weight(1f))
-                    }
-                }
-            }
-
-            item {
+        if (vaultPurchased || visiblePuzzles.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, top = 12.dp, end = 24.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SectionLabel("All challenges", modifier = Modifier.weight(1f))
                 Text(
-                    text = "Pick any page. Your progress is kept for each challenge.",
-                    style = PaperTypography.bodySmall,
-                    color = colors.inkFaint,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp)
+                    text = "${state.completedCount} of ${state.totalPuzzles} completed",
+                    style = PaperTypography.labelSmall,
+                    color = if (state.totalPuzzles > 0 && state.completedCount == state.totalPuzzles) {
+                        colors.correct
+                    } else {
+                        colors.inkFaint
+                    }
                 )
             }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                state = listState,
+                contentPadding = PaddingValues(start = 24.dp, top = 12.dp, end = 24.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                items(visiblePuzzles.chunked(2), key = { row -> row.joinToString("|") { it.id } }) { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        row.forEach { puzzle ->
+                            ShopPuzzleCard(
+                                puzzle = puzzle,
+                                solved = puzzle.id in state.solvedPuzzleIds,
+                                locked = false,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                                    if (puzzle.id in state.solvedPuzzleIds) {
+                                        solvedChoicePuzzle = puzzle
+                                    } else {
+                                        onOpenPuzzle(puzzle, false)
+                                    }
+                                }
+                            )
+                        }
+                        repeat(2 - row.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+
+                item {
+                    Text(
+                        text = "Pick any page. Your progress is kept for each challenge.",
+                        style = PaperTypography.bodySmall,
+                        color = colors.inkFaint,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                    )
+                }
+            }
+        } else {
+            ChallengeVaultLockedCatalogue(onOpenPreview = { showPaywall = true })
         }
     }
 
@@ -222,12 +246,31 @@ fun PuzzleCollectionScreen(
             onDismiss = { replayConfirmPuzzle = null }
         )
     }
+
+    if (showPaywall) {
+        ChallengeVaultPaywall(
+            price = vaultPrice,
+            message = purchaseMessage,
+            purchaseEnabled = purchaseEnabled,
+            ownershipConflict = ownershipConflict,
+            onBuy = {
+                showPaywall = false
+                onBuyVault()
+            },
+            onRestore = {
+                showPaywall = false
+                onRestoreVault()
+            },
+            onDismiss = { showPaywall = false }
+        )
+    }
 }
 
 @Composable
 private fun ShopPuzzleCard(
     puzzle: ShopPuzzle,
     solved: Boolean,
+    locked: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -264,7 +307,31 @@ private fun ShopPuzzleCard(
                         .background(colors.paperSecondary)
                         .border(1.dp, colors.border, RoundedCornerShape(11.dp))
                 )
-                if (solved) {
+                if (locked) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(5.dp)
+                            .background(colors.paperElevated, RoundedCornerShape(50))
+                            .border(1.dp, colors.border, RoundedCornerShape(50))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Lock,
+                            contentDescription = "Locked",
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = "Premium",
+                            style = PaperTypography.labelSmall,
+                            color = colors.inkSecondary,
+                            maxLines = 1
+                        )
+                    }
+                } else if (solved) {
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopEnd)

@@ -1,81 +1,85 @@
 package com.paper.sudoku.data.retention
 
-import android.Manifest
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
+import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import com.paper.sudoku.MainActivity
-import com.paper.sudoku.R
 import com.paper.sudoku.SudokuApplication
 import com.paper.sudoku.domain.retention.ReminderMessages
 import com.paper.sudoku.domain.retention.ReminderMode
+import com.paper.sudoku.domain.retention.EngagementCategory
 
 class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val app = applicationContext as SudokuApplication
+        if (app.deletion.acceptedUid != null) return Result.success()
+        val notifications = app.reminderNotificationManager
+        if (inputData.getBoolean(KEY_DEBUG_ELIGIBILITY, false)) {
+            val candidate = app.engagementCoordinator.nextCandidate()
+            val requested = inputData.getString(KEY_DEBUG_CATEGORY)
+                ?.let { runCatching { EngagementCategory.valueOf(it) }.getOrNull() }
+            if (candidate != null && (requested == null || candidate.category == requested)) {
+                Log.i(TAG, "Debug eligibility candidate=${candidate.category}")
+                notifications.post(candidate.message)
+            } else {
+                Log.i(TAG, "Debug eligibility suppressed requested=$requested actual=${candidate?.category}")
+            }
+            return Result.success()
+        }
+        if (inputData.getBoolean(KEY_DEBUG_TEST, false)) {
+            val category = inputData.getString(KEY_DEBUG_CATEGORY)
+                ?.let { runCatching { EngagementCategory.valueOf(it) }.getOrNull() }
+            val debugMessage = when (category) {
+                EngagementCategory.DAILY -> ReminderMessages.dailyChallenge.first()
+                EngagementCategory.STREAK -> ReminderMessages.streak(7)
+                EngagementCategory.UNFINISHED -> ReminderMessages.unfinished.first()
+                EngagementCategory.COMEBACK, null ->
+                    ReminderMessages.choose(0, emptySet(), null)
+            }
+            val result = notifications.post(
+                debugMessage,
+                ReminderScheduler.DEBUG_NOTIFICATION_ID
+            )
+            Log.i(TAG, "Debug worker completed outcome=$result")
+            return when (result) {
+                is ReminderPostResult.Failed -> Result.failure()
+                else -> Result.success()
+            }
+        }
         val state = app.settingsRepository.reminderState()
-        if (!state.enabled || state.lastActivityAt <= 0L) return Result.success()
-        if (Build.VERSION.SDK_INT >= 33 &&
-            applicationContext.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) return Result.success()
-        val elapsed = state.now - state.lastActivityAt
-        val index = state.frequency.delaysMillis.indexOfFirst { elapsed >= it }
-        if (index < 0) {
-            app.reminderScheduler.reschedule()
+        val expectedGeneration = inputData.getLong(KEY_GENERATION, state.scheduleGeneration)
+        if (expectedGeneration != state.scheduleGeneration) {
+            Log.i(TAG, "Skipping stale worker generation=$expectedGeneration current=${state.scheduleGeneration}")
             return Result.success()
         }
-        val nextIndex = (state.lastReminderStage + 1).coerceAtLeast(0)
-        if (nextIndex > index) {
-            app.reminderScheduler.reschedule()
-            return Result.success()
+        if (!state.enabled) return Result.success()
+        val postedCandidate = app.engagementCoordinator.postNext(notifications)
+        if (postedCandidate != null) {
+            val (candidate, result) = postedCandidate
+            Log.i(TAG, "Engagement post category=${candidate.category} outcome=$result")
+            return when (result) {
+                ReminderPostResult.Posted -> {
+                    if (candidate.category == com.paper.sudoku.domain.retention.EngagementCategory.COMEBACK) {
+                        app.settingsRepository.recordReminderShown(
+                            state.lastReminderStage + 1, candidate.message.id
+                        )
+                    }
+                    app.reminderScheduler.reschedule("engagement posted")
+                    Result.success()
+                }
+                is ReminderPostResult.Skipped -> Result.success()
+                is ReminderPostResult.Failed -> Result.failure()
+            }
         }
-        val message = ReminderMessages.choose(
-            nextIndex,
-            buildSet {
-                if (state.usedMini) add(ReminderMode.MINI)
-                if (state.usedHex) add(ReminderMode.HEX)
-                if (state.usedDaily) add(ReminderMode.DAILY)
-                if (state.hasAchievements) add(ReminderMode.ACHIEVEMENT)
-            },
-            state.lastMessageId
-        )
-        createChannel()
-        NotificationManagerCompat.from(applicationContext).notify(
-            NOTIFICATION_ID,
-            NotificationCompat.Builder(applicationContext, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle(message.title)
-                .setContentText(message.body)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(message.body))
-                .setPriority(NotificationCompat.PRIORITY_LOW)
-                .setAutoCancel(true)
-                .setContentIntent(PendingIntent.getActivity(applicationContext, 0, Intent(applicationContext, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-                .build()
-        )
-        app.settingsRepository.recordReminderShown(nextIndex, message.id)
-        app.reminderScheduler.reschedule()
+        app.reminderScheduler.reschedule("no eligible engagement candidate")
         return Result.success()
     }
 
-    private fun createChannel() {
-        if (Build.VERSION.SDK_INT >= 26) {
-            val channel = NotificationChannel(CHANNEL_ID, "Sudoku reminders", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Friendly reminders to return to a Sudoku puzzle"
-            }
-            applicationContext.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        }
-    }
-
     companion object {
-        const val CHANNEL_ID = "sudoku_reminders"
-        const val NOTIFICATION_ID = 2401
+        const val KEY_GENERATION = "schedule_generation"
+        const val KEY_DEBUG_TEST = "debug_test"
+        const val KEY_DEBUG_CATEGORY = "debug_category"
+        const val KEY_DEBUG_ELIGIBILITY = "debug_eligibility"
+        private const val TAG = "PaperSudoku.ReminderWorker"
     }
 }

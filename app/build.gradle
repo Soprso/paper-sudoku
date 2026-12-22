@@ -20,14 +20,40 @@ def championshipOrigin = { String variant, String service = "championship" ->
     return '"' + value + '"'
 }
 
+def productionSigningPropertiesFile = new File(
+    System.getProperty("user.home"),
+    ".config/paper-sudoku/production/keystore.properties"
+)
+def productionSigningProperties = new Properties()
+if (productionSigningPropertiesFile.isFile()) {
+    productionSigningPropertiesFile.withInputStream { productionSigningProperties.load(it) }
+}
+
 // Opt-in staging has its own Android data, OAuth registration and Firebase resources.
-def staging = providers.gradleProperty("championshipDevelopmentEnabled").orNull == "true"
+def pencilStaging = providers.gradleProperty("pencilStagingEnabled").orNull == "true"
+def staging = pencilStaging || providers.gradleProperty("championshipDevelopmentEnabled").orNull == "true"
 def developmentOrigin = championshipOrigin("Development")
+def stagingPencilOrigin = staging ? championshipOrigin("Staging", "pencil") : '""'
+def championshipEnabled = staging && developmentOrigin != '""'
+def challengeVaultPurchaseEnabled =
+    providers.gradleProperty("challengeVaultPurchaseEnabled").orNull == "true"
 if (staging) {
-    def projectId = providers.gradleProperty("championshipStagingProject").orNull
+    def projectId = pencilStaging ? "paper-sudoku-staging" : providers.gradleProperty("championshipStagingProject").orNull
+    if (pencilStaging && stagingPencilOrigin == '""') {
+        throw new GradleException("Pencil staging requires pencilStagingOrigin")
+    }
     def config = new File(System.getProperty("user.home"), ".config/paper-sudoku/staging/google-services.json")
-    if (!projectId || projectId == "sudoku-5469d" || developmentOrigin == '""' ||
-            developmentOrigin == championshipOrigin("Production") || !config.isFile()) {
+    if (stagingPencilOrigin != '""') {
+        if (championshipEnabled || projectId != "paper-sudoku-staging" ||
+                stagingPencilOrigin != '"https://paper-sudoku-staging.onrender.com"' ||
+                stagingPencilOrigin == championshipOrigin("Production", "pencil") ||
+                stagingPencilOrigin == championshipOrigin("Production")) {
+            throw new GradleException("Pencil staging requires the dedicated Render origin, staging Firebase and no Championship origin")
+        }
+    } else if (!championshipEnabled || developmentOrigin == championshipOrigin("Production")) {
+        throw new GradleException("Championship staging requires a dedicated HTTPS origin")
+    }
+    if (!projectId || projectId == "sudoku-5469d" || !config.isFile()) {
         throw new GradleException("Staging requires an isolated Firebase project, Google config and dedicated HTTPS origin")
     }
     def json = new groovy.json.JsonSlurper().parse(config)
@@ -55,7 +81,7 @@ android {
         applicationId "com.paper.sudoku"
         minSdk 26
         targetSdk 36
-        versionCode 1
+        versionCode 4
         versionName "1.0.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -63,23 +89,41 @@ android {
         }
     }
 
+    signingConfigs {
+        release {
+            if (productionSigningPropertiesFile.isFile()) {
+                storeFile file(productionSigningProperties.getProperty("storeFile"))
+                storePassword productionSigningProperties.getProperty("storePassword")
+                keyAlias productionSigningProperties.getProperty("keyAlias")
+                keyPassword productionSigningProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             if (staging) applicationIdSuffix ".staging"
             buildConfigField "String", "CHAMPIONSHIP_ORIGIN", developmentOrigin
-            buildConfigField "String", "PENCIL_ORIGIN", staging ? '""' : championshipOrigin("Development", "pencil")
-            buildConfigField "boolean", "CHAMPIONSHIP_ENABLED", staging.toString()
+            buildConfigField "String", "PENCIL_ORIGIN", staging ? stagingPencilOrigin : championshipOrigin("Development", "pencil")
+            buildConfigField "boolean", "CHAMPIONSHIP_ENABLED", championshipEnabled.toString()
+            // Enabled only after a deployed purchase-verification endpoint supports
+            // challenge_vault_unlock. The current server supports Fast Pencils only.
+            buildConfigField "boolean", "CHALLENGE_VAULT_PURCHASE_ENABLED",
+                challengeVaultPurchaseEnabled.toString()
             // Debuggable, unsigned — for development. Google's official rewarded
             // test unit keeps development installs from generating real ad traffic.
             buildConfigField "String", "REWARDED_HINT_AD_UNIT_ID",
                 '"ca-app-pub-3940256099942544/5224354917"'
         }
         release {
+            signingConfig signingConfigs.release
             buildConfigField "String", "CHAMPIONSHIP_ORIGIN", championshipOrigin("Production")
             buildConfigField "String", "PENCIL_ORIGIN", championshipOrigin("Production", "pencil")
             buildConfigField "boolean", "CHAMPIONSHIP_ENABLED", "false"
-            minifyEnabled false
-            shrinkResources false
+            buildConfigField "boolean", "CHALLENGE_VAULT_PURCHASE_ENABLED",
+                challengeVaultPurchaseEnabled.toString()
+            minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             buildConfigField "String", "REWARDED_HINT_AD_UNIT_ID",
                 '"ca-app-pub-3016810609761058/5284066826"'
@@ -174,6 +218,7 @@ dependencies {
     testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2'
     testImplementation 'org.robolectric:robolectric:4.18.1'
     testImplementation 'androidx.test:core:1.7.0'
+    testImplementation 'androidx.work:work-testing:2.10.1'
     testImplementation 'androidx.room:room-testing:2.7.2'
 
     debugImplementation "androidx.compose.ui:ui-tooling:$compose"

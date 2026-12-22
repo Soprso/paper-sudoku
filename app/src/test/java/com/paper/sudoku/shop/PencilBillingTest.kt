@@ -1,169 +1,137 @@
 package com.paper.sudoku.shop
 
-import com.android.billingclient.api.BillingClient.BillingResponseCode
-import com.android.billingclient.api.Purchase.PurchaseState
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.android.billingclient.api.BillingClient.BillingResponseCode
+import com.android.billingclient.api.Purchase.PurchaseState
 import com.paper.sudoku.data.database.AppDatabase
 import com.paper.sudoku.data.repository.*
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.async
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.CancellationException
-import java.io.IOException
+import kotlinx.coroutines.*
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.IOException
 import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class PencilBillingTest {
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val name = "billing-${UUID.randomUUID()}.db"
+    private fun open() = Room.databaseBuilder(context, AppDatabase::class.java, name)
+        .allowMainThreadQueries().build()
+    private var db = open()
+    private val dao get() = db.pencilPurchaseDao()
+    private val row = PencilPurchase("alice", "token", "fast_pencil_5", 5)
+    private var owner = "alice"
+    private val noRedeem: suspend (String, String, String) -> Unit = { _, _, _ -> fail("Unexpected redemption") }
+    private val noConsume: (String, (Int) -> Unit) -> Unit = { _, _ -> fail("Unexpected consumption") }
+
+    @After fun close() {
+        db.close()
+        context.deleteDatabase(name)
+    }
+
     @Test fun onlyCompletedPurchasesBoundToThisAccountReachVerification() {
         val account = playAccount("alice")
         assertEquals(64, account.length)
-        fun outcome(code: Int, state: Int = PurchaseState.PURCHASED, uid: String? = "alice") =
-            checkout(code, state, account, uid)
-        assertEquals(Checkout.CANCELLED, outcome(BillingResponseCode.USER_CANCELED))
-        assertEquals(Checkout.FAILED, outcome(BillingResponseCode.SERVICE_UNAVAILABLE))
-        assertEquals(Checkout.FAILED, outcome(0, PurchaseState.UNSPECIFIED_STATE))
-        assertEquals(Checkout.PENDING, outcome(0, PurchaseState.PENDING))
-        assertEquals(Checkout.OTHER_ACCOUNT, outcome(0, uid = "bob"))
-        assertEquals(Checkout.OTHER_ACCOUNT, outcome(0, uid = null))
-        assertEquals(Checkout.VERIFY, outcome(0))
+        assertEquals(Checkout.FAILED, checkout(PurchaseState.UNSPECIFIED_STATE, account, owner))
+        assertEquals(Checkout.PENDING, checkout(PurchaseState.PENDING, account, owner))
+        assertEquals(Checkout.OTHER_ACCOUNT, checkout(PurchaseState.PURCHASED, account, "bob"))
+        assertEquals(Checkout.OTHER_ACCOUNT, checkout(PurchaseState.PURCHASED, account, null))
+        assertEquals(Checkout.VERIFY, checkout(PurchaseState.PURCHASED, account, owner))
     }
 
-    @Test fun playConsumptionRetriesTreatAlreadyConsumedAsSuccess() {
-        assertTrue(consumeResult(BillingResponseCode.OK))
-        assertTrue(consumeResult(BillingResponseCode.ITEM_NOT_OWNED))
-        assertFalse(consumeResult(BillingResponseCode.SERVICE_UNAVAILABLE))
+    @Test fun vaultOwnershipConflictRequiresAConcreteDifferentPlayOwner() {
+        assertFalse(isVaultOwnershipConflict(null, "alice", "alice"))
+        assertFalse(isVaultOwnershipConflict(playAccount("alice"), "alice", "alice"))
+        assertFalse(isVaultOwnershipConflict(playAccount("bob"), "alice", "bob"))
+        assertTrue(isVaultOwnershipConflict(playAccount("bob"), "alice", "alice"))
     }
 
-    @Test fun duplicateCallbacksCannotReleaseAnotherFulfillmentsLease() {
-        val flight = PurchaseFlight()
-        val first = flight.acquire("token")!!
-        assertNull(flight.acquire("token"))
-        val unrelated = PurchaseFlight.Lease("token")
-        flight.release(unrelated)
-        assertNull(flight.acquire("token"))
-        flight.release(first)
-        assertNotNull(flight.acquire("token"))
+    @Test fun duplicateAndRestartRetryConsumptionWithoutCreditingAgain() = runBlocking {
+        dao.insert(row)
+        var verified = false
+        assertFalse(dao.fulfill(row, { owner }, { uid, product, token ->
+            assertEquals(listOf("alice", "fast_pencil_5", "token"), listOf(uid, product, token))
+            verified = true
+        }, { _, reply ->
+            assertTrue(verified)
+            reply(BillingResponseCode.SERVICE_UNAVAILABLE)
+        }))
+        db.close()
+        db = open()
+        dao.insert(row)
+        val retry = dao.pending(owner).single()
+        assertEquals("CREDITED", retry.state)
+        assertTrue(dao.fulfill(retry, { owner }, noRedeem, { _, reply -> reply(BillingResponseCode.OK) }))
+        assertTrue(dao.pending(owner).isEmpty())
     }
 
-    @Test fun synchronousPlayFailureDoesNotStrandLeaseOrNextPurchase() = runBlocking {
-        val flight = PurchaseFlight()
-        var fail = true
-        val fake = PurchaseConsumption(start = { _, reply ->
-            if (fail) throw IOException("Play unavailable")
+    @Test fun failedVerificationCannotConsumeOrAdvanceTheRow() = runBlocking {
+        dao.insert(row)
+        try {
+            dao.fulfill(row, { owner }, { _, _, _ -> throw IOException() }, noConsume)
+            fail("Expected verification failure")
+        } catch (_: IOException) { }
+        assertEquals(row, dao.pending(owner).single())
+    }
+
+    @Test fun switchingAccountDuringRedemptionCannotConsumeForAnotherOwner() = runBlocking {
+        dao.insert(row)
+        assertFalse(dao.fulfill(row, { owner }, { _, _, _ -> owner = "bob" }, noConsume))
+        assertTrue(dao.pending(owner).isEmpty())
+        val credited = dao.pending("alice").single()
+        assertEquals("CREDITED", credited.state)
+        assertFalse(dao.fulfill(credited, { owner }, noRedeem, noConsume))
+    }
+
+    @Test fun synchronousPlayFailureLeavesOnlyFailedPurchaseForRetry() = runBlocking {
+        val one = row.copy(state = "CREDITED")
+        val two = one.copy(token = "second", product = "fast_pencil_20", quantity = 20)
+        dao.insert(one)
+        dao.insert(two)
+        try {
+            dao.fulfill(one, { owner }, noRedeem, { _, _ -> throw IOException() })
+            fail("Expected Play failure")
+        } catch (_: IOException) { }
+        assertTrue(dao.fulfill(two, { owner }, noRedeem, { _, reply -> reply(BillingResponseCode.OK) }))
+        assertEquals(listOf(one), dao.pending(owner))
+    }
+
+    @Test fun missingCallbackTimesOutThenRetryIgnoresStaleAndDuplicateResponses() = runBlocking {
+        val credited = row.copy(state = "CREDITED")
+        dao.insert(credited)
+        lateinit var stale: (Int) -> Unit
+        assertFalse(dao.fulfill(credited, { owner }, noRedeem, { _, reply -> stale = reply }, 30))
+        assertEquals(credited, dao.pending(owner).single())
+        assertFalse(dao.fulfill(credited, { owner }, noRedeem, { _, reply ->
+            stale(BillingResponseCode.OK)
+            reply(BillingResponseCode.SERVICE_UNAVAILABLE)
             reply(BillingResponseCode.OK)
-        }, timeoutMillis = 100)
-        assertThrows(IOException::class.java) {
-            runBlocking { fake.withAttempt(flight, flight.acquire("one")!!) { it } }
-        }
-        assertNotNull(flight.acquire("one")?.also(flight::release))
-        fail = false
-        assertEquals(BillingResponseCode.OK,
-            fake.withAttempt(flight, flight.acquire("two")!!) { it })
+        }))
+        assertEquals(credited, dao.pending(owner).single())
+        assertTrue(dao.fulfill(credited, { owner }, noRedeem, { _, reply -> reply(BillingResponseCode.ITEM_NOT_OWNED) }))
+        assertTrue(dao.pending(owner).isEmpty())
     }
 
-    @Test fun missingCallbackTimesOutThenRetryIgnoresLateAndDuplicateCallbacks() = runBlocking {
-        val callbacks = mutableListOf<(Int) -> Unit>()
-        val flight = PurchaseFlight()
-        val fake = PurchaseConsumption(start = { _, reply -> callbacks += reply }, timeoutMillis = 30)
-        val first = flight.acquire("token")!!
-        assertThrows(kotlinx.coroutines.TimeoutCancellationException::class.java) {
-            runBlocking { fake.withAttempt(flight, first) { it } }
-        }
-        val second = flight.acquire("token")!!
-        val retry = async(start = CoroutineStart.UNDISPATCHED) {
-            fake.withAttempt(flight, second) { it }
-        }
-        callbacks[0](BillingResponseCode.OK) // stale callback cannot finish new attempt
-        assertFalse(retry.isCompleted)
-        assertNull(flight.acquire("token"))
-        callbacks[1](BillingResponseCode.ITEM_NOT_OWNED)
-        callbacks[1](BillingResponseCode.ITEM_NOT_OWNED)
-        assertEquals(BillingResponseCode.ITEM_NOT_OWNED, retry.await())
-        assertNotNull(flight.acquire("token"))
-    }
-
-    @Test fun cancellationDuringPlayCallbackAndRedemptionKeepsOwnershipRecoverable() = runBlocking {
-        val flight = PurchaseFlight()
-        val fake = PurchaseConsumption(start = { _, _ -> }, timeoutMillis = 10_000)
-        val waiting = async(start = CoroutineStart.UNDISPATCHED) {
-            fake.withAttempt(flight, flight.acquire("purchase")!!) { it }
-        }
-        assertNull(flight.acquire("purchase"))
-        waiting.cancelAndJoin()
-        assertNotNull(flight.acquire("purchase")?.also(flight::release))
-
-        // The pre-consumption owner is released by the same finally path
-        // when the server redemption suspend point is cancelled.
-        val redeeming = async(start = CoroutineStart.UNDISPATCHED) {
-            val lease = flight.acquire("redeem")!!
-            try {
-                kotlinx.coroutines.awaitCancellation()
-            } finally {
-                flight.release(lease)
-            }
+    @Test fun cancellationPreservesTheLastDurablePhase() = runBlocking {
+        dao.insert(row)
+        val redeeming = launch(start = CoroutineStart.UNDISPATCHED) {
+            dao.fulfill(row, { owner }, { _, _, _ -> awaitCancellation() }, noConsume)
         }
         redeeming.cancelAndJoin()
-        assertNotNull(flight.acquire("redeem"))
-    }
-
-    @Test fun callbackHandlingFailureReleasesOnlyItsOwnLease() = runBlocking {
-        val flight = PurchaseFlight()
-        val fake = PurchaseConsumption(start = { _, callback -> callback(BillingResponseCode.OK) })
-        val lease = flight.acquire("one")!!
-        assertThrows(IOException::class.java) {
-            runBlocking {
-                fake.withAttempt(flight, lease) { throw IOException("local cleanup failed") }
-            }
+        assertEquals(row, dao.pending(owner).single())
+        val started = CompletableDeferred<Unit>()
+        val consuming = launch {
+            dao.fulfill(row, { owner }, { _, _, _ -> }, { _, _ -> started.complete(Unit) })
         }
-        assertNotNull(flight.acquire("one"))
-    }
-
-    @Test fun creditedPurchaseOutboxSurvivesRestartAndOnlyTerminalConsumeRemovesIt() = runBlocking {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val name = "billing-${UUID.randomUUID()}.db"
-        var db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .allowMainThreadQueries().build()
-        val purchase = PencilPurchase("alice", "opaque-token", "fast_pencil_5", 5)
-        db.pencilPurchaseDao().insert(purchase)
-        assertEquals(1, db.pencilPurchaseDao().transition("alice", purchase.token,
-            "CREDIT_PENDING", "CREDITED"))
-        db.close()
-        db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .allowMainThreadQueries().build()
-        assertEquals("CREDITED", db.pencilPurchaseDao().pending("alice").single().state)
-        assertEquals(1, db.pencilPurchaseDao().remove("alice", purchase.token))
-        assertTrue(db.pencilPurchaseDao().pending("alice").isEmpty())
-        db.close()
-        context.deleteDatabase(name)
-        Unit
-    }
-
-    @Test fun multipleCreditedPurchasesRemainRetryableUntilEachIsConsumed() = runBlocking {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val name = "billing-many-${UUID.randomUUID()}.db"
-        val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .allowMainThreadQueries().build()
-        val dao = db.pencilPurchaseDao()
-        listOf(
-            PencilPurchase("alice", "token-a", "fast_pencil_5", 5, "CREDITED"),
-            PencilPurchase("alice", "token-b", "fast_pencil_10", 10, "CREDITED")
-        ).forEach { dao.insert(it) }
-        assertEquals(setOf("token-a", "token-b"), dao.pending("alice").map { it.token }.toSet())
-        // A transient Play failure does not alter either durable row.
-        assertEquals(setOf("token-a", "token-b"), dao.pending("alice").map { it.token }.toSet())
-        dao.remove("alice", "token-a")
-        assertEquals(listOf("token-b"), dao.pending("alice").map { it.token })
-        db.close()
-        context.deleteDatabase(name)
-        Unit
+        withTimeout(5000) { started.await() }
+        consuming.cancelAndJoin()
+        assertEquals("CREDITED", dao.pending(owner).single().state)
     }
 }

@@ -36,6 +36,7 @@ data class ProfileUiState(
     val stats: ProfileStatistics? = null,
     val profile: PlayerProfile = PlayerProfile(),
     val achievements: AchievementUiState? = null,
+    val challengeVaultPurchased: Boolean = false,
     /** Null while signed out. */
     val account: CloudAccount? = null,
     val syncState: CloudSyncState = CloudSyncState.SignedOut,
@@ -72,6 +73,11 @@ class ProfileViewModel(
         viewModelScope.launch {
             settingsRepository.playerProfile.collect { profile ->
                 _state.update { it.copy(profile = profile) }
+            }
+        }
+        viewModelScope.launch {
+            settingsRepository.challengeVaultAccess.collect { access ->
+                _state.update { it.copy(challengeVaultPurchased = access.vaultPurchased) }
             }
         }
         viewModelScope.launch {

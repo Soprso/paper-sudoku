@@ -4,7 +4,6 @@ import android.app.Application
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.paper.sudoku.TestPuzzles
-import com.paper.sudoku.data.championship.*
 import com.paper.sudoku.data.cloud.CloudMerge
 import com.paper.sudoku.data.cloud.Connectivity
 import com.paper.sudoku.data.cloud.verifySessionSnapshot
@@ -35,10 +34,6 @@ class PencilInventoryTest {
     private val owner = MutableStateFlow<String?>("alice")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @After fun close() { scope.cancel(); db.close(); context.deleteDatabase(name) }
-    private val identity = object : ContestIdentity {
-        override val uid get() = owner.value
-        override suspend fun token(owner: String, refresh: Boolean) = owner
-    }
     private val committed = mutableSetOf<String>()
     private val delivered = mutableSetOf<String>()
     private val outputs = mutableMapOf<String, String>()
@@ -47,11 +42,11 @@ class PencilInventoryTest {
     private var reserved = ""
     private var fault = ""
     private var revision = 0L
-    private val api = ChampionshipApiClient("https://inventory.invalid", identity, ContestTransport { request ->
-        val body = JSONObject(request.body!!)
+    private val api: suspend (String, String, JSONObject) -> JSONObject = { uid, path, body ->
+        check(owner.value == uid)
         val id = body.optString("use")
         val reply = JSONObject().put("api", 1).put("serverNow", 0).put("use", id).put("uid", owner.value)
-        when (request.url.substringAfterLast('/')) {
+        when (path.substringAfterLast('/')) {
             "reserve" -> {
                 check(reserved.isEmpty() && delivery.isEmpty())
                 plans[id] = body
@@ -104,9 +99,9 @@ class PencilInventoryTest {
             }
         }
         val free = if (owner.value == "alice") 5 - committed.size else 5
-        HttpResponse(200, reply.put("free", free).put("paid", 0).put("revision", revision)
-            .put("busy", reserved.isNotEmpty()).put("delivery", delivery).put("shop", true).toString())
-    })
+        reply.put("free", free).put("paid", 0).put("revision", revision)
+            .put("busy", reserved.isNotEmpty()).put("delivery", delivery).put("shop", true)
+    }
     private fun repository(journal: PencilDao = dao) = PencilRepository(journal, owner, scope, api)
     private fun plan() = PencilOperation.plan("alice", "attempt", BoardGeometry.CLASSIC,
         SudokuGameSession(TestPuzzles.easyPuzzle).snapshot())!!

@@ -30,13 +30,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -93,7 +96,13 @@ fun PuzzleShopScreen(
     settings: AppSettings = AppSettings(),
     state: PuzzleShopUiState = PuzzleShopUiState(),
     items: @Composable () -> Unit,
-    onOpenCollection: () -> Unit
+    onOpenCollection: () -> Unit,
+    vaultPrice: String? = null,
+    purchaseMessage: String? = null,
+    purchaseEnabled: Boolean = false,
+    ownershipConflict: Boolean = false,
+    onBuyVault: () -> Unit = {},
+    onRestoreVault: () -> Unit = {}
 ) {
     val colors = LocalSudokuColors.current
     val feedback = rememberFeedbackController()
@@ -103,6 +112,7 @@ fun PuzzleShopScreen(
 
     // Each tab keeps its own scroll position across switches.
     val puzzlesListState = rememberLazyListState()
+    var showVaultPaywall by rememberSaveable { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -134,15 +144,34 @@ fun PuzzleShopScreen(
                 ShopTab.PUZZLES -> PuzzleCollections(
                     puzzleCount = puzzleCount,
                     completedCount = state.completedCount,
+                    vaultPurchased = state.vaultPurchased,
                     state = puzzlesListState,
                     onOpenCollection = {
                         feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
-                        onOpenCollection()
+                        if (state.vaultPurchased) onOpenCollection() else showVaultPaywall = true
                     },
                     modifier = Modifier.fillMaxSize()
                 )
             }
         }
+    }
+
+    if (showVaultPaywall) {
+        ChallengeVaultPaywall(
+            price = vaultPrice,
+            message = purchaseMessage,
+            purchaseEnabled = purchaseEnabled,
+            ownershipConflict = ownershipConflict,
+            onBuy = {
+                showVaultPaywall = false
+                onBuyVault()
+            },
+            onRestore = {
+                showVaultPaywall = false
+                onRestoreVault()
+            },
+            onDismiss = { showVaultPaywall = false }
+        )
     }
 }
 
@@ -259,6 +288,7 @@ private fun ShopTabBar(
 private fun PuzzleCollections(
     puzzleCount: Int,
     completedCount: Int,
+    vaultPurchased: Boolean,
     state: LazyListState,
     onOpenCollection: () -> Unit,
     modifier: Modifier = Modifier
@@ -293,6 +323,7 @@ private fun PuzzleCollections(
             ChallengeVaultCard(
                 puzzleCount = puzzleCount,
                 completedCount = completedCount,
+                vaultPurchased = vaultPurchased,
                 onClick = onOpenCollection
             )
         }
@@ -303,6 +334,7 @@ private fun PuzzleCollections(
 private fun ChallengeVaultCard(
     puzzleCount: Int,
     completedCount: Int,
+    vaultPurchased: Boolean,
     onClick: () -> Unit
 ) {
     val colors = LocalSudokuColors.current
@@ -319,79 +351,75 @@ private fun ChallengeVaultCard(
             .fillMaxWidth()
             .scale(scale)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
-        contentPadding = PaddingValues(16.dp),
-        containerColor = colors.paperElevated,
-        borderColor = colors.sageAccent.copy(alpha = 0.55f),
+        contentPadding = PaddingValues(14.dp),
+        containerColor = if (colors.isDark) Color(0xFF21153B) else Color(0xFFFFFCF5),
+        borderColor = Color(0xFFD9A62E).copy(alpha = if (vaultPurchased) 0.55f else 0.85f),
         cornerRadius = 22.dp
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            ChallengeVaultArt(Modifier.size(82.dp))
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = "The Challenge Vault",
-                    style = PaperTypography.titleLarge,
-                    color = colors.ink,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "Hard & Diabolical Sudoku challenges",
-                    style = PaperTypography.bodySmall.copy(
-                        fontSize = opticalSp(12.5f, OpticalTier.Body),
-                        lineHeight = opticalSp(16f, OpticalTier.Body)
-                    ),
-                    color = colors.inkSecondary
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "A handpicked collection of challenging Sudoku boards designed " +
-                        "to test your logical thinking and advanced solving techniques.",
-                    style = PaperTypography.bodySmall.copy(
-                        fontSize = opticalSp(11.5f, OpticalTier.Body),
-                        lineHeight = opticalSp(15f, OpticalTier.Body)
-                    ),
-                    color = colors.inkSecondary,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(9.dp))
-                PaperPill(
-                    text = "$puzzleCount Puzzles",
-                    containerColor = colors.sageAccentSoft,
-                    contentColor = colors.correct
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "$completedCount of $puzzleCount completed",
-                    style = PaperTypography.labelSmall.copy(
-                        fontSize = opticalSp(10f, OpticalTier.Label)
-                    ),
-                    color = colors.inkFaint,
-                    maxLines = 1
-                )
-            }
-            Spacer(Modifier.width(6.dp))
-            Column(
-                modifier = Modifier.align(Alignment.Top),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                PremiumCrownBadge()
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .background(colors.paperSecondary, RoundedCornerShape(50)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ArrowForward,
-                        contentDescription = "Open The Challenge Vault",
-                        tint = colors.inkSecondary,
-                        modifier = Modifier.size(16.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            ChallengeVaultArtwork(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(156.dp)
+            )
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "The Challenge Vault",
+                        style = PaperTypography.titleLarge,
+                        color = colors.ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "24 handpicked Sudoku puzzles. One purchase. Endless challenges.",
+                        style = PaperTypography.bodySmall.copy(
+                            fontSize = opticalSp(12.5f, OpticalTier.Body),
+                            lineHeight = opticalSp(16f, OpticalTier.Body)
+                        ),
+                        color = colors.inkSecondary,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(Modifier.width(8.dp))
+                if (vaultPurchased) {
+                    PaperPill(
+                        text = "Unlocked",
+                        containerColor = colors.correct.copy(alpha = 0.14f),
+                        contentColor = colors.correct,
+                        icon = Icons.Outlined.CheckCircle
+                    )
+                } else {
+                    PaperPill(
+                        text = "Premium",
+                        containerColor = Color(0xFFF9EFD4),
+                        contentColor = Color(0xFF805A12),
+                        icon = Icons.Outlined.Lock
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (vaultPurchased) {
+                        "Lifetime access · $completedCount of $puzzleCount completed"
+                    } else {
+                        "Lifetime access · Unlimited replays · Offline play"
+                    },
+                    style = PaperTypography.labelSmall,
+                    color = colors.inkFaint,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = Icons.Outlined.ArrowForward,
+                    contentDescription = if (vaultPurchased) "Enter The Challenge Vault" else "Explore The Challenge Vault",
+                    tint = Color(0xFFD9A62E),
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
     }
@@ -406,8 +434,9 @@ private fun ChallengeVaultCard(
  */
 @Composable
 private fun PremiumCrownBadge(modifier: Modifier = Modifier) {
+    val colors = LocalSudokuColors.current
     val antiqueGold = Color(0xFFAD7D25)
-    val goldWash = Color(0xFFF9EFD4)
+    val goldWash = if (colors.isDark) colors.hintWash else Color(0xFFF9EFD4)
     val goldBrush = Brush.verticalGradient(
         colors = listOf(Color(0xFFF3D17A), Color(0xFFC08A2B))
     )
@@ -459,94 +488,6 @@ private fun PremiumCrownBadge(modifier: Modifier = Modifier) {
                     center = Offset(w * x, h * y)
                 )
             }
-        }
-    }
-}
-
-/**
- * A hand-drawn paper folder with a little puzzle sheet peeking out, drawn from
- * the same sage and ivory palette as the rest of the app.
- */
-@Composable
-private fun ChallengeVaultArt(modifier: Modifier = Modifier) {
-    val colors = LocalSudokuColors.current
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(colors.sageAccentSoft)
-            .border(1.dp, colors.sageAccent.copy(alpha = 0.55f), RoundedCornerShape(18.dp)),
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(Modifier.size(50.dp)) {
-            val w = size.width
-            val h = size.height
-
-            // Folder back panel and tab.
-            drawRoundRect(
-                color = colors.sageAccent.copy(alpha = 0.45f),
-                topLeft = Offset(w * 0.06f, h * 0.22f),
-                size = Size(w * 0.88f, h * 0.66f),
-                cornerRadius = CornerRadius(w * 0.10f)
-            )
-            drawRoundRect(
-                color = colors.sageAccent.copy(alpha = 0.45f),
-                topLeft = Offset(w * 0.14f, h * 0.12f),
-                size = Size(w * 0.38f, h * 0.20f),
-                cornerRadius = CornerRadius(w * 0.08f)
-            )
-
-            // A puzzle sheet peeking from the folder.
-            drawRoundRect(
-                color = colors.paperElevated,
-                topLeft = Offset(w * 0.22f, h * 0.10f),
-                size = Size(w * 0.56f, h * 0.54f),
-                cornerRadius = CornerRadius(w * 0.05f)
-            )
-            val gridLeft = w * 0.30f
-            val gridTop = h * 0.17f
-            val gridWidth = w * 0.40f
-            val gridHeight = h * 0.38f
-            for (i in 0..3) {
-                drawLine(
-                    color = colors.lineThin,
-                    start = Offset(gridLeft + gridWidth * i / 3f, gridTop),
-                    end = Offset(gridLeft + gridWidth * i / 3f, gridTop + gridHeight),
-                    strokeWidth = 0.6.dp.toPx()
-                )
-                drawLine(
-                    color = colors.lineThin,
-                    start = Offset(gridLeft, gridTop + gridHeight * i / 3f),
-                    end = Offset(gridLeft + gridWidth, gridTop + gridHeight * i / 3f),
-                    strokeWidth = 0.6.dp.toPx()
-                )
-            }
-            drawCircle(
-                color = colors.correct.copy(alpha = 0.65f),
-                radius = w * 0.025f,
-                center = Offset(gridLeft + gridWidth * 0.5f, gridTop + gridHeight * 0.5f)
-            )
-
-            // Folder front flap.
-            drawRoundRect(
-                color = colors.paperElevated,
-                topLeft = Offset(w * 0.06f, h * 0.46f),
-                size = Size(w * 0.88f, h * 0.44f),
-                cornerRadius = CornerRadius(w * 0.10f)
-            )
-            drawRoundRect(
-                color = colors.sageAccent,
-                topLeft = Offset(w * 0.06f, h * 0.46f),
-                size = Size(w * 0.88f, h * 0.44f),
-                cornerRadius = CornerRadius(w * 0.10f),
-                style = Stroke(width = 1.dp.toPx())
-            )
-            drawLine(
-                color = colors.sageAccent.copy(alpha = 0.75f),
-                start = Offset(w * 0.22f, h * 0.68f),
-                end = Offset(w * 0.62f, h * 0.68f),
-                strokeWidth = 1.4.dp.toPx(),
-                cap = StrokeCap.Round
-            )
         }
     }
 }

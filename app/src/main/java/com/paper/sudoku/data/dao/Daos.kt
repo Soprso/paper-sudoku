@@ -138,6 +138,18 @@ interface DailyPuzzleDao {
 
 @Dao
 interface GameSessionDao {
+    @Query("DELETE FROM game_sessions WHERE ownerUid = :uid")
+    suspend fun eraseSessions(uid: String)
+
+    @Query("DELETE FROM daily_puzzles WHERE ownerUid = :uid")
+    suspend fun eraseDaily(uid: String)
+
+    @Query("DELETE FROM pencil_outbox WHERE uid = :uid")
+    suspend fun eraseOperations(uid: String)
+
+    @Query("DELETE FROM pencil_purchases WHERE uid = :uid")
+    suspend fun erasePurchases(uid: String)
+
     // --- Owner-scoped production queries ---------------------------------
     @Query("SELECT * FROM game_sessions WHERE ownerUid = :ownerUid AND sessionKey = :key LIMIT 1")
     suspend fun getByKeyForOwner(key: String, ownerUid: String): GameSessionEntity?
