@@ -48,7 +48,9 @@ internal fun verifyAdMob(query: String, unit: String, keys: SsvKeySource): Verif
         fields[name] = try { URLDecoder.decode(pair.substringAfter('='), Charsets.UTF_8) }
             catch (_: IllegalArgumentException) { invalid("parameter_encoding") }
     }
-    if (fields["ad_unit"] != unit) invalid("ad_unit", "UNEXPECTED_REWARD")
+    // A signed Console probe verifies delivery, not an impression on the configured unit.
+    val probe = fields["custom_data"] == "paper_sudoku_ssv_verification_v1"
+    if (!probe && fields["ad_unit"] != unit) invalid("ad_unit", "UNEXPECTED_REWARD")
     if (fields["reward_amount"] != "1") invalid("reward_amount", "UNEXPECTED_REWARD")
     if (fields["reward_item"] != "cosmetic") invalid("reward_item", "UNEXPECTED_REWARD")
     val customData = fields["custom_data"] ?: invalid("custom_data_missing")
@@ -57,7 +59,7 @@ internal fun verifyAdMob(query: String, unit: String, keys: SsvKeySource): Verif
     // Google documents epoch milliseconds but also supplies microsecond examples.
     val time = fields["timestamp"]?.toLongOrNull()?.takeIf { it > 0 } ?: invalid("timestamp")
     val millis = if (time >= 1_000_000_000_000_000L) time / 1000 else time
-    if (customData == "paper_sudoku_ssv_verification_v1") return VerifiedSsv.Probe(millis)
+    if (probe) return VerifiedSsv.Probe(millis)
     if (!customData.matches(Regex("[A-Za-z0-9_-]{43}"))) invalid("custom_data_format")
     return VerifiedSsv.Reward(customData, transaction.lowercase(), millis)
 }

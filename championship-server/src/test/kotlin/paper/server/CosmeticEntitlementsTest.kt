@@ -46,7 +46,8 @@ class CosmeticEntitlementsTest {
         val probe = signed(marker)
         assertEquals(200, client.get(endpoint + probe).status.value)
         assertEquals(401, client.get(endpoint + signed(nonce).replace(nonce, marker)).status.value)
-        assertEquals(400, client.get(endpoint + signed(marker, unit = "9999999999")).status.value)
+        assertEquals(200, client.get(endpoint + signed(marker, unit = "9999999999")).status.value)
+        assertEquals(400, client.get(endpoint + signed(nonce, unit = "9999999999")).status.value)
         assertEquals(400, client.get(endpoint + signed(marker + "x")).status.value)
         assertEquals(404, client.get(endpoint + signed(nonce)).status.value)
         assertEquals(404, client.post("/v1/cosmetics/reward-session").status.value)
@@ -59,10 +60,12 @@ class CosmeticEntitlementsTest {
     @Test fun `probe never consumes a transaction or grants when rewards are enabled`() {
         val nonce = start("cyber_neon")
         val before = f.db.docs.toMap()
-        val probe = signed(marker)
+        val probe = signed(marker, unit = "9999999999")
         assertThrows(Rejected::class.java) { service().verifySsv(probe) }
         val both = service(verification = true)
         repeat(2) { both.verifySsv(probe) }
+        val wrongUnit = assertThrows(Rejected::class.java) { both.verifySsv(signed(nonce, unit = "9999999999")) }
+        assertEquals("UNEXPECTED_REWARD", wrongUnit.code)
         assertEquals(before, f.db.docs)
         both.verifySsv(signed(nonce)) // Same transaction ID, now a valid reward.
         assertEquals(listOf("cyber_neon"), f.db.read(path)!!.data["skins"])
