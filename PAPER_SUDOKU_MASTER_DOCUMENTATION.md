@@ -82,6 +82,35 @@ engagement logic or Saturday Championship:
 The approved debug build was manually installed on the connected Nothing
 device. These changes are not merged to `master`, deployed, or published.
 
+## Board Studio — development build
+
+Classic (9×9), Mini (6×6) and Hex (16×16) share `BoardStudioHost` at the
+gameplay destination. The palette button beside Settings opens a two-column
+bottom sheet in portrait or a scrollable dialog in landscape. Selecting a
+card updates gameplay immediately; **Restore Classic Paper** returns to the
+original production colors. All styles are free and available offline.
+
+`BoardSkinRegistry` provides light and dark variants of Classic Paper, Sakura
+Blossom, Ocean Breeze, Emerald Forest, Royal Amethyst, Golden Royal, Cyber
+Neon and Arctic Frost. It resolves the current app theme locally, without
+changing the global Material theme. To add a style, give `BoardSkinId` a
+stable storage key and register a name and both palettes in `BoardSkins.kt`.
+Cards are generated from the registry. Derived inks and major grid lines are
+contrast-adjusted once; previews draw a static sample without game sessions.
+Existing score and completion animations reuse the selected colors.
+
+`SettingsRepository` stores `device_board_skin` separately from account and
+cloud settings. Missing and unknown keys resolve to Classic Paper. The game
+ViewModel suspends the running clock while the selector is open and respects
+an existing pause. Skin changes do not edit the puzzle, history or score.
+
+Verification: debug APK built and installed in place on the Nothing device.
+Three focused `BoardStudioTest` cases passed: registry and representative
+contrast checks, DataStore reopening and fallback, and live Mini game state,
+notes, undo and pause preservation. Classic colors stay unchanged rather than
+being contrast-adjusted. Visual checks across the 96 mode, orientation, theme
+and skin combinations remain manual.
+
 ## Table of contents
 
 1. [Executive summary](#1-executive-summary)

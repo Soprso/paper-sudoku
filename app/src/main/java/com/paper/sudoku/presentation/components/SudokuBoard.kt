@@ -67,6 +67,7 @@ import com.paper.sudoku.presentation.game.LockBubbleEvent
 import com.paper.sudoku.presentation.game.HintBulbEvent
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import com.paper.sudoku.presentation.game.studio.LocalBoardPalette
 import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.opticalSp
 import kotlinx.coroutines.coroutineScope
@@ -141,6 +142,7 @@ fun SudokuBoard(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSudokuColors.current
+    val styled = LocalBoardPalette.current?.classic == false
     val n = geometry.size
     val selectedRow = selectedIndex?.let(geometry::row)
     val selectedCol = selectedIndex?.let(geometry::col)
@@ -294,15 +296,15 @@ fun SudokuBoard(
 
                 var fill: Color? = null
                 if (isRelated && !isMatching) fill = colors.relatedCell
-                if (isMatching) fill = colors.matchingNumberCell
+                if (isMatching) fill = if (styled && isSelected) colors.matchingCell else colors.matchingNumberCell
                 // Matching selection keeps its sage interior; the pink outline
                 // below remains the strongest selection cue.
                 if (isSelected && !isMatching) fill = colors.pinkAccentSoft
                 if (highlightMistakes && index in errorIndices) {
-                    fill = blend(fill ?: colors.gridBackground, colors.error, 0.28f)
+                    fill = if (styled) colors.errorWash else blend(fill ?: colors.gridBackground, colors.error, 0.28f)
                 }
                 if (cells[index].hinted) {
-                    fill = blend(fill ?: colors.gridBackground, colors.hint, 0.10f)
+                    fill = if (styled) colors.hintWash else blend(fill ?: colors.gridBackground, colors.hint, 0.10f)
                 }
                 // Hint highlighting: the relevant unit gets a faint sage wash,
                 // the deduced cell (later levels) a stronger blue wash.
@@ -1100,8 +1102,9 @@ fun HintBulb(
     val bulbSize = (cell * 0.42f).coerceIn(13.dp, 20.dp)
 
     // Bright golden-yellow glow, visible in both light and dark themes.
-    val glowCore = Color(0xFFFFF0B0)
-    val glowMid = Color(0xFFFFD84A)
+    val palette = LocalBoardPalette.current?.takeUnless { it.classic }
+    val glowCore = palette?.colors?.hintWash ?: Color(0xFFFFF0B0)
+    val glowMid = palette?.colors?.hint ?: Color(0xFFFFD84A)
 
     // Animation channels, reset together when a new reminder event arrives.
     val alphaAnim = remember(event.id) { Animatable(0f) }

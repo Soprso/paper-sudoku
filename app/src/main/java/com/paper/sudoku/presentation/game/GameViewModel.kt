@@ -42,6 +42,7 @@ import com.paper.sudoku.domain.board.BoardPosition
 import com.paper.sudoku.domain.board.BoardSession
 import com.paper.sudoku.domain.model.AppSettings
 import com.paper.sudoku.domain.model.BoardGeometry
+import com.paper.sudoku.domain.model.BoardSkinId
 import com.paper.sudoku.domain.model.Difficulty
 import com.paper.sudoku.domain.model.GameMode
 import com.paper.sudoku.domain.model.GameStatus
@@ -290,6 +291,45 @@ class GameViewModel(
         initialValue = AppSettings()
     )
     val settings: StateFlow<AppSettings> = settingsFlow
+
+    internal val boardSkin = settingsRepository.boardSkin.stateIn(
+        viewModelScope, SharingStarted.Eagerly, BoardSkinId.CLASSIC
+    )
+    private val studioVisible = MutableStateFlow(false)
+    internal val boardStudioOpen = studioVisible.asStateFlow()
+    private val studioSaveFailed = MutableStateFlow(false)
+    internal val boardSkinSaveFailed = studioSaveFailed.asStateFlow()
+    private var resumeAfterStudio = false
+
+    internal fun selectBoardSkin(id: BoardSkinId) {
+        applicationScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                settingsRepository.setBoardSkin(id)
+                studioSaveFailed.value = false
+            } catch (_: java.io.IOException) {
+                studioSaveFailed.value = true
+            }
+        }
+    }
+
+    // Freeze only the clock: the regular pause overlay clears hint state, saves
+    // the session and removes the board that should remain visible here.
+    internal fun openBoardStudio() {
+        val ui = state.value
+        if (studioVisible.value || ui.isLoading || ui.isFinishing || ui.pencilBusy || ui.rewardedAdInProgress) return
+        resumeAfterStudio = running && !ui.paused
+        pauseTimer()
+        studioVisible.value = true
+    }
+
+    internal fun closeBoardStudio() {
+        if (!studioVisible.value) return
+        studioVisible.value = false
+        val ui = state.value
+        if (resumeAfterStudio && !ui.paused && !ui.isLoading && !ui.isFinishing &&
+            ui.status == GameStatus.IN_PROGRESS) startTimer()
+        resumeAfterStudio = false
+    }
 
     private var storedGame: StoredGame? = null
     private var session: PlaySession? = null
@@ -1627,6 +1667,10 @@ class GameViewModel(
 
     private fun startTimer() {
         if (running) return
+        if (studioVisible.value) {
+            resumeAfterStudio = true
+            return
+        }
         runStartedAt = SystemClock.elapsedRealtime()
         running = true
         _elapsedMillis.value = baseElapsed

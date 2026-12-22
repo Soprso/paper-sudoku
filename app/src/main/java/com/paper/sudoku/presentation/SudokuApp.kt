@@ -82,6 +82,7 @@ import com.paper.sudoku.domain.model.GameMode
 import com.paper.sudoku.domain.retention.NotificationOnboarding
 import com.paper.sudoku.presentation.game.GameScreen
 import com.paper.sudoku.presentation.game.GameViewModel
+import com.paper.sudoku.presentation.game.studio.BoardStudioHost
 import com.paper.sudoku.presentation.global.GlobalDestination
 import com.paper.sudoku.presentation.global.GlobalComingSoon
 import com.paper.sudoku.presentation.global.ChampionshipGuide
@@ -610,40 +611,42 @@ fun SudokuApp(
                         }
                     }
                     val viewModel: GameViewModel = viewModel(factory = factory)
-                    GameScreen(
-                        inventory = app.pencils,
-                        signIn = { signInForPencils() },
-                        onItems = {
-                            viewModel.pauseGame()
-                            navController.navigate(Routes.PENCIL_ITEMS) { launchSingleTop = true }
-                        },
-                        viewModel = viewModel,
-                        onBack = { navController.popBackStack() },
-                        onNextLevel = { difficulty, level ->
-                            navController.navigate(
-                                Routes.game(
-                                    mode = GameMode.LEVEL,
-                                    difficulty = difficulty,
-                                    level = level
-                                )
-                            ) {
-                                popUpTo(Routes.HOME) { inclusive = false }
-                                launchSingleTop = true
-                            }
-                        },
-                        onHome = {
-                            if (!navController.popBackStack(Routes.HOME, inclusive = false)) {
-                                navController.navigate(Routes.HOME) {
-                                    popUpTo(0)
+                    BoardStudioHost(viewModel) {
+                        GameScreen(
+                            inventory = app.pencils,
+                            signIn = { signInForPencils() },
+                            onItems = {
+                                viewModel.pauseGame()
+                                navController.navigate(Routes.PENCIL_ITEMS) { launchSingleTop = true }
+                            },
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() },
+                            onNextLevel = { difficulty, level ->
+                                navController.navigate(
+                                    Routes.game(
+                                        mode = GameMode.LEVEL,
+                                        difficulty = difficulty,
+                                        level = level
+                                    )
+                                ) {
+                                    popUpTo(Routes.HOME) { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                            },
+                            onHome = {
+                                if (!navController.popBackStack(Routes.HOME, inclusive = false)) {
+                                    navController.navigate(Routes.HOME) {
+                                        popUpTo(0)
+                                    }
+                                }
+                            },
+                            onSettings = {
+                                navController.navigate(Routes.SETTINGS) {
+                                    launchSingleTop = true
                                 }
                             }
-                        },
-                        onSettings = {
-                            navController.navigate(Routes.SETTINGS) {
-                                launchSingleTop = true
-                            }
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }

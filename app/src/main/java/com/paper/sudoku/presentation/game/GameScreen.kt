@@ -16,6 +16,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +53,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
@@ -129,6 +131,7 @@ import com.paper.sudoku.data.repository.PencilStage
 import com.paper.sudoku.presentation.profile.AchievementUnlockedDialog
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import com.paper.sudoku.presentation.game.studio.LocalBoardPalette
 import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.PaperTypography
 import com.paper.sudoku.presentation.theme.difficultyColor
@@ -346,8 +349,9 @@ fun GameScreen(
     // (keyed on both the viewModel and foregroundState), so an old
     // session's timer can't leak into a newly opened one. The reminder is
     // purely presentational: it never triggers or consumes a hint.
-    LaunchedEffect(viewModel, foregroundState.value) {
-        if (!foregroundState.value) return@LaunchedEffect
+    val studioOpen by viewModel.boardStudioOpen.collectAsStateWithLifecycle()
+    LaunchedEffect(viewModel, foregroundState.value, studioOpen) {
+        if (!foregroundState.value || studioOpen) return@LaunchedEffect
         // (Re)starting the loop happens on entry and whenever the screen
         // returns to the foreground; reset the idle window so a bulb can't
         // fire instantly from time accumulated while the screen was hidden.
@@ -466,6 +470,7 @@ fun GameScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .background(checkNotNull(LocalBoardPalette.current).backdrop)
             .paperTexture(colors)
     ) {
         if (state.isLoading) {
@@ -517,6 +522,7 @@ fun GameScreen(
                     viewModel.pauseGame()
                 },
                 onSettings = onSettings,
+                onStudio = viewModel::openBoardStudio,
                 onUndo = {},
                 onErase = {},
                 onNotes = {},
@@ -570,6 +576,7 @@ fun GameScreen(
                     viewModel.pauseGame()
                 },
                 onSettings = onSettings,
+                onStudio = viewModel::openBoardStudio,
                 hintBulb = hintBulbEvent,
                 onHintBulbFinished = { hintBulbEvent = null },
                 onRevealStart = onRevealStart,
@@ -847,6 +854,7 @@ private fun GameplayLayout(
     onBack: () -> Unit,
     onPause: () -> Unit,
     onSettings: () -> Unit,
+    onStudio: () -> Unit,
     onUndo: () -> Unit,
     onErase: () -> Unit,
     onNotes: () -> Unit,
@@ -952,6 +960,7 @@ private fun GameplayLayout(
                         onBack = onBack,
                         onPause = onPause,
                         onSettings = onSettings,
+                        onStudio = onStudio,
                         compact = sizing.compact,
                         condensed = sizing.condensedHeader
                     )
@@ -1024,6 +1033,7 @@ private fun GameplayLayout(
                         onBack = onBack,
                         onPause = onPause,
                         onSettings = onSettings,
+                        onStudio = onStudio,
                         compact = sizing.compact,
                         condensed = sizing.condensedHeader
                     )
@@ -1419,6 +1429,7 @@ private fun GameTopBar(
     onBack: () -> Unit,
     onPause: () -> Unit,
     onSettings: () -> Unit,
+    onStudio: () -> Unit,
     compact: Boolean = false,
     condensed: Boolean = false
 ) {
@@ -1436,9 +1447,11 @@ private fun GameTopBar(
                 onClick = onBack
             )
             Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
                 DifficultyHeading(state, colors, compact, condensed = true)
             }
+            PaperIconButton(Icons.Outlined.Palette, "Board Studio", onStudio)
+            Spacer(Modifier.width(6.dp))
             PaperIconButton(
                 icon = Icons.Outlined.Settings,
                 contentDescription = "Open settings",
@@ -1464,6 +1477,8 @@ private fun GameTopBar(
                     onClick = onBack
                 )
                 Spacer(Modifier.weight(1f))
+                PaperIconButton(Icons.Outlined.Palette, "Board Studio", onStudio)
+                Spacer(Modifier.width(8.dp))
                 PaperIconButton(
                     icon = Icons.Outlined.Settings,
                     contentDescription = "Open settings",
@@ -1790,9 +1805,17 @@ internal fun ToolButton(
 ) {
     val colors = LocalSudokuColors.current
     val shape = RoundedCornerShape(14.dp)
-    val surface = if (active) activeColor.copy(alpha = 0.13f) else colors.paperElevated
+    val palette = LocalBoardPalette.current?.takeUnless { it.classic }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val surface = when {
+        pressed && enabled && palette != null -> palette.toolPressed
+        active -> palette?.toolActive ?: activeColor.copy(alpha = 0.13f)
+        else -> colors.paperElevated
+    }
     val border = when {
         active -> activeColor.copy(alpha = 0.8f)
+        enabled && palette != null -> colors.lineThick
         enabled -> tint.copy(alpha = 0.35f)
         else -> colors.border
     }
@@ -1804,7 +1827,7 @@ internal fun ToolButton(
 
     Column(
         modifier = modifier
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled, interactionSource = interaction, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
@@ -1832,12 +1855,16 @@ internal fun ToolButton(
                 Text(
                     text = badge,
                     style = PaperTypography.labelSmall.copy(fontFamily = HandwrittenFamily, fontSize = 15.sp),
-                    color = colors.ink,
+                    color = if (palette == null) colors.ink else tint,
                     modifier = Modifier.align(Alignment.TopEnd)
                         .then(if (badgeDescription == null) Modifier else Modifier.clearAndSetSemantics {
                             contentDescription = badgeDescription
                         })
-                        .background(colors.paperElevated, RoundedCornerShape(8.dp))
+                        .background(
+                            if (palette == null) colors.paperElevated
+                            else if (badgeDescription != null) palette.hintBadge else palette.pencilBadge,
+                            RoundedCornerShape(8.dp)
+                        )
                         .padding(horizontal = 4.dp, vertical = 1.dp)
                 )
             }
@@ -1930,10 +1957,13 @@ private fun NumberPadButton(
         }
     }
 
+    val palette = LocalBoardPalette.current?.takeUnless { it.classic }
     val buttonBackground = when {
         pressed && enabled && (isCompleted || isHighlighted) -> colors.sageAccentSoft
         pressed && enabled -> colors.pinkAccentSoft
         isCompleted -> colors.sageAccentSoft
+        isHighlighted && enabled && palette != null -> colors.selectedCell
+        palette != null -> palette.key
         else -> if (colors.isDark) colors.paperElevated else colors.paper
     }
 
@@ -1947,7 +1977,7 @@ private fun NumberPadButton(
         pressed && enabled -> colors.pinkAccent
         isCompleted -> colors.sageAccent
         isHighlighted && enabled -> colors.sageAccent
-        enabled -> colors.sageAccent.copy(alpha = 0.55f)
+        enabled -> palette?.keyBorder ?: colors.sageAccent.copy(alpha = 0.55f)
         else -> colors.border
     }
     val borderWidth = if ((isHighlighted && enabled) || (pressed && enabled)) 1.5.dp else 1.dp

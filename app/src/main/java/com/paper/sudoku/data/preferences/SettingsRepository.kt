@@ -21,11 +21,13 @@ import com.paper.sudoku.data.partition.PartitionState
 import com.paper.sudoku.data.repository.ChallengeVaultAccess
 import com.paper.sudoku.domain.model.AppSettings
 import com.paper.sudoku.domain.model.AppFont
+import com.paper.sudoku.domain.model.BoardSkinId
 import com.paper.sudoku.domain.model.PlayerProfile
 import com.paper.sudoku.domain.model.ThemeMode
 import com.paper.sudoku.domain.retention.ReminderFrequency
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -113,6 +115,14 @@ class SettingsRepository(
     val activePartition: Flow<String> = flow {
         partitionState.awaitReady()
         emitAll(partitionState.active)
+    }
+
+    // Like the font, this belongs to the device, not a profile or its cloud payload.
+    val boardSkin = preferences().map { BoardSkinId.fromStorage(it[DEVICE_BOARD_SKIN]) }
+        .distinctUntilChanged()
+
+    suspend fun setBoardSkin(id: BoardSkinId) {
+        dataStore.edit { it[DEVICE_BOARD_SKIN] = id.storageKey }
     }
 
     val settings: Flow<AppSettings> = partitioned { prefs, owner ->
@@ -780,6 +790,7 @@ class SettingsRepository(
             entries.forEach { (key, _) ->
                 val name = key.name
                 if (name.startsWith(PartitionIds.DATA_PREFIX) ||
+                    name == DEVICE_BOARD_SKIN.name ||
                     name.startsWith("guest_claim_") ||
                     name == LEGACY_MIGRATION_DONE.name ||
                     name == LEGACY_MIGRATION_OWNER.name
@@ -1151,6 +1162,7 @@ class SettingsRepository(
 
     private companion object {
         val DEVICE_FONT_STYLE = stringPreferencesKey("device_font_style")
+        private val DEVICE_BOARD_SKIN = stringPreferencesKey("device_board_skin")
         // Legacy, unprefixed keys used only by the one-time migration.
         val LEGACY_MIGRATION_DONE = booleanPreferencesKey("partition_migration_v1_done")
         val LEGACY_MIGRATION_OWNER = stringPreferencesKey("partition_migration_v1_owner")
