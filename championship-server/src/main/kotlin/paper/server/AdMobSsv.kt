@@ -19,11 +19,16 @@ internal sealed interface VerifiedSsv {
 // https://developers.google.com/admob/android/ssv — sign the unmodified encoded
 // query, excluding the final &signature=...&key_id=... (not the URL or path).
 internal fun verifyAdMob(query: String, unit: String, keys: SsvKeySource): VerifiedSsv {
-    fun invalid(): Nothing = throw Rejected(400, "INVALID_SSV")
-    if (query.length !in 1..4096 || query.any { it.code !in 33..126 }) invalid()
+    // Log only fixed stage labels, never the callback, field names or values.
+    fun invalid(stage: String, code: String = "INVALID_SSV"): Nothing {
+        log("ssv_rejected", "verify", stage)
+        throw Rejected(400, code)
+    }
+    if (query.length !in 1..4096) invalid("query_length")
+    if (query.any { it.code !in 33..126 }) invalid("query_encoding")
     val signed = query.substringBefore("&signature=")
     val end = Regex("&signature=([a-zA-Z0-9_-]{80,110}={0,2})&key_id=([0-9]{1,12})")
-        .matchEntire(query.drop(signed.length)) ?: invalid()
+        .matchEntire(query.drop(signed.length)) ?: invalid("signature_key_id_format")
     val key = keys.get(end.groupValues[2]) ?: throw Rejected(401, "UNKNOWN_KEY")
     val valid = runCatching {
         Signature.getInstance("SHA256withECDSA").run {
@@ -36,20 +41,24 @@ internal fun verifyAdMob(query: String, unit: String, keys: SsvKeySource): Verif
     val fields = mutableMapOf<String, String>()
     for (pair in signed.split('&')) {
         val name = pair.substringBefore('=')
-        if ('=' !in pair || !name.matches(Regex("[a-z_]+")) || name in fields ||
-            name == "signature" || name == "key_id") invalid()
+        if ('=' !in pair) invalid("parameter_format")
+        if (!name.matches(Regex("[a-z_]+"))) invalid("parameter_name")
+        if (name in fields) invalid("duplicate_parameter")
+        if (name == "signature" || name == "key_id") invalid("reserved_parameter")
         fields[name] = try { URLDecoder.decode(pair.substringAfter('='), Charsets.UTF_8) }
-            catch (_: IllegalArgumentException) { invalid() }
+            catch (_: IllegalArgumentException) { invalid("parameter_encoding") }
     }
-    ensure(fields["ad_unit"] == unit && fields["reward_amount"] == "1" &&
-        fields["reward_item"] == "cosmetic", 400, "UNEXPECTED_REWARD")
-    val customData = fields["custom_data"] ?: invalid()
-    val transaction = fields["transaction_id"]?.takeIf { it.matches(Regex("[a-fA-F0-9]{16,128}")) } ?: invalid()
+    if (fields["ad_unit"] != unit) invalid("ad_unit", "UNEXPECTED_REWARD")
+    if (fields["reward_amount"] != "1") invalid("reward_amount", "UNEXPECTED_REWARD")
+    if (fields["reward_item"] != "cosmetic") invalid("reward_item", "UNEXPECTED_REWARD")
+    val customData = fields["custom_data"] ?: invalid("custom_data_missing")
+    val transaction = fields["transaction_id"] ?: invalid("transaction_id_missing")
+    if (!transaction.matches(Regex("[a-fA-F0-9]{16,128}"))) invalid("transaction_id_format")
     // Google documents epoch milliseconds but also supplies microsecond examples.
-    val time = fields["timestamp"]?.toLongOrNull()?.takeIf { it > 0 } ?: invalid()
+    val time = fields["timestamp"]?.toLongOrNull()?.takeIf { it > 0 } ?: invalid("timestamp")
     val millis = if (time >= 1_000_000_000_000_000L) time / 1000 else time
     if (customData == "paper_sudoku_ssv_verification_v1") return VerifiedSsv.Probe(millis)
-    if (!customData.matches(Regex("[A-Za-z0-9_-]{43}"))) invalid()
+    if (!customData.matches(Regex("[A-Za-z0-9_-]{43}"))) invalid("custom_data_format")
     return VerifiedSsv.Reward(customData, transaction.lowercase(), millis)
 }
 
