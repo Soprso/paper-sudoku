@@ -510,6 +510,14 @@ service cloud.firestore {
         allow delete: if false;
       }
 
+      // Cosmetic entitlements are server-authoritative. The client may read
+      // its own cache source, but only the Render/Firebase Admin service can
+      // create or update this document after AdMob SSV verification.
+      match /cosmetics/entitlements {
+        allow get: if owner();
+        allow list, write: if false;
+      }
+
       match /meta/statistics {
         allow read: if owner();
         allow create, update:

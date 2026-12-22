@@ -85,7 +85,8 @@ internal fun Application.api(
     playServiceAccount: String = "",
     saturdayChampionshipEnabled: Boolean = true,
     deletion: AccountDeletion? = null,
-    identities: PurchaseIdentity? = null
+    identities: PurchaseIdentity? = null,
+    cosmetics: CosmeticEntitlements? = null
 ) {
     val pencils = Pencils(events.db, events.clock, play, identities)
     val challengeVault = ChallengeVault(events.db, events.clock, play, identities)
@@ -108,6 +109,17 @@ internal fun Application.api(
     val capacity = Semaphore(16)
     val readiness = Readiness(events.db)
     routing {
+        if (cosmetics != null) get("/v1/cosmetics/ssv") {
+            limits.take("ssv", 300)
+            ensure(capacity.tryAcquire(), 503, "BUSY")
+            try {
+                val raw = call.request.uri.substringAfter('?', "")
+                withContext(Dispatchers.IO) { cosmetics.verifySsv(raw) }
+                call.reply(mapOf("accepted" to true))
+            } finally {
+                capacity.release()
+            }
+        }
         route("/internal/play/void") {
             post {
                 limits.take("play-void", 30)
@@ -179,6 +191,10 @@ internal fun Application.api(
                 if (deletion != null && identities != null && !actor.googleSubject.isNullOrBlank() &&
                     at.epochSecond - actor.authenticatedAt in 0..300) pencils.recover(actor)
                 else pencils.balance(uid)
+            }
+            if (cosmetics != null) endpoint("cosmetics/reward-session", HttpMethod.Post, "cosmeticId") {
+                limits.take("cosmetics:$uid", 6)
+                cosmetics.begin(uid, field("cosmeticId"))
             }
             endpoint("pencils/reserve", HttpMethod.Post, "use", "revision", "attempt", "board", "input") {
                 pencils.reserve(uid, field("use"), field("revision").toLong(), field("attempt"), field("board"), field("input"))

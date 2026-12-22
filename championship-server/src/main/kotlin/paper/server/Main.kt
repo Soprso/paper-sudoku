@@ -46,6 +46,11 @@ internal class Settings(env: Map<String, String>) {
             }
             it == "true"
         } ?: false
+    val cosmeticEntitlementsEnabled =
+        env["COSMETIC_ENTITLEMENTS_ENABLED"]?.equals("true", ignoreCase = true) == true
+    val cosmeticRewardAdUnitId = env["COSMETIC_REWARDED_AD_UNIT_ID"].orEmpty()
+        .also { if (cosmeticEntitlementsEnabled) require(it.matches(Regex("ca-app-pub-[0-9]{16}/[0-9]+")) &&
+            !it.startsWith("ca-app-pub-3940256099942544/") && !it.endsWith("/5284066826")) }
     init {
         val production = env.getValue("PRODUCTION_PROJECT_ID")
         require(listOf(project, production).all { it.matches(Regex("[a-z][a-z0-9-]{4,28}[a-z0-9]")) })
@@ -155,6 +160,8 @@ fun main(args: Array<String>) {
     }
     require(settings.isDevelopment || identities != null) { "Production purchase identity key required" }
     // Operational interlock: enable only after publishing and testing the write fence.
+    val cosmetics = if (settings.cosmeticEntitlementsEnabled)
+        CosmeticEntitlements(events.db, events.clock, settings.cosmeticRewardAdUnitId) else null
     val deletion = if (System.getenv("ACCOUNT_DELETION_ENABLED") == "true") {
         require(identities != null && !settings.saturdayChampionshipEnabled)
         AccountDeletion(events.db, events.clock) { uid ->
@@ -182,7 +189,7 @@ fun main(args: Array<String>) {
             play = play,
             playVoid = playVoid,
             saturdayChampionshipEnabled = settings.saturdayChampionshipEnabled,
-            deletion = deletion, identities = identities
+            deletion = deletion, identities = identities, cosmetics = cosmetics
         )
     }
     Runtime.getRuntime().addShutdownHook(Thread {

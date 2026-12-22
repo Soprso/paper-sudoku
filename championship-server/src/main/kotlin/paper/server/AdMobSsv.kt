@@ -1,0 +1,87 @@
+package paper.server
+
+import kotlinx.serialization.json.*
+import java.net.URI
+import java.net.URLDecoder
+import java.security.KeyFactory
+import java.security.PublicKey
+import java.security.Signature
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
+import javax.net.ssl.HttpsURLConnection
+
+internal fun interface SsvKeySource { fun get(id: String): PublicKey? }
+internal data class AdReward(val nonce: String, val transaction: String, val time: Long)
+
+// https://developers.google.com/admob/android/ssv — sign the unmodified encoded
+// query, excluding the final &signature=...&key_id=... (not the URL or path).
+internal fun verifyAdMob(query: String, unit: String, keys: SsvKeySource): AdReward {
+    fun invalid(): Nothing = throw Rejected(400, "INVALID_SSV")
+    if (query.length !in 1..4096 || query.any { it.code !in 33..126 }) invalid()
+    val signed = query.substringBefore("&signature=")
+    val end = Regex("&signature=([a-zA-Z0-9_-]{80,110}={0,2})&key_id=([0-9]{1,12})")
+        .matchEntire(query.drop(signed.length)) ?: invalid()
+    val key = keys.get(end.groupValues[2]) ?: throw Rejected(401, "UNKNOWN_KEY")
+    val valid = runCatching {
+        Signature.getInstance("SHA256withECDSA").run {
+            initVerify(key)
+            update(signed.toByteArray(Charsets.UTF_8))
+            verify(Base64.getUrlDecoder().decode(end.groupValues[1]))
+        }
+    }.getOrDefault(false)
+    ensure(valid, 401, "INVALID_SIGNATURE")
+    val fields = mutableMapOf<String, String>()
+    for (pair in signed.split('&')) {
+        val name = pair.substringBefore('=')
+        if ('=' !in pair || !name.matches(Regex("[a-z_]+")) || name in fields ||
+            name == "signature" || name == "key_id") invalid()
+        fields[name] = try { URLDecoder.decode(pair.substringAfter('='), Charsets.UTF_8) }
+            catch (_: IllegalArgumentException) { invalid() }
+    }
+    ensure(fields["ad_unit"] == unit && fields["reward_amount"] == "1" &&
+        fields["reward_item"] == "cosmetic", 400, "UNEXPECTED_REWARD")
+    val nonce = fields["custom_data"]?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{43}")) } ?: invalid()
+    val transaction = fields["transaction_id"]?.takeIf { it.matches(Regex("[a-fA-F0-9]{16,128}")) } ?: invalid()
+    // Google documents epoch milliseconds but also supplies microsecond examples.
+    val time = fields["timestamp"]?.toLongOrNull()?.takeIf { it > 0 } ?: invalid()
+    return AdReward(nonce, transaction.lowercase(), if (time >= 1_000_000_000_000_000L) time / 1000 else time)
+}
+
+internal class GoogleSsvKeySource : SsvKeySource {
+    private var keys = emptyMap<String, PublicKey>()
+    private var refreshed = 0L
+    private var attempted = 0L
+
+    @Synchronized override fun get(id: String): PublicKey? {
+        val now = System.currentTimeMillis()
+        val age = now - refreshed
+        if (age < 6 * 3600_000L && id in keys) return keys[id]
+        if (now - attempted >= 60_000L) {
+            attempted = now
+            val connection = URI("https://www.gstatic.com/admob/reward/verifier-keys.json")
+                .toURL().openConnection() as HttpsURLConnection
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = 4000
+                connection.readTimeout = 4000
+                val body = connection.inputStream.use { it.readNBytes(65536).decodeToString() }
+                keys = parse(body).also { check(it.isNotEmpty()) }
+                refreshed = now
+            } catch (error: Exception) {
+                if (age >= 24 * 3600_000L || id !in keys) throw Rejected(503, "KEYS_UNAVAILABLE")
+            } finally {
+                connection.disconnect()
+            }
+        }
+        ensure(now - refreshed < 24 * 3600_000L, 503, "KEYS_UNAVAILABLE")
+        return keys[id]
+    }
+
+    internal fun parse(body: String) = Json.parseToJsonElement(body).jsonObject.getValue("keys").jsonArray
+        .associate { element ->
+            val row = element.jsonObject
+            val encoded = Base64.getDecoder().decode(row.getValue("base64").jsonPrimitive.content)
+            row.getValue("keyId").jsonPrimitive.content to
+                KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(encoded))
+        }
+}

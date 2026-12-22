@@ -1,0 +1,113 @@
+package paper.server
+
+import io.ktor.client.request.*
+import io.ktor.client.statement.bodyAsText
+import kotlinx.serialization.json.*
+import io.ktor.http.*
+import io.ktor.server.testing.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
+
+class CosmeticEntitlementsTest {
+    private val f = Fixture()
+    private val pair = KeyPairGenerator.getInstance("EC").apply {
+        initialize(ECGenParameterSpec("secp256r1"))
+    }.generateKeyPair()
+    private val keys = GoogleSsvKeySource().parse(
+        """{"keys":[{"keyId":3335741209,"base64":"${Base64.getEncoder().encodeToString(pair.public.encoded)}"}]}"""
+    )
+    private fun service() = CosmeticEntitlements(f.db, f.clock, "1234567890") { keys[it] }
+    private val path = "users/alice/cosmetics/entitlements"
+    private fun start(id: String, uid: String = "alice") = service().begin(uid, id).text("sessionId")
+    private fun signed(nonce: String, transaction: String = "a".repeat(32), unit: String = "1234567890"): String {
+        val content = "ad_network=1953547073528090325&ad_unit=$unit&custom_data=$nonce&reward_amount=1" +
+            "&reward_item=cosmetic&timestamp=${f.clock.millis()}&transaction_id=$transaction&user_id=a%2Bb"
+        val sig = Signature.getInstance("SHA256withECDSA").run {
+            initSign(pair.private)
+            update(content.toByteArray())
+            Base64.getUrlEncoder().withoutPadding().encodeToString(sign())
+        }
+        return "$content&signature=$sig&key_id=3335741209"
+    }
+
+    @Test fun `raw query is verified before any grant and the authenticated caller controls no UID`() = testApplication {
+        application { api(f.events, Identity { "alice" }, saturdayChampionshipEnabled = false, cosmetics = service()) }
+        val endpoint = "/v1/cosmetics/reward-session"
+        assertEquals(401, client.post(endpoint).status.value)
+        assertEquals(400, client.post(endpoint) {
+            bearerAuth("a")
+            contentType(ContentType.Application.Json)
+            setBody("""{"uid":"bob","cosmeticId":"cyber_neon"}""")
+        }.status.value)
+        assertThrows(Rejected::class.java) { start("original_paper") }
+        val response = client.post(endpoint) {
+            bearerAuth("a")
+            contentType(ContentType.Application.Json)
+            setBody("""{"cosmeticId":"cyber_neon"}""")
+        }
+        assertEquals(200, response.status.value)
+        val session = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+        val nonce = session.getValue("sessionId").jsonPrimitive.content
+        assertEquals("1234567890", session.getValue("adUnit").jsonPrimitive.content)
+        assertEquals(900_000L, session.getValue("expiresAt").jsonPrimitive.long -
+            session.getValue("serverNow").jsonPrimitive.long)
+        val callback = signed(nonce)
+        assertThrows(Rejected::class.java) { service().verifySsv(callback.replace("a%2Bb", "a+b")) }
+        assertThrows(Rejected::class.java) { service().verifySsv(signed(nonce, unit = "9876543210")) }
+        assertThrows(Rejected::class.java) { service().verifySsv(callback + "&custom_data=$nonce") }
+        assertNull(f.db.read(path))
+        assertEquals(200, client.get("/v1/cosmetics/ssv?$callback").status.value)
+        assertEquals(listOf("cyber_neon"), f.db.read(path)!!.data["skins"])
+    }
+
+    @Test fun `default configuration exposes neither reward route`() = testApplication {
+        application { api(f.events, Identity { "alice" }, saturdayChampionshipEnabled = false) }
+        assertEquals(404, client.post("/v1/cosmetics/reward-session").status.value)
+        assertEquals(404, client.get("/v1/cosmetics/ssv").status.value)
+        assertTrue(f.db.matching("cosmeticRewardSessions", "uid", "alice").isEmpty())
+    }
+
+    @Test fun `delivery survives restart and conflicts without replaying a transaction or a session`() {
+        val one = start("sakura_blossom")
+        val two = start("sakura_gate")
+        val callback = signed(one)
+        val other = signed(two, "b".repeat(32))
+        f.clock.time = f.clock.time.plusSeconds(3600)
+        service().verifySsv(callback)
+        service().verifySsv(callback)
+        assertEquals(true, service().begin("alice", "sakura_blossom")["alreadyUnlocked"])
+        assertThrows(Rejected::class.java) { service().verifySsv(signed(two)) }
+        assertThrows(Rejected::class.java) { service().verifySsv(signed(one, "c".repeat(32))) }
+        assertThrows(Rejected::class.java) { service().verifySsv(signed(two, "d".repeat(32))) }
+        f.db.conflict = {
+            f.db.atomic { it.update(path, mapOf("skins" to listOf("sakura_blossom", "cyber_neon"))) }
+        }
+        service().verifySsv(other)
+        assertEquals(setOf("cyber_neon", "sakura_blossom"), (f.db.read(path)!!.data["skins"] as List<*>).toSet())
+        assertEquals(listOf("sakura_gate"), f.db.read(path)!!.data["wallpapers"])
+        assertEquals(2, f.db.matching("cosmeticRewardTransactions", "uid", "alice").size)
+    }
+
+    @Test fun `closure freezes new sessions and removes both pending and processed records`() {
+        val granted = signed(start("bamboo_mist"))
+        service().verifySsv(granted)
+        val delayed = signed(start("cyber_neon"), "b".repeat(32))
+        val other = signed(start("royal_amethyst", "bob"), "c".repeat(32))
+        val deletion = AccountDeletion(f.db, f.clock, false) {}
+        deletion.begin(Principal("alice", "google", f.clock.instant().epochSecond), "alice", "a".repeat(64))
+        assertThrows(Rejected::class.java) { service().verifySsv(delayed) }
+        assertThrows(Rejected::class.java) { start("cyber_neon") }
+        deletion.process("alice")
+        assertThrows(Rejected::class.java) { service().verifySsv(granted) }
+        assertThrows(Rejected::class.java) { service().verifySsv(delayed) }
+        assertNull(f.db.read(path))
+        assertTrue(f.db.matching("cosmeticRewardSessions", "uid", "alice").isEmpty())
+        assertTrue(f.db.matching("cosmeticRewardTransactions", "uid", "alice").isEmpty())
+        service().verifySsv(other)
+        assertNotNull(f.db.read("users/bob/cosmetics/entitlements"))
+    }
+}
