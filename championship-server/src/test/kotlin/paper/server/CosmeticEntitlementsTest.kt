@@ -25,9 +25,11 @@ class CosmeticEntitlementsTest {
         CosmeticEntitlements(f.db, f.clock, "1234567890", grants, verification) { keys[it] }
     private val path = "users/alice/cosmetics/entitlements"
     private fun start(id: String, uid: String = "alice") = service().begin(uid, id).text("sessionId")
-    private fun signed(nonce: String, transaction: String = "a".repeat(32), unit: String = "1234567890"): String {
-        val content = "ad_network=1953547073528090325&ad_unit=$unit&custom_data=$nonce&reward_amount=1" +
-            "&reward_item=cosmetic&timestamp=${f.clock.millis()}&transaction_id=$transaction&user_id=a%2Bb"
+    private fun signed(nonce: String, transaction: String = "a".repeat(32), unit: String = "1234567890") =
+        sign("ad_network=1953547073528090325&ad_unit=$unit&custom_data=$nonce&reward_amount=1" +
+            "&reward_item=cosmetic&timestamp=${f.clock.millis()}&transaction_id=$transaction&user_id=a%2Bb")
+
+    private fun sign(content: String): String {
         val sig = Signature.getInstance("SHA256withECDSA").run {
             initSign(pair.private)
             update(content.toByteArray())
@@ -36,15 +38,17 @@ class CosmeticEntitlementsTest {
         return "$content&signature=$sig&key_id=3335741209"
     }
 
-    @Test fun `verification only accepts fresh signed probes and never processes rewards`() = testApplication {
+    @Test fun `verification only accepts signed probes without requiring reward fields`() = testApplication {
         val verifier = service(grants = false, verification = true)
         application { api(f.events, Identity { "alice" }, saturdayChampionshipEnabled = false, cosmetics = verifier) }
         // A real pending session can outlive a switch to verification-only mode.
         val nonce = start("cyber_neon")
         val before = f.db.docs.toMap()
         val endpoint = "/v1/cosmetics/ssv?"
-        val probe = signed(marker)
+        val probe = sign("custom_data=$marker&transaction_id=console-test")
         assertEquals(200, client.get(endpoint + probe).status.value)
+        assertEquals(400, client.get(endpoint + "custom_data=$marker").status.value)
+        assertEquals(400, client.get(endpoint + sign("custom_data=$marker&custom_data=$nonce")).status.value)
         assertEquals(401, client.get(endpoint + signed(nonce).replace(nonce, marker)).status.value)
         assertEquals(200, client.get(endpoint + signed(marker, unit = "9999999999")).status.value)
         assertEquals(400, client.get(endpoint + signed(nonce, unit = "9999999999")).status.value)
@@ -52,8 +56,6 @@ class CosmeticEntitlementsTest {
         assertEquals(404, client.get(endpoint + signed(nonce)).status.value)
         assertEquals(404, client.post("/v1/cosmetics/reward-session").status.value)
         assertThrows(Rejected::class.java) { verifier.begin("alice", "sakura_gate") }
-        f.clock.time = f.clock.time.plusSeconds(301)
-        assertEquals(410, client.get(endpoint + probe).status.value)
         assertEquals(before, f.db.docs)
     }
 
@@ -66,6 +68,8 @@ class CosmeticEntitlementsTest {
         repeat(2) { both.verifySsv(probe) }
         val wrongUnit = assertThrows(Rejected::class.java) { both.verifySsv(signed(nonce, unit = "9999999999")) }
         assertEquals("UNEXPECTED_REWARD", wrongUnit.code)
+        val badTransaction = assertThrows(Rejected::class.java) { both.verifySsv(signed(nonce, "console-test")) }
+        assertEquals("INVALID_SSV", badTransaction.code)
         assertEquals(before, f.db.docs)
         both.verifySsv(signed(nonce)) // Same transaction ID, now a valid reward.
         assertEquals(listOf("cyber_neon"), f.db.read(path)!!.data["skins"])
