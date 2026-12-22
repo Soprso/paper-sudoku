@@ -1,5 +1,6 @@
 package com.paper.sudoku.presentation.components
 
+import android.app.Activity
 import android.content.Context
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
@@ -29,8 +30,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +56,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -61,6 +65,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.view.WindowCompat
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.presentation.theme.PatrickHandFamily
 import com.paper.sudoku.presentation.theme.SudokuColors
@@ -80,23 +86,12 @@ fun PaperLogoMark(
     modifier: Modifier = Modifier,
     progress: Float = 1f
 ) {
-    val colors = LocalSudokuColors.current
-    val textMeasurer = rememberTextMeasurer()
-    val finalArtworkAlpha = smoothstep(0.90f, 1f, progress.coerceIn(0f, 1f))
-
-    androidx.compose.foundation.layout.Box(modifier = modifier) {
-        Canvas(modifier = Modifier.alpha(1f - finalArtworkAlpha)) {
-            drawPaperLogo(progress = progress.coerceIn(0f, 1f), colors = colors,
-                textMeasurer = textMeasurer)
-        }
-        Image(
-            painter = painterResource(R.drawable.paper_logo_mark),
-            contentDescription = "Paper Sudoku logo",
-            modifier = Modifier
-                .fillMaxSize()
-                .alpha(finalArtworkAlpha)
-        )
-    }
+    Image(
+        painter = painterResource(R.drawable.paper_logo_mark),
+        contentDescription = "Paper Sudoku logo",
+        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+        modifier = modifier
+    )
 }
 
 /**
@@ -112,6 +107,27 @@ fun PaperLaunchScreen(
     val colors = LocalSudokuColors.current
     val context = LocalContext.current
     val motion = remember(context) { animationsEnabled(context) }
+    val view = LocalView.current
+
+    DisposableEffect(Unit) {
+        val window = (view.context as? Activity)?.window
+        if (window == null) {
+            onDispose { }
+        } else {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.statusBarColor = Color.Transparent.toArgb()
+            window.navigationBarColor = Color.Transparent.toArgb()
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = false
+            controller.isAppearanceLightNavigationBars = false
+            onDispose {
+                window.statusBarColor = Color.Transparent.toArgb()
+                window.navigationBarColor = Color.Transparent.toArgb()
+                controller.isAppearanceLightStatusBars = true
+                controller.isAppearanceLightNavigationBars = true
+            }
+        }
+    }
 
     AnimatedVisibility(
         visible = visible,
@@ -119,20 +135,27 @@ fun PaperLaunchScreen(
         exit = fadeOut(tween(260))
     ) {
         val progress = remember { Animatable(0f) }
+        var entranceComplete by remember { mutableStateOf(false) }
         var animationComplete by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) {
             if (motion) {
                 progress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 1800, easing = LinearEasing)
+                    targetValue = 0.86f,
+                    animationSpec = tween(durationMillis = 1200, easing = LinearEasing)
                 )
             } else {
-                progress.snapTo(1f)
+                progress.snapTo(0.86f)
             }
-            animationComplete = true
+            entranceComplete = true
         }
-        LaunchedEffect(animationComplete, appReady) {
-            if (animationComplete && appReady) {
+        LaunchedEffect(appReady, entranceComplete) {
+            if (appReady && entranceComplete) {
+                progress.animateTo(1f, tween(320, easing = FastOutSlowInEasing))
+                animationComplete = true
+            }
+        }
+        LaunchedEffect(animationComplete) {
+            if (animationComplete) {
                 onDismiss()
             }
         }
@@ -151,6 +174,7 @@ fun PaperLaunchScreen(
                 },
             contentAlignment = Alignment.Center
         ) {
+            ChristmasLaunchBackground()
             LaunchLockup(progress = progress.value, motion = motion)
         }
     }
@@ -195,7 +219,7 @@ private fun LaunchLockup(progress: Float, motion: Boolean) {
                     .fillMaxWidth()
                     .alpha(wordmark)
                     .offset(y = ((1f - wordmark) * 10f).dp),
-                color = colors.ink,
+                color = Color(0xFFFFF8E7),
                 fontFamily = PatrickHandFamily,
                 fontSize = 34.sp,
                 letterSpacing = 0.3.sp,
@@ -204,9 +228,40 @@ private fun LaunchLockup(progress: Float, motion: Boolean) {
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(18.dp))
-            PaperLoadingDots(
-                alpha = indicator,
-                motion = motion
+            PaperLoadingDots(alpha = indicator, motion = motion)
+            Spacer(Modifier.height(18.dp))
+            Text(
+                text = "${(progress * 100f).toInt().coerceIn(0, 100)}%",
+                color = Color.White,
+                fontFamily = PatrickHandFamily,
+                fontSize = 18.sp,
+                modifier = Modifier.alpha(indicator)
+            )
+            Spacer(Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.72f)
+                    .height(11.dp)
+                    .background(colors.ink.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress.coerceIn(0f, 1f))
+                        .fillMaxSize()
+                        .background(colors.sageAccent, RoundedCornerShape(20.dp))
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = when {
+                    progress >= 0.995f -> "Your puzzle page is ready"
+                    progress >= 0.70f -> "Warming up your notebook…"
+                    else -> "Setting the paper…"
+                },
+                color = Color(0xFFE8EEF8),
+                fontFamily = PatrickHandFamily,
+                fontSize = 15.sp,
+                modifier = Modifier.alpha(indicator)
             )
         }
         Text(
@@ -216,13 +271,38 @@ private fun LaunchLockup(progress: Float, motion: Boolean) {
                 .navigationBarsPadding()
                 .padding(bottom = 14.dp)
                 .alpha(credit),
-            color = colors.sageAccent.copy(alpha = 0.72f),
+            color = Color(0xFFE8EEF8),
             fontFamily = PatrickHandFamily,
             fontSize = 16.sp,
             letterSpacing = 0.7.sp,
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
+ * Seasonal artwork is intentionally drawn locally so it can be removed after
+ * the holiday season without changing startup dependencies or downloading an
+ * image.
+ */
+@Composable
+private fun ChristmasLaunchBackground() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF061A35)),
+        contentAlignment = Alignment.Center
+    ) {
+        // FillBounds deliberately covers the complete edge-to-edge window.
+        // The seasonal artwork is allowed slight device-aspect distortion so
+        // there is no letterboxing or empty strip.
+        Image(
+            painter = painterResource(R.drawable.christmas_loading_background),
+            contentDescription = null,
+            contentScale = androidx.compose.ui.layout.ContentScale.FillBounds,
+            modifier = Modifier.fillMaxSize()
         )
     }
 }

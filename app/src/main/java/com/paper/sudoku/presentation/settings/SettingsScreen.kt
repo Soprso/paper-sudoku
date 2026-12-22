@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SnackbarHost
@@ -59,6 +60,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,6 +89,7 @@ import com.paper.sudoku.presentation.components.QuietActionButton
 import com.paper.sudoku.presentation.components.SectionLabel
 import com.paper.sudoku.presentation.components.paperTexture
 import com.paper.sudoku.presentation.navigation.Routes
+import com.paper.sudoku.presentation.store.openPaperSudokuListing
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.presentation.theme.OpticalTier
@@ -94,6 +97,7 @@ import com.paper.sudoku.util.rememberFeedbackController
 import com.paper.sudoku.presentation.theme.PaperTypography
 import com.paper.sudoku.presentation.theme.opticalSp
 import com.paper.sudoku.presentation.theme.paperTypography
+import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
@@ -108,6 +112,7 @@ fun SettingsScreen(
     val message by viewModel.message.collectAsStateWithLifecycle()
     val colors = LocalSudokuColors.current
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val feedback = rememberFeedbackController()
     val snackbarHostState = remember { SnackbarHostState() }
     var showResetDialog by remember { mutableStateOf(false) }
@@ -599,6 +604,24 @@ fun SettingsScreen(
                             color = colors.inkFaint
                         )
                     }
+                }
+            }
+
+            item {
+                SettingsGroup(title = "Support Paper Sudoku") {
+                    ActionRow(
+                        icon = Icons.Outlined.Star,
+                        title = "Rate & Review",
+                        description = "Enjoying Paper Sudoku? Share your experience on Google Play.",
+                        onClick = {
+                            feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                            if (!openPaperSudokuListing(context)) {
+                                coroutineScope.launch {
+                                    snackbarHostState.showSnackbar("Google Play is unavailable. Please try again later.")
+                                }
+                            }
+                        }
+                    )
                 }
             }
 

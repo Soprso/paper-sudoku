@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import android.annotation.SuppressLint
+import android.graphics.BitmapFactory
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.paper.sudoku.MainActivity
@@ -130,6 +131,9 @@ class ReminderNotificationManager(context: Context) {
     private fun buildNotification(message: ReminderMessage): android.app.Notification =
         NotificationCompat.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_sudoku)
+            .setLargeIcon(BitmapFactory.decodeResource(
+                appContext.resources, R.drawable.paper_logo_mark
+            ))
             .setContentTitle(message.title)
             .setContentText(message.body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message.body))

@@ -59,6 +59,29 @@ account-isolation, deletion, retention and documentation changes. They are
 being consolidated in the feature-freeze commit; generated build outputs,
 credentials, secret files and temporary diagnostics remain untracked or ignored.
 
+## Approved development update — Christmas branding and support
+
+The development branch `update/christmas-branding-rate-review` contains the
+manually approved next-update presentation changes. They do not alter the
+submitted production AAB, backend, billing, authentication, account deletion,
+engagement logic or Saturday Championship:
+
+- Replaced the Paper Sudoku in-app and launcher artwork with the supplied logo,
+  including safe-zone-aware adaptive, monochrome and legacy launcher assets.
+- Added the replaceable local Christmas loading background, edge-to-edge
+  seasonal presentation and the existing loading overlay remains responsible
+  for initialization completion.
+- Added the official Google Play **Rate & Review** row with native Play Store
+  intent and browser fallback, using a centralized store URL.
+- Replaced the notification small icon with a transparent monochrome Sudoku
+  grid/pencil silhouette and added the full-color logo as the notification
+  large icon for reminder notifications.
+- Set the next development version to `versionCode 5`, `versionName 1.1.0`;
+  production version 4 remains unchanged.
+
+The approved debug build was manually installed on the connected Nothing
+device. These changes are not merged to `master`, deployed, or published.
+
 ## Table of contents
 
 1. [Executive summary](#1-executive-summary)
