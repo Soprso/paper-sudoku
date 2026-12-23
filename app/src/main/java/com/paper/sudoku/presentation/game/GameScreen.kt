@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -90,7 +91,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.SpanStyle
@@ -132,6 +132,10 @@ import com.paper.sudoku.presentation.profile.AchievementUnlockedDialog
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.presentation.game.studio.LocalBoardPalette
+import com.paper.sudoku.presentation.game.studio.GameplayBackground
+import com.paper.sudoku.presentation.game.studio.LocalBoardWallpaper
+import com.paper.sudoku.presentation.game.studio.wallpaperContrast
+import com.paper.sudoku.domain.model.BoardWallpaper
 import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.PaperTypography
 import com.paper.sudoku.presentation.theme.difficultyColor
@@ -149,6 +153,7 @@ import java.util.Locale
 @Composable
 fun GameScreen(
     viewModel: GameViewModel,
+    rewardedHintAdManager: RewardedHintAdManager,
     inventory: com.paper.sudoku.data.repository.PencilInventory,
     signIn: suspend () -> Boolean,
     onItems: () -> Unit,
@@ -210,15 +215,6 @@ fun GameScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val hostActivity = LocalActivity.current
     val latestSettings by rememberUpdatedState(settings)
-    val context = LocalContext.current
-    val rewardedHintAdManager = remember(context.applicationContext) {
-        RewardedHintAdManager(context.applicationContext)
-    }
-
-    DisposableEffect(rewardedHintAdManager) {
-        rewardedHintAdManager.preload()
-        onDispose { rewardedHintAdManager.release() }
-    }
 
     // Make sure a fresh ad is ready before the player even opts in, and replace
     // a creative that has reached the end of its usable life.
@@ -467,19 +463,14 @@ fun GameScreen(
         !state.showCompletionOverlay &&
         !state.showGameOverOverlay
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(checkNotNull(LocalBoardPalette.current).backdrop)
-            .paperTexture(colors)
-    ) {
+    Box(Modifier.fillMaxSize()) {
+        GameplayBackground()
         if (state.isLoading) {
             LoadingGame(onBack)
         } else if (state.error != null && state.cells.isEmpty()) {
             GameError(state.error ?: "Something went wrong.", viewModel::load, onBack)
         } else if (showCompletedScreen && state.completion != null) {
             val completion = state.completion!!
-            // Render the dedicated completed screen with opaque background
             GameCompletedScreen(
                 summary = completion,
                 onNext = {
@@ -1354,7 +1345,7 @@ private fun BoardPane(
             if (hex) {
                 val selected = state.selectedIndex?.let { "R${it / 16 + 1} C${it % 16 + 1}" } ?: "1–9, A–G"
                 Text("$selected  ·  " + if (enlarged) "Drag to move · Fit board" else "Zoom in",
-                    Modifier.clickable { enlarged = !enlarged }.height(controls).padding(vertical = 5.dp),
+                    Modifier.clickable { enlarged = !enlarged }.height(controls).padding(vertical = 5.dp).wallpaperContrast(),
                     style = PaperTypography.labelMedium, color = LocalSudokuColors.current.sageAccent)
             }
             Box(Modifier.size(viewport).then(if (hex) Modifier.horizontalScroll(x).verticalScroll(y) else Modifier)) {
@@ -1404,7 +1395,7 @@ private fun GameInstruction(state: GameUiState) {
                 "Original clue · tap another cell to write."
             else -> "Take your time. The paper isn't going anywhere."
         },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().wrapContentWidth().wallpaperContrast(),
         style = PaperTypography.bodySmall,
         color = colors.inkSecondary,
         textAlign = TextAlign.Center
@@ -1416,7 +1407,7 @@ private fun ReviewFooter() {
     val colors = LocalSudokuColors.current
     Text(
         text = "This page is complete. Take a moment to admire it.",
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().wrapContentWidth().wallpaperContrast(),
         style = PaperTypography.bodySmall,
         color = colors.inkSecondary,
         textAlign = TextAlign.Center
@@ -1508,6 +1499,7 @@ private fun DifficultyHeading(
     condensed: Boolean = false
 ) {
     Text(
+        modifier = Modifier.wallpaperContrast(),
         text = when (state.geometry) {
             BoardGeometry.HEX -> "16×16 Sudoku"
             BoardGeometry.MINI -> "Mini Sudoku"
@@ -1532,6 +1524,7 @@ private fun DifficultyHeading(
         }
     val accent = difficultyColor(state.difficulty)
     Text(
+        modifier = Modifier.wallpaperContrast(),
         text = buildAnnotatedString {
             append(subtitle)
             if (state.geometry != BoardGeometry.CLASSIC) {
@@ -1632,6 +1625,7 @@ private fun StatsLabel(text: String, color: Color, style: TextStyle, height: Dp)
     ) {
         Text(
             text = text,
+            modifier = Modifier.wallpaperContrast(),
             style = style,
             color = color
         )
@@ -1872,6 +1866,7 @@ internal fun ToolButton(
         Spacer(Modifier.height(3.dp))
         Text(
             text = label,
+            modifier = Modifier.wallpaperContrast(),
             style = PaperTypography.labelSmall.copy(
                 letterSpacing = 0.3.sp,
                 fontSize = opticalSp(10f, OpticalTier.Label)
@@ -1901,7 +1896,6 @@ internal fun NumberPad(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.paperSecondary.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
                     .padding(
                         horizontal = if (sizing.compact) 6.dp else 8.dp,
                         vertical = if (hex) 2.dp else sizing.keypadVerticalPadding
@@ -2084,14 +2078,16 @@ private fun PauseOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.paper.copy(alpha = 0.98f))
+            .then(if (LocalBoardWallpaper.current == BoardWallpaper.ORIGINAL)
+                Modifier.background((LocalBoardPalette.current?.originalPaper ?: colors).paper.copy(alpha = 0.98f))
+            else Modifier)
             .clickable(enabled = false) {},
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(36.dp),
+                .padding(36.dp).wallpaperContrast(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
@@ -2157,12 +2153,14 @@ private fun GameOverOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .paperTexture(colors)
+            .then(if (LocalBoardWallpaper.current == BoardWallpaper.ORIGINAL)
+                Modifier.paperTexture(LocalBoardPalette.current?.originalPaper ?: colors)
+            else Modifier)
             .padding(30.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().wallpaperContrast(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
@@ -2312,7 +2310,9 @@ private fun GameCompletedScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.paper)
+            .then(if (LocalBoardWallpaper.current == BoardWallpaper.ORIGINAL)
+                Modifier.background((LocalBoardPalette.current?.originalPaper ?: colors).paper)
+            else Modifier)
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 28.dp, vertical = 30.dp)
@@ -2321,6 +2321,7 @@ private fun GameCompletedScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                .wallpaperContrast()
                 .padding(horizontal = 28.dp, vertical = 30.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -2499,7 +2500,7 @@ private class IdleTracker {
 private fun LoadingGame(onBack: () -> Unit) {
     val colors = LocalSudokuColors.current
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.wallpaperContrast(), horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator(color = colors.accent, strokeWidth = 2.dp)
             Spacer(Modifier.height(16.dp))
             Text(

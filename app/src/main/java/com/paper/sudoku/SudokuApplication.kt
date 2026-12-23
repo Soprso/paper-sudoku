@@ -8,6 +8,7 @@ import com.paper.sudoku.data.auth.GoogleAuthRepository
 import com.paper.sudoku.data.championship.ChampionshipApiClient
 import com.paper.sudoku.data.championship.FirebaseContestIdentity
 import com.paper.sudoku.data.cloud.CloudSyncCoordinator
+import com.paper.sudoku.data.cloud.CosmeticEntitlementClient
 import com.paper.sudoku.data.cloud.CloudSyncRepository
 import com.paper.sudoku.data.cloud.ConnectivityMonitor
 import com.paper.sudoku.data.database.AppDatabase
@@ -84,7 +85,12 @@ class SudokuApplication : Application() {
         // rewarded ad is loaded. Robolectric skips it because unit tests never
         // exercise the real SDK or any ad traffic.
         if (!Build.FINGERPRINT.contains("robolectric")) {
-            runCatching { MobileAds.initialize(this) }
+            runCatching {
+                if (BuildConfig.DEBUG && BuildConfig.COSMETIC_A015_INTEGRATION) {
+                    configureCosmeticTestDevice()
+                }
+                MobileAds.initialize(this)
+            }
                 .onFailure { exception ->
                     Log.w("SudokuApplication", "Mobile Ads initialisation failed", exception)
                 }
@@ -112,6 +118,7 @@ class SudokuApplication : Application() {
                 pencils.start(connectivityMonitor)
                 billing.start(connectivityMonitor)
                 cloudSync.start()
+                cosmetics.start(connectivityMonitor)
             }
 
             // Completions written before scoring was functional have score = 0.
@@ -258,6 +265,27 @@ class SudokuApplication : Application() {
             statisticsRepository = statisticsRepository,
             partitionState = partitionState
         )
+    }
+
+    private fun configureCosmeticTestDevice() {
+        if (Build.MANUFACTURER != "Nothing" || Build.MODEL != "A015") return
+        // Ads SDK 25.5.0 test-device ID format. Never persist or log the device ID.
+        // Only the SDK's isTestDevice check can authorize an integration request.
+        val id = android.provider.Settings.Secure.getString(contentResolver,
+            android.provider.Settings.Secure.ANDROID_ID)?.takeIf { it.isNotBlank() } ?: return
+        val testId = java.security.MessageDigest.getInstance("MD5").digest(id.toByteArray())
+            .joinToString("") { "%02X".format(it) }
+        MobileAds.setRequestConfiguration(MobileAds.getRequestConfiguration().toBuilder()
+            .setTestDeviceIds(listOf(testId)).build())
+        val testMode = com.google.android.gms.ads.AdRequest.Builder().build().isTestDevice(this)
+        Log.i("CosmeticIntegration", "SDK test-device mode: $testMode")
+    }
+
+    internal val cosmetics by lazy {
+        val origin = if (BuildConfig.DEBUG && BuildConfig.COSMETIC_A015_INTEGRATION)
+            "https://paper-sudoku-production.onrender.com" else BuildConfig.PENCIL_ORIGIN
+        CosmeticEntitlementClient(settingsRepository, applicationScope, FirebaseContestIdentity(authRepository),
+            origin, BuildConfig.COSMETIC_AD_UNIT_ID)
     }
 
     val cloudSync: CloudSyncCoordinator by lazy {

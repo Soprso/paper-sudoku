@@ -68,6 +68,7 @@ import com.paper.sudoku.presentation.game.HintBulbEvent
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.presentation.game.studio.LocalBoardPalette
+import com.paper.sudoku.presentation.game.studio.LocalBoardShape
 import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.opticalSp
 import kotlinx.coroutines.coroutineScope
@@ -143,6 +144,7 @@ fun SudokuBoard(
 ) {
     val colors = LocalSudokuColors.current
     val styled = LocalBoardPalette.current?.classic == false
+    val outline = LocalBoardShape.current
     val n = geometry.size
     val selectedRow = selectedIndex?.let(geometry::row)
     val selectedCol = selectedIndex?.let(geometry::col)
@@ -161,10 +163,10 @@ fun SudokuBoard(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .shadow(8.dp, RoundedCornerShape(16.dp))
-            .clip(RoundedCornerShape(16.dp))
+            .shadow(8.dp, outline)
+            .clip(outline)
             .background(colors.paperElevated)
-            .border(2.dp, colors.outerLine.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+            .border(2.dp, colors.outerLine.copy(alpha = 0.7f), outline)
     ) {
         // The board fills the width its caller allows (call sites cap it on large
         // screens), so the drawn grid and the computed font sizes stay in sync.

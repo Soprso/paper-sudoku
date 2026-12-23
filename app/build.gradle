@@ -37,6 +37,22 @@ def stagingPencilOrigin = staging ? championshipOrigin("Staging", "pencil") : '"
 def championshipEnabled = staging && developmentOrigin != '""'
 def challengeVaultPurchaseEnabled =
     providers.gradleProperty("challengeVaultPurchaseEnabled").orNull == "true"
+// Keep the local unit out of version control. Explicit build properties take precedence.
+def localAdProperties = new Properties()
+def localAdFile = rootProject.file("local.properties")
+if (localAdFile.isFile()) {
+    localAdFile.withInputStream { localAdProperties.load(it) }
+}
+def cosmeticAdUnit = providers.gradleProperty("cosmeticRewardAdUnitId")
+    .getOrElse(localAdProperties.getProperty("cosmeticRewardAdUnitId", ""))
+def cosmeticIntegration = providers.gradleProperty("cosmeticA015Integration").orNull == "true"
+if (cosmeticIntegration && (staging || cosmeticAdUnit != "ca-app-pub-3016810609761058/1391049117")) {
+    throw new GradleException("A015 integration requires the dedicated cosmetic unit and non-staging Firebase")
+}
+if (cosmeticAdUnit && (!(cosmeticAdUnit ==~ /ca-app-pub-[0-9]{16}\/[0-9]+/) ||
+        cosmeticAdUnit.endsWith("/5284066826") || cosmeticAdUnit.startsWith("ca-app-pub-3940256099942544/"))) {
+    throw new GradleException("Expected a dedicated cosmetic rewarded unit")
+}
 if (staging) {
     def projectId = pencilStaging ? "paper-sudoku-staging" : providers.gradleProperty("championshipStagingProject").orNull
     if (pencilStaging && stagingPencilOrigin == '""') {
@@ -83,6 +99,7 @@ android {
         targetSdk 36
         versionCode 5
         versionName "1.1.0"
+        buildConfigField "boolean", "COSMETIC_A015_INTEGRATION", "false"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = false
@@ -110,10 +127,13 @@ android {
             // challenge_vault_unlock. The current server supports Fast Pencils only.
             buildConfigField "boolean", "CHALLENGE_VAULT_PURCHASE_ENABLED",
                 challengeVaultPurchaseEnabled.toString()
-            // Debuggable, unsigned — for development. Google's official rewarded
-            // test unit keeps development installs from generating real ad traffic.
+            // Hints always use the sample unit. Only the explicit device test
+            // can use the dedicated unit, with an SDK test-mode check before load.
             buildConfigField "String", "REWARDED_HINT_AD_UNIT_ID",
                 '"ca-app-pub-3940256099942544/5224354917"'
+            buildConfigField "boolean", "COSMETIC_A015_INTEGRATION", cosmeticIntegration.toString()
+            buildConfigField "String", "COSMETIC_AD_UNIT_ID", cosmeticIntegration ?
+                '"' + cosmeticAdUnit + '"' : '"ca-app-pub-3940256099942544/5224354917"'
         }
         release {
             signingConfig signingConfigs.release
@@ -127,6 +147,7 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             buildConfigField "String", "REWARDED_HINT_AD_UNIT_ID",
                 '"ca-app-pub-3016810609761058/5284066826"'
+            buildConfigField "String", "COSMETIC_AD_UNIT_ID", '"' + cosmeticAdUnit + '"'
         }
     }
 

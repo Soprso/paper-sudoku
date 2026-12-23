@@ -86,9 +86,25 @@ device. These changes are not merged to `master`, deployed, or published.
 
 Classic (9×9), Mini (6×6) and Hex (16×16) share `BoardStudioHost` at the
 gameplay destination. The palette button beside Settings opens a two-column
-bottom sheet in portrait or a scrollable dialog in landscape. Selecting a
-card updates gameplay immediately; **Restore Classic Paper** returns to the
-original production colors. All styles are free and available offline.
+bottom sheet in portrait or a scrollable dialog in landscape. **Board Skins**
+applies available cards immediately; **Restore Classic Paper** resets only the
+colors. **Board Shape** previews both free options in the current skin.
+Square is the default with 90-degree corners; a saved Rounded choice retains
+the original 16 dp radius.
+The shared board shadow, clip, surface and border follow the same outline.
+Grid geometry, tool buttons and number pad shapes are independent of it.
+
+**Board Wallpapers** defaults to Original Paper (theme image and paper texture).
+Original Paper is always free. Snowy Aurora, Ivory & Gold, Sumi-e Sunrise,
+Bamboo Mist, Sakura Gate, Violet Nebula and Christmas Glow each require one
+earned rewarded ad. A preview opens a confirmation; **Watch Ad & Unlock**
+requests display. Guest rewards are local; account rewards require server verification.
+Previously selected but unearned wallpapers fall back to Original Paper.
+Unlocked wallpapers can be reused offline without further ads. `BoardWallpapers.kt`
+uses small WebP previews and decodes only the selected full image off the UI
+thread. Gameplay uses the same untinted image in both themes, cropped to fill
+the viewport without stretching. Contrast backing is local to labels and
+controls. Portrait artwork may lose top and bottom detail in landscape.
 
 `BoardSkinRegistry` provides light and dark variants of Classic Paper, Sakura
 Blossom, Ocean Breeze, Emerald Forest, Royal Amethyst, Golden Royal, Cyber
@@ -99,17 +115,116 @@ Cards are generated from the registry. Derived inks and major grid lines are
 contrast-adjusted once; previews draw a static sample without game sessions.
 Existing score and completion animations reuse the selected colors.
 
-`SettingsRepository` stores `device_board_skin` separately from account and
-cloud settings. Missing and unknown keys resolve to Classic Paper. The game
-ViewModel suspends the running clock while the selector is open and respects
-an existing pause. Skin changes do not edit the puzzle, history or score.
+Classic Paper, Ocean Breeze, Emerald Forest, Golden Royal and Arctic Frost
+are free offline. Sakura Blossom, Royal Amethyst and Cyber Neon each require
+one earned rewarded ad. Locked previews open a confirmation; only **Watch Ad**
+requests display. Verification unlocks and selects the requested skin.
+Cancellation or unavailability leaves the prior skin in place. Once unlocked,
+a skin can be selected offline without further ads.
 
-Verification: debug APK built and installed in place on the Nothing device.
-Three focused `BoardStudioTest` cases passed: registry and representative
-contrast checks, DataStore reopening and fallback, and live Mini game state,
-notes, undo and pause preservation. Classic colors stay unchanged rather than
-being contrast-adjusted. Visual checks across the 96 mode, orientation, theme
-and skin combinations remain manual.
+`SettingsRepository` partitions selections, cached grants and pending rewards
+by Firebase UID or guest in DataStore. Selections stay local. Defaults are
+Classic Paper, Square and Original Paper. Guest unlocks stay on this device
+and are excluded from guest import. Unscoped `device_board_*` development
+values have no proof of ownership and are ignored. After reinstall, signing
+in restores verified grants from Firestore. The game ViewModel
+freezes the clock through Studio and its ad, respecting any prior pause.
+Cosmetics do not change puzzle state, history, score, hints or Fast Pencils.
+
+### Account cosmetic entitlement rollout
+
+1. Android sends a Firebase bearer token and `{"cosmeticId":"cyber_neon"}`
+   to `POST /v1/cosmetics/reward-session`. Ktor validates the ID, derives
+   the UID from Auth and checks account closure and existing ownership.
+   It stores the 256-bit nonce by digest in `cosmeticRewardSessions`,
+   bound to the UID, item, ad unit and a 15-minute earning window.
+2. Before showing the dedicated ad, Android journals the pending session
+   and sets the nonce as `ServerSideVerificationOptions.customData`.
+   The SDK reward callback only requests verification. A confirmed pending
+   reward stays pending across restarts; tap **Check verification** to retry
+   without another ad. A presentation interrupted before confirmation can
+   expire after a successful server read. Failed reads preserve local state.
+3. Ktor verifies the raw query preceding `&signature=` with SHA-256/ECDSA
+   and [Google's rotating public keys](https://www.gstatic.com/admob/reward/verifier-keys.json).
+   It checks the unit suffix, reward, signed earning time and nonce. Delivery
+   can lag earning by up to 24 hours. One Admin transaction checks closure,
+   merges ownership, writes a transaction digest in `cosmeticRewardTransactions`
+   and consumes the session. Matching duplicate deliveries succeed without
+   another grant. A server-only `rewardBudget` document reuses same-item
+   sessions, limits each UID to three active sessions and twelve creations per
+   rolling 24 hours, and is updated in the same transaction as creation.
+   Expired sessions are cleaned in bounded, traffic-driven batches only after
+   the full 24-hour callback grace period; account deletion drains the budget,
+   both collections and the user tree.
+4. Android reads `users/{uid}/cosmetics/entitlements` directly with Firestore
+   `Source.SERVER` on sign-in/start, reconnect and verification. The document
+   contains `schemaVersion: 1`, `skins`, `wallpapers` and `updatedAt`.
+   Only the open Google owner may get it. Clients cannot list or write grants,
+   sessions or receipts. Local display caches are never uploaded as proof.
+
+**Production configuration and rollout:**
+
+1. Test the local Firestore rules in isolation (owner get, deny other UID,
+   closed owner, list and all client writes). Publish reviewed rules before
+   client rollout. Use the existing Firebase Admin credentials and matching
+   Firebase project on Render. Deploy Ktor with the cosmetic flag unset and
+   `SATURDAY_CHAMPIONSHIP_ENABLED=false`.
+2. Create a dedicated AdMob rewarded unit with amount `1` and item `cosmetic`.
+   Configure SSV GET `https://<render-origin>/v1/cosmetics/ssv` with no extra
+   query parameters. Preserve raw query encoding and avoid logging callback
+   URLs. Custom data comes from the app, not a fixed console value.
+3. On staging first, set `COSMETIC_REWARDED_AD_UNIT_ID` to the full dedicated
+   unit ID and explicitly enable `COSMETIC_ENTITLEMENTS_ENABLED=true`.
+   Use the same full ID for Gradle `cosmeticRewardAdUnitId` and the Render
+   HTTPS origin for `pencilProductionOrigin`. Standard debug builds use
+   Google's sample unit, deliberately rejected by the server. Live validation
+   requires a dedicated-unit build on an AdMob-registered test device.
+   Verify signed delivery, offline/relaunch recovery, second-device restore
+   and deletion before repeating for production. Disabling the flag removes
+    both routes, including in-flight callbacks; existing grants remain readable.
+
+Production configuration currently keeps `COSMETIC_ENTITLEMENTS_ENABLED=false`
+until final release approval. `COSMETIC_SSV_VERIFICATION_ENABLED` is used
+separately for signed, non-granting AdMob Console probes. The production
+dedicated unit is `ca-app-pub-3016810609761058/1391049117`; the release hint
+unit remains `ca-app-pub-3016810609761058/5284066826`. Debug uses Google's
+sample hint unit and only the explicit Nothing A015 integration property can
+select the dedicated cosmetic unit; it requires the Ads SDK to report the
+device as a registered test device and blocks the request otherwise.
+
+**Firestore estimate:** a new session uses about 4 transaction reads and
+2 writes; a safe reuse or quota rejection uses about 4 reads and no writes.
+A first valid SSV uses 5 reads, 2 writes and 1 delete. Each client check adds one
+document read plus potentially one rule-dependent closure read. With one
+check per unlock, budget up to 10 reads, 3 writes and 1 delete per unlock:
+
+| Unlocks/day | Reads/day | Writes/day | Deletes/day |
+|---:|---:|---:|---:|
+| 100 | 1,000 | 300 | 100 |
+| 1,000 | 10,000 | 3,000 | 1,000 |
+| 5,000 | 50,000 | 15,000 | 5,000 |
+
+Add sign-ins, reconnects, up to three automatic follow-up checks per cycle,
+manual retries, abandoned sessions, transaction retries, storage and other
+app traffic. Multiply by the project's regional rates after shared quotas.
+Selecting an already available item uses no Firestore operations.
+
+### Manual integration verification — Nothing A015
+
+The controlled integration APK passed 35 manual checks on the registered
+Nothing A015 test device. Verified items included rewarded test-ad skin and
+wallpaper unlocks, persistence across restarts, offline reuse, Google-account
+and guest isolation, cancellation without grants, uninstall/reinstall cloud
+restoration, existing hints, Fast Pencils, Challenge Vault, Classic/Mini/Hex,
+portrait/landscape, light/dark themes and disabled Saturday Championship.
+The installed build used production Firebase and Render origin, the dedicated
+cosmetic unit, Google's test-device mode (`true`), and retained the sample
+hint test unit. No production AAB or public Android release was generated.
+
+Read-only production confirmation after testing found two transaction receipts
+and one entitlement document containing both skin and wallpaper data. One
+pending session was present; no production documents were modified by the
+confirmation.
 
 ## Table of contents
 
@@ -470,8 +585,9 @@ released ruleset. Do not infer deployment from the presence of this file.
 
 `SudokuApplication` initializes Mobile Ads. The release rewarded-hint unit is
 configured in Gradle and the debug build uses Google's official test unit.
-`RewardedAdManager`/`RewardedHintAdManager` grants only the supported hint
-allowance after the rewarded-ad callback. Fast Pencils are not ad-unlocked.
+`RewardedHintAdManager` shares the hint unit with local guest cosmetics.
+Account cosmetics use a separate manager and unit with server verification.
+Fast Pencils are not ad-unlocked.
 
 The manifest declares `POST_NOTIFICATIONS`, Internet and network-state
 permissions. Retention code uses WorkManager, `ReminderScheduler`,

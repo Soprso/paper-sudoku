@@ -17,6 +17,7 @@ import com.paper.sudoku.data.repository.BoardRepository
 import com.paper.sudoku.data.repository.MiniRepository
 import com.paper.sudoku.data.repository.HexRepository
 import com.paper.sudoku.data.partition.PartitionIds
+import com.paper.sudoku.data.cloud.CosmeticEntitlementClient
 import com.paper.sudoku.domain.achievements.AchievementCategory
 import com.paper.sudoku.data.repository.PuzzleRepository
 import com.paper.sudoku.data.repository.StatisticsRepository
@@ -43,6 +44,9 @@ import com.paper.sudoku.domain.board.BoardSession
 import com.paper.sudoku.domain.model.AppSettings
 import com.paper.sudoku.domain.model.BoardGeometry
 import com.paper.sudoku.domain.model.BoardSkinId
+import com.paper.sudoku.domain.model.BoardShape
+import com.paper.sudoku.domain.model.BoardStudioPreferences
+import com.paper.sudoku.domain.model.BoardWallpaper
 import com.paper.sudoku.domain.model.Difficulty
 import com.paper.sudoku.domain.model.GameMode
 import com.paper.sudoku.domain.model.GameStatus
@@ -55,6 +59,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -292,24 +297,183 @@ class GameViewModel(
     )
     val settings: StateFlow<AppSettings> = settingsFlow
 
-    internal val boardSkin = settingsRepository.boardSkin.stateIn(
-        viewModelScope, SharingStarted.Eagerly, BoardSkinId.CLASSIC
+    internal val boardStudio = settingsRepository.boardStudio.stateIn(
+        viewModelScope, SharingStarted.Eagerly, BoardStudioPreferences()
     )
+    internal val studioOwner = settingsRepository.cosmeticOwner
+    private var preparingAd = false
     private val studioVisible = MutableStateFlow(false)
     internal val boardStudioOpen = studioVisible.asStateFlow()
-    private val studioSaveFailed = MutableStateFlow(false)
-    internal val boardSkinSaveFailed = studioSaveFailed.asStateFlow()
+    private val studioNotice = MutableStateFlow<String?>(null)
+    internal val boardStudioNotice = studioNotice.asStateFlow()
+    private var studioAd: RewardedHintAdManager.Callbacks? = null
+    private val pendingWallpapers = MutableStateFlow(emptySet<BoardWallpaper>())
+    internal val earnedWallpapers = pendingWallpapers.asStateFlow()
+    private val wallpaperSuccess = MutableStateFlow<BoardWallpaper?>(null)
+    internal val wallpaperUnlocked = wallpaperSuccess.asStateFlow()
+    private val pendingUnlocks = MutableStateFlow(emptySet<BoardSkinId>())
+    internal val earnedSkins = pendingUnlocks.asStateFlow()
     private var resumeAfterStudio = false
 
     internal fun selectBoardSkin(id: BoardSkinId) {
+        if (studioAd != null) return
+        val prefs = boardStudio.value
+        if (prefs.owner == PartitionIds.GUEST && id in pendingUnlocks.value) return saveEarnedSkin(id)
+        if (!prefs.locked(id)) saveStyle { settingsRepository.setBoardSkin(id, prefs.owner) }
+    }
+
+    internal fun selectBoardShape(shape: BoardShape) {
+        val owner = boardStudio.value.owner
+        if (studioAd == null) saveStyle { settingsRepository.setBoardShape(shape, owner) }
+    }
+
+    internal fun selectBoardWallpaper(wallpaper: BoardWallpaper) {
+        if (studioAd != null) return
+        val prefs = boardStudio.value
+        if (prefs.owner == PartitionIds.GUEST && wallpaper in pendingWallpapers.value) return saveEarnedWallpaper(wallpaper)
+        if (!prefs.locked(wallpaper)) saveStyle { settingsRepository.setBoardWallpaper(wallpaper, prefs.owner) }
+    }
+
+    internal fun clearWallpaperSuccess(id: BoardWallpaper) {
+        wallpaperSuccess.compareAndSet(id, null)
+    }
+
+    private fun saveEarnedWallpaper(id: BoardWallpaper) {
+        pendingWallpapers.update { it + id }
+        saveStyle {
+            settingsRepository.unlockAndSelectWallpaper(id)
+            pendingWallpapers.update { it - id }
+            if (studioVisible.value && studioOwner.value == PartitionIds.GUEST) wallpaperSuccess.value = id
+        }
+    }
+
+    private fun saveStyle(write: suspend () -> Unit) {
+        studioNotice.value = null
         applicationScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                settingsRepository.setBoardSkin(id)
-                studioSaveFailed.value = false
+                write()
             } catch (_: java.io.IOException) {
-                studioSaveFailed.value = true
+                studioNotice.value = "Couldn’t save this style. Tap the card to retry."
             }
         }
+    }
+
+    private fun saveEarnedSkin(id: BoardSkinId) {
+        // A failed disk write can be retried without watching a second ad.
+        pendingUnlocks.update { it + id }
+        saveStyle {
+            settingsRepository.unlockAndSelectSkin(id)
+            pendingUnlocks.update { it - id }
+        }
+    }
+
+    internal fun beginSkinAd(id: BoardSkinId): RewardedHintAdManager.Callbacks? {
+        if (studioOwner.value != PartitionIds.GUEST || boardStudio.value.owner != PartitionIds.GUEST) return null
+        if (!boardStudio.value.locked(id) || id in pendingUnlocks.value) return null
+        return beginStudioAd(RewardedHintAdManager.Purpose.Skin(id)) { saveEarnedSkin(id) }
+    }
+
+    internal fun beginWallpaperAd(id: BoardWallpaper): RewardedHintAdManager.Callbacks? {
+        if (studioOwner.value != PartitionIds.GUEST || boardStudio.value.owner != PartitionIds.GUEST) return null
+        if (!boardStudio.value.locked(id) || id in pendingWallpapers.value) return null
+        return beginStudioAd(RewardedHintAdManager.Purpose.Wallpaper(id)) { saveEarnedWallpaper(id) }
+    }
+
+    internal fun retryVerification(client: CosmeticEntitlementClient) {
+        if (!preparingAd && studioAd == null) client.retry(boardStudio.value.owner)
+    }
+
+    internal suspend fun showCosmetic(
+        owner: String, purpose: RewardedHintAdManager.Purpose, client: CosmeticEntitlementClient,
+        ready: Boolean, show: (RewardedHintAdManager.Callbacks, String?) -> Unit
+    ) {
+        if (!studioVisible.value || preparingAd || studioAd != null || !client.current(owner) ||
+            owner != boardStudio.value.owner) return
+        val id = when (purpose) {
+            is RewardedHintAdManager.Purpose.Skin -> purpose.id.takeIf { boardStudio.value.locked(it) }?.storageKey
+            is RewardedHintAdManager.Purpose.Wallpaper -> purpose.id.takeIf { boardStudio.value.locked(it) }?.storageKey
+            RewardedHintAdManager.Purpose.Hint -> null
+        } ?: return
+        if (id in boardStudio.value.verifying) return retryVerification(client)
+        if (!ready) {
+            studioNotice.value = "No ad is available right now. Please try again shortly."
+            return
+        }
+        if (owner == PartitionIds.GUEST) {
+            when (purpose) {
+                is RewardedHintAdManager.Purpose.Skin -> beginSkinAd(purpose.id)
+                is RewardedHintAdManager.Purpose.Wallpaper -> beginWallpaperAd(purpose.id)
+                else -> null
+            }?.let { show(it, null) }
+            return
+        }
+        preparingAd = true
+        studioNotice.value = "Preparing your reward…"
+        try {
+            val nonce = client.prepare(owner, id)
+            if (nonce == null) {
+                studioNotice.value = "Already unlocked. Refreshing your collection…"
+                return
+            }
+            val callbacks = if (!client.current(owner) || !studioVisible.value || boardStudio.value.owner != owner) null
+                else beginStudioAd(purpose, cancel = { client.finish(owner, id, nonce, false) }) {
+                    client.finish(owner, id, nonce, true)
+                    viewModelScope.launch {
+                        val updated = boardStudio.first { prefs ->
+                            prefs.owner != owner || when (purpose) {
+                                is RewardedHintAdManager.Purpose.Skin -> !prefs.locked(purpose.id)
+                                is RewardedHintAdManager.Purpose.Wallpaper -> !prefs.locked(purpose.id)
+                                else -> false
+                            }
+                        }
+                        if (updated.owner == owner && studioVisible.value && purpose is RewardedHintAdManager.Purpose.Wallpaper)
+                            wallpaperSuccess.value = purpose.id
+                    }
+                }
+            if (callbacks != null) show(callbacks, nonce) else client.finish(owner, id, nonce, false)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (client.current(owner)) studioNotice.value = "Couldn’t prepare this reward. Please try again later."
+        } finally {
+            preparingAd = false
+            if (studioNotice.value == "Preparing your reward…") studioNotice.value = null
+        }
+    }
+
+    private fun beginStudioAd(
+        target: RewardedHintAdManager.Purpose,
+        cancel: () -> Unit = {},
+        grant: () -> Unit
+    ): RewardedHintAdManager.Callbacks? {
+        val ui = state.value
+        if (!studioVisible.value || studioAd != null || ui.rewardedAdInProgress || ui.rewardedOffer != null) return null
+        studioNotice.value = null
+        wallpaperSuccess.value = null
+        return object : RewardedHintAdManager.Callbacks {
+            override val purpose = target
+            private var earned = false
+
+            override fun onShown() = Unit // Studio already owns the timer pause.
+
+            override fun onReward() {
+                if (studioAd !== this || earned) return
+                earned = true
+                grant()
+            }
+
+            override fun onDismissed() = finish("Ad closed before the reward was earned. You can try again.")
+            override fun onFailed() = finish("No ad is available right now. Please try again shortly.")
+
+            private fun finish(message: String) {
+                if (studioAd !== this) return
+                studioAd = null
+                if (!earned) {
+                    cancel()
+                    studioNotice.value = message
+                }
+            }
+        }.also { studioAd = it }
     }
 
     // Freeze only the clock: the regular pause overlay clears hint state, saves
@@ -323,7 +487,9 @@ class GameViewModel(
     }
 
     internal fun closeBoardStudio() {
-        if (!studioVisible.value) return
+        if (!studioVisible.value || studioAd != null) return
+        wallpaperSuccess.value = null
+        studioNotice.value = null
         studioVisible.value = false
         val ui = state.value
         if (resumeAfterStudio && !ui.paused && !ui.isLoading && !ui.isFinishing &&
@@ -885,6 +1051,7 @@ class GameViewModel(
      * reward a different tool, a restarted board, or a subsequent ad.
      */
     fun beginRewardedAd(): RewardedHintAdManager.Callbacks? {
+        if (studioVisible.value || studioAd != null) return null
         val current = _state.value
         val offer = current.rewardedOffer ?: return null
         val attempt = session ?: return null
@@ -893,6 +1060,7 @@ class GameViewModel(
         if (!rewardedHintAllowance.beginAd()) return null
         _state.update { it.copy(rewardedOffer = null, rewardedAdInProgress = true) }
         return object : RewardedHintAdManager.Callbacks {
+            override val purpose = RewardedHintAdManager.Purpose.Hint
             private fun valid() = lastAd === this && session === attempt &&
                 viewModelScope.isActive && !_state.value.isLoading
 
@@ -1195,6 +1363,9 @@ class GameViewModel(
     }
 
     fun onAppBackgrounded() {
+        // AdMob's full-screen Activity stops the host. Keep Studio's clock
+        // freeze instead of opening Pause and clearing the active hint.
+        if (studioAd != null) return
         val current = _state.value
         if (current.isLoading) return
         if (current.status == GameStatus.IN_PROGRESS) {

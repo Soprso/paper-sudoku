@@ -46,6 +46,13 @@ internal class Settings(env: Map<String, String>) {
             }
             it == "true"
         } ?: false
+    val cosmeticEntitlementsEnabled =
+        env["COSMETIC_ENTITLEMENTS_ENABLED"]?.equals("true", ignoreCase = true) == true
+    val cosmeticSsvVerificationEnabled = env["COSMETIC_SSV_VERIFICATION_ENABLED"] == "true"
+    val cosmeticSsvEnabled = cosmeticEntitlementsEnabled || cosmeticSsvVerificationEnabled
+    val cosmeticRewardAdUnitId = env["COSMETIC_REWARDED_AD_UNIT_ID"].orEmpty()
+        .also { if (cosmeticSsvEnabled) require(it.matches(Regex("ca-app-pub-[0-9]{16}/[0-9]+")) &&
+            !it.startsWith("ca-app-pub-3940256099942544/") && !it.endsWith("/5284066826")) }
     init {
         val production = env.getValue("PRODUCTION_PROJECT_ID")
         require(listOf(project, production).all { it.matches(Regex("[a-z][a-z0-9-]{4,28}[a-z0-9]")) })
@@ -154,6 +161,11 @@ fun main(args: Array<String>) {
         PurchaseIdentity(Base64.getDecoder().decode(it).also { key -> require(!key.contentEquals(settings.bindingKey)) })
     }
     require(settings.isDevelopment || identities != null) { "Production purchase identity key required" }
+    val cosmetics = if (settings.cosmeticSsvEnabled) CosmeticEntitlements(
+        events.db, events.clock, settings.cosmeticRewardAdUnitId,
+        grantsEnabled = settings.cosmeticEntitlementsEnabled,
+        verificationEnabled = settings.cosmeticSsvVerificationEnabled
+    ) else null
     // Operational interlock: enable only after publishing and testing the write fence.
     val deletion = if (System.getenv("ACCOUNT_DELETION_ENABLED") == "true") {
         require(identities != null && !settings.saturdayChampionshipEnabled)
@@ -182,7 +194,7 @@ fun main(args: Array<String>) {
             play = play,
             playVoid = playVoid,
             saturdayChampionshipEnabled = settings.saturdayChampionshipEnabled,
-            deletion = deletion, identities = identities
+            deletion = deletion, identities = identities, cosmetics = cosmetics
         )
     }
     Runtime.getRuntime().addShutdownHook(Thread {

@@ -10,7 +10,10 @@ import com.google.android.gms.ads.FullScreenContentCallback
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.rewarded.RewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
+import com.google.android.gms.ads.rewarded.ServerSideVerificationOptions
 import com.paper.sudoku.BuildConfig
+import com.paper.sudoku.domain.model.BoardSkinId
+import com.paper.sudoku.domain.model.BoardWallpaper
 
 /**
  * Thin wrapper around the Google Mobile Ads rewarded-ad lifecycle.
@@ -20,16 +23,21 @@ import com.paper.sudoku.BuildConfig
  * application context for loading and receives the host [Activity] only when
  * the ad is actually shown.
  *
- * Debug builds use Google's official rewarded test unit (configured in
- * `app/build.gradle`), so development and automated builds never create real
- * ad traffic.
+ * Debug uses Google's sample unit except for opt-in, test-device-only cosmetics.
  */
 class RewardedHintAdManager(
     context: Context,
     private val adUnitId: String = BuildConfig.REWARDED_HINT_AD_UNIT_ID
 ) {
 
+    sealed interface Purpose {
+        data object Hint : Purpose
+        data class Skin(val id: BoardSkinId) : Purpose
+        data class Wallpaper(val id: BoardWallpaper) : Purpose
+    }
+
     interface Callbacks {
+        val purpose: Purpose
         /** The ad is now covering the screen; pause the game timer. */
         fun onShown()
 
@@ -48,24 +56,33 @@ class RewardedHintAdManager(
     private var loadedAtMillis = 0L
     private var loading = false
     private var showing = false
+    private var released = false
 
     /** Loads an ad if none is ready, also discarding one that has expired. */
     fun preload() {
-        if (loading || showing) return
+        if (adUnitId.isBlank() || released || loading || showing) return
         val current = rewardedAd
         if (current != null && !isExpired()) return
         if (current != null) {
             rewardedAd = null
             loadedAtMillis = 0L
         }
+        val request = AdRequest.Builder().build()
+        if (BuildConfig.DEBUG && adUnitId != BuildConfig.REWARDED_HINT_AD_UNIT_ID &&
+            (!BuildConfig.COSMETIC_A015_INTEGRATION || adUnitId != BuildConfig.COSMETIC_AD_UNIT_ID ||
+                !request.isTestDevice(appContext))) {
+            Log.w(TAG, "Blocked dedicated rewarded ad outside SDK test mode")
+            return
+        }
         loading = true
         RewardedAd.load(
             appContext,
             adUnitId,
-            AdRequest.Builder().build(),
+            request,
             object : RewardedAdLoadCallback() {
                 override fun onAdLoaded(ad: RewardedAd) {
                     loading = false
+                    if (released) return
                     rewardedAd = ad
                     loadedAtMillis = SystemClock.elapsedRealtime()
                 }
@@ -89,20 +106,23 @@ class RewardedHintAdManager(
         preload()
     }
 
+    fun ready() = !released && !showing && rewardedAd != null && !isExpired()
+
     /**
      * Shows the preloaded ad. If nothing usable is ready, [Callbacks.onFailed]
      * is invoked immediately and a fresh load starts for the next attempt.
      */
-    fun show(activity: Activity?, callbacks: Callbacks) {
+    fun show(activity: Activity?, callbacks: Callbacks, customData: String? = null) {
         val ad = rewardedAd
-        rewardedAd = null
-        loadedAtMillis = 0L
-        if (activity == null || ad == null || isExpired()) {
+        if (released || showing || activity == null || activity.isFinishing || activity.isDestroyed ||
+            ad == null || isExpired()) {
             callbacks.onFailed()
             preload()
             return
         }
 
+        rewardedAd = null
+        loadedAtMillis = 0L
         showing = true
         var rewardDelivered = false
         var terminal = false
@@ -129,12 +149,17 @@ class RewardedHintAdManager(
                 preload()
             }
         }
-
         runCatching {
+            if (customData != null) {
+                check(callbacks.purpose != Purpose.Hint && adUnitId == BuildConfig.COSMETIC_AD_UNIT_ID)
+                ad.setServerSideVerificationOptions(
+                    ServerSideVerificationOptions.Builder().setCustomData(customData).build()
+                )
+            }
             ad.show(activity) {
                 // The SDK may call the reward listener exactly once. Keep a
                 // local guard as well so a duplicate callback can never grant
-                // a second hint.
+                // a second reward.
                 if (!rewardDelivered) {
                     rewardDelivered = true
                     callbacks.onReward()
@@ -153,6 +178,7 @@ class RewardedHintAdManager(
 
     /** Drops the cached ad when the gameplay screen leaves the composition. */
     fun release() {
+        released = true
         if (!showing) {
             rewardedAd = null
             loadedAtMillis = 0L

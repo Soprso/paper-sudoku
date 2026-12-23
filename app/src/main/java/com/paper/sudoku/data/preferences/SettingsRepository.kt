@@ -22,6 +22,9 @@ import com.paper.sudoku.data.repository.ChallengeVaultAccess
 import com.paper.sudoku.domain.model.AppSettings
 import com.paper.sudoku.domain.model.AppFont
 import com.paper.sudoku.domain.model.BoardSkinId
+import com.paper.sudoku.domain.model.BoardShape
+import com.paper.sudoku.domain.model.BoardStudioPreferences
+import com.paper.sudoku.domain.model.BoardWallpaper
 import com.paper.sudoku.domain.model.PlayerProfile
 import com.paper.sudoku.domain.model.ThemeMode
 import com.paper.sudoku.domain.retention.ReminderFrequency
@@ -117,12 +120,117 @@ class SettingsRepository(
         emitAll(partitionState.active)
     }
 
-    // Like the font, this belongs to the device, not a profile or its cloud payload.
-    val boardSkin = preferences().map { BoardSkinId.fromStorage(it[DEVICE_BOARD_SKIN]) }
-        .distinctUntilChanged()
+    // Old device-wide test rewards have no owner or signed receipt. Leave them
+    // isolated; neither guest import nor sign-in may turn them into grants.
+    internal val cosmeticOwner get() = partitionState.active
+    internal fun activeCosmeticOwner(uid: String) =
+        partitionState.current == uid && !partitionState.retired(uid)
 
-    suspend fun setBoardSkin(id: BoardSkinId) {
-        dataStore.edit { it[DEVICE_BOARD_SKIN] = id.storageKey }
+    val boardStudio = partitioned { prefs, owner ->
+        val keys = prefs[Keys.boardSkinUnlocks(owner)].orEmpty()
+        val selected = BoardSkinId.fromStorage(prefs[Keys.boardSkin(owner)])
+        val wallpaperKeys = prefs[Keys.boardWallpaperUnlocks(owner)].orEmpty()
+        val wallpapers = BoardWallpaper.entries.filterTo(mutableSetOf()) {
+            it != BoardWallpaper.ORIGINAL && it.storageKey in wallpaperKeys
+        }
+        BoardStudioPreferences(
+            owner = owner,
+            verifying = prefs[Keys.cosmeticPending(owner)].orEmpty().mapTo(mutableSetOf()) { it.substringBefore(':') },
+            skin = if (!selected.requiresReward || selected.storageKey in keys) selected else BoardSkinId.CLASSIC,
+            shape = BoardShape.fromStorage(prefs[Keys.boardShape(owner)]),
+            wallpaper = BoardWallpaper.fromStorage(prefs[Keys.boardWallpaper(owner)])
+                .takeIf { it in wallpapers } ?: BoardWallpaper.ORIGINAL,
+            unlockedWallpapers = wallpapers,
+            unlocked = BoardSkinId.entries.filterTo(mutableSetOf()) { it.requiresReward && it.storageKey in keys }
+        )
+    }.distinctUntilChanged()
+
+    suspend fun setBoardSkin(id: BoardSkinId, owner: String = partitionState.current) {
+        editPartition(owner) { prefs ->
+            val keys = prefs[Keys.boardSkinUnlocks(owner)].orEmpty()
+            if (id.requiresReward && id.storageKey !in keys) return@editPartition
+            prefs[Keys.boardSkin(owner)] = id.storageKey
+        }
+    }
+
+    suspend fun setBoardShape(shape: BoardShape, owner: String = partitionState.current) {
+        editPartition(owner) { it[Keys.boardShape(owner)] = shape.storageKey }
+    }
+
+    suspend fun setBoardWallpaper(wallpaper: BoardWallpaper, owner: String = partitionState.current) {
+        editPartition(owner) { prefs ->
+            if (wallpaper == BoardWallpaper.ORIGINAL ||
+                wallpaper.storageKey in prefs[Keys.boardWallpaperUnlocks(owner)].orEmpty()) {
+                prefs[Keys.boardWallpaper(owner)] = wallpaper.storageKey
+            }
+        }
+    }
+
+    internal suspend fun unlockAndSelectWallpaper(id: BoardWallpaper) {
+        require(id != BoardWallpaper.ORIGINAL)
+        val owner = PartitionIds.GUEST
+        editPartition(owner) { prefs ->
+            prefs[Keys.boardWallpaperUnlocks(owner)] =
+                prefs[Keys.boardWallpaperUnlocks(owner)].orEmpty() + id.storageKey
+            prefs[Keys.boardWallpaper(owner)] = id.storageKey
+        }
+    }
+
+    // Persist before showing an ad. Confirmed client callbacks have no local
+    // expiry; interrupted presentations are retired only after a server check.
+    internal suspend fun recordCosmeticSession(owner: String, id: String, nonce: String, until: Long) {
+        require(owner != PartitionIds.GUEST)
+        editPartition(owner) { prefs ->
+            val key = Keys.cosmeticPending(owner)
+            val current = prefs[key].orEmpty()
+            if (until == 0L && current.none { it.startsWith("$id:$nonce:") }) return@editPartition
+            prefs[key] = current.filterNot { it.startsWith("$id:") }.toSet() + "$id:$nonce:$until"
+        }
+    }
+
+    internal suspend fun cancelCosmeticSession(owner: String, nonce: String) = editPartition(owner) { prefs ->
+        val key = Keys.cosmeticPending(owner)
+        prefs[key] = prefs[key].orEmpty().filterNot { it.contains(":$nonce:") }.toSet()
+    }
+
+    /** Only a successful authoritative read reconciles a pending reward. */
+    internal suspend fun replaceCloudCosmeticEntitlements(
+        owner: String,
+        skins: Set<BoardSkinId>,
+        wallpapers: Set<BoardWallpaper>
+    ): Boolean {
+        require(owner != PartitionIds.GUEST)
+        var pending = false
+        editPartition(owner) { prefs ->
+            val skinKeys = skins.filter { it.requiresReward }.mapTo(mutableSetOf()) { it.storageKey }
+            val wallKeys = wallpapers.filter { it != BoardWallpaper.ORIGINAL }.mapTo(mutableSetOf()) { it.storageKey }
+            prefs[Keys.boardSkinUnlocks(owner)] = skinKeys
+            prefs[Keys.boardWallpaperUnlocks(owner)] = wallKeys
+            val key = Keys.cosmeticPending(owner)
+            val remaining = prefs[key].orEmpty().filterTo(mutableSetOf()) { entry ->
+                val id = entry.substringBefore(':')
+                when (id) {
+                    in skinKeys -> prefs[Keys.boardSkin(owner)] = id
+                    in wallKeys -> prefs[Keys.boardWallpaper(owner)] = id
+                    else -> return@filterTo entry.substringAfterLast(':').toLongOrNull()?.let {
+                        it == 0L || it > clock()
+                    } == true
+                }
+                false
+            }
+            pending = remaining.isNotEmpty()
+            if (pending) prefs[key] = remaining else prefs.remove(key)
+        }
+        return pending
+    }
+
+    internal suspend fun unlockAndSelectSkin(id: BoardSkinId) {
+        require(id.requiresReward)
+        val owner = PartitionIds.GUEST
+        editPartition(owner) { prefs ->
+            prefs[Keys.boardSkinUnlocks(owner)] = prefs[Keys.boardSkinUnlocks(owner)].orEmpty() + id.storageKey
+            prefs[Keys.boardSkin(owner)] = id.storageKey
+        }
     }
 
     val settings: Flow<AppSettings> = partitioned { prefs, owner ->
@@ -791,6 +899,10 @@ class SettingsRepository(
                 val name = key.name
                 if (name.startsWith(PartitionIds.DATA_PREFIX) ||
                     name == DEVICE_BOARD_SKIN.name ||
+                    name == DEVICE_BOARD_SHAPE.name ||
+                    name == DEVICE_WALLPAPER.name ||
+                    name == DEVICE_WALLPAPER_UNLOCKS.name ||
+                    name == DEVICE_SKIN_UNLOCKS.name ||
                     name.startsWith("guest_claim_") ||
                     name == LEGACY_MIGRATION_DONE.name ||
                     name == LEGACY_MIGRATION_OWNER.name
@@ -1040,6 +1152,7 @@ class SettingsRepository(
 
     private object Keys {
         fun accountKeys(u: String): List<Preferences.Key<*>> = listOf(
+            boardSkin(u), boardShape(u), boardWallpaper(u), boardSkinUnlocks(u), boardWallpaperUnlocks(u), cosmeticPending(u),
             sound(u), haptics(u), highlightMatching(u), highlightMistakes(u), conflictWarnings(u),
             autoRemoveNotes(u), mistakeLimit(u), themeMode(u), dailyPromptDate(u), interruptedSessions(u),
             playerName(u), playerAvatar(u), unlockedAchievements(u), challengeVaultPurchased(u),
@@ -1072,6 +1185,14 @@ class SettingsRepository(
             stringPreferencesKey(name("daily_prompt_shown_date", owner))
         fun interruptedSessions(owner: String) =
             stringSetPreferencesKey(name("interrupted_sessions", owner))
+        fun boardSkin(owner: String) = stringPreferencesKey(name("board_skin", owner))
+        fun cosmeticPending(owner: String) = stringSetPreferencesKey(name("cosmetic_pending", owner))
+        fun boardShape(owner: String) = stringPreferencesKey(name("board_shape", owner))
+        fun boardWallpaper(owner: String) = stringPreferencesKey(name("board_wallpaper", owner))
+        fun boardSkinUnlocks(owner: String) =
+            stringSetPreferencesKey(name("board_skin_unlocks", owner))
+        fun boardWallpaperUnlocks(owner: String) =
+            stringSetPreferencesKey(name("board_wallpaper_unlocks", owner))
         fun playerName(owner: String) = stringPreferencesKey(name("player_name", owner))
         fun playerAvatar(owner: String) = stringPreferencesKey(name("player_avatar", owner))
         fun unlockedAchievements(owner: String) =
@@ -1163,6 +1284,10 @@ class SettingsRepository(
     private companion object {
         val DEVICE_FONT_STYLE = stringPreferencesKey("device_font_style")
         private val DEVICE_BOARD_SKIN = stringPreferencesKey("device_board_skin")
+        private val DEVICE_BOARD_SHAPE = stringPreferencesKey("device_board_shape")
+        private val DEVICE_WALLPAPER = stringPreferencesKey("device_board_wallpaper")
+        private val DEVICE_WALLPAPER_UNLOCKS = stringSetPreferencesKey("device_board_wallpaper_unlocks")
+        private val DEVICE_SKIN_UNLOCKS = stringSetPreferencesKey("device_board_skin_unlocks")
         // Legacy, unprefixed keys used only by the one-time migration.
         val LEGACY_MIGRATION_DONE = booleanPreferencesKey("partition_migration_v1_done")
         val LEGACY_MIGRATION_OWNER = stringPreferencesKey("partition_migration_v1_owner")
@@ -1187,6 +1312,7 @@ class SettingsRepository(
          * - achievements are re-seeded from the imported completions.
          */
         val IMPORT_EXCLUDED_KEYS = setOf(
+            "board_skin", "board_shape", "board_wallpaper", "board_skin_unlocks", "board_wallpaper_unlocks", "cosmetic_pending",
             "google_uid",
             "google_display_name",
             "google_photo_url",

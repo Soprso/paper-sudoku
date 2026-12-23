@@ -275,6 +275,7 @@ fun SudokuApp(
             ) {
                 composable(Routes.HOME) {
                     val viewModel: HomeViewModel = viewModel(factory = HomeViewModel.factory(app))
+                    var resumingInterrupted by remember { mutableStateOf(false) }
                     val hexHistory by app.hexRepository.boardHistory.collectAsStateWithLifecycle(null)
                     val miniHistory by app.miniRepository.boardHistory.collectAsStateWithLifecycle(null)
                     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -341,21 +342,39 @@ fun SudokuApp(
                             )
                         },
                         onContinue = { info ->
-                            val difficulty = info.difficulty
-                            val level = info.level ?: 1
-                            navController.navigate(
-                                Routes.game(
-                                    mode = info.mode,
-                                    difficulty = difficulty,
-                                    level = level,
-                                    replay = info.mode == GameMode.REPLAY
-                                )
-                            )
+                            if (!resumingInterrupted) {
+                                resumingInterrupted = true
+                                navController.navigate(
+                                    Routes.game(
+                                        mode = info.mode,
+                                        difficulty = info.difficulty,
+                                        level = info.level ?: 1,
+                                        replay = info.mode == GameMode.REPLAY
+                                    )
+                                ) {
+                                    launchSingleTop = true
+                                }
+                            }
                         },
                         onRetry = { viewModel.refresh(force = true) },
                         onRefresh = { viewModel.refresh(force = true) },
                         onDismissDailyPrompt = { viewModel.dismissDailyPrompt() },
-                        onDismissInterruptionNotice = { viewModel.dismissInterruptionNotice() }
+                        onDismissInterruptionNotice = { viewModel.dismissInterruptionNotice() },
+                        onResumeInterrupted = { info ->
+                            if (!resumingInterrupted) {
+                                resumingInterrupted = true
+                                navController.navigate(
+                                    Routes.game(
+                                        mode = info.mode,
+                                        difficulty = info.difficulty,
+                                        level = info.level ?: 1,
+                                        replay = info.mode == GameMode.REPLAY
+                                    )
+                                ) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        }
                     )
                 }
 
@@ -611,8 +630,9 @@ fun SudokuApp(
                         }
                     }
                     val viewModel: GameViewModel = viewModel(factory = factory)
-                    BoardStudioHost(viewModel) {
+                    BoardStudioHost(viewModel) { rewardedAds ->
                         GameScreen(
+                            rewardedHintAdManager = rewardedAds,
                             inventory = app.pencils,
                             signIn = { signInForPencils() },
                             onItems = {

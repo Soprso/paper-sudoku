@@ -123,7 +123,8 @@ fun HomeScreen(
     onRetry: () -> Unit,
     onRefresh: () -> Unit,
     onDismissDailyPrompt: () -> Unit,
-    onDismissInterruptionNotice: () -> Unit
+    onDismissInterruptionNotice: () -> Unit,
+    onResumeInterrupted: (ContinueInfo) -> Unit
 ) {
     val colors = LocalSudokuColors.current
     val feedback = rememberFeedbackController()
@@ -185,10 +186,11 @@ fun HomeScreen(
                 }
             }
 
-            if (state.showInterruptionNotice) {
+            if (state.showInterruptionNotice && state.continueGame != null) {
                 item {
                     InterruptionNoticeCard(
                         visible = true,
+                        onContinue = { onResumeInterrupted(state.continueGame) },
                         onDismiss = {
                             soft()
                             onDismissInterruptionNotice()
@@ -780,6 +782,7 @@ fun LevelPickerDialog(
 @Composable
 private fun InterruptionNoticeCard(
     visible: Boolean,
+    onContinue: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = LocalSudokuColors.current
@@ -790,7 +793,13 @@ private fun InterruptionNoticeCard(
         exit = fadeOut(tween(220, easing = FastOutSlowInEasing))
     ) {
         PaperCard(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Resume interrupted game",
+                    onClick = onContinue
+                ),
             contentPadding = PaddingValues(start = 18.dp, top = 16.dp, end = 8.dp, bottom = 16.dp),
             containerColor = colors.sageAccentSoft,
             borderColor = colors.sageAccent.copy(alpha = 0.35f)

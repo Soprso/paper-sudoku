@@ -26,7 +26,8 @@ internal class BoardPalette(
     val colors: SudokuColors,
     val classic: Boolean = false
 ) {
-    val backdrop = if (classic) Color.Transparent else colors.paper.copy(alpha = .94f)
+    // Full-screen paper and its texture always follow the original app theme.
+    val originalPaper = if (colors.isDark) DarkPaperColors else LightPaperColors
     val key = if (classic) {
         if (colors.isDark) colors.paperElevated else colors.paper
     } else lerp(colors.gridBackground, colors.selectedCell, .22f)

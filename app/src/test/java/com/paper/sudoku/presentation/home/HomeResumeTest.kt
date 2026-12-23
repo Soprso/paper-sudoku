@@ -115,4 +115,36 @@ class HomeResumeTest {
         assertEquals(GameMode.LEVEL, sorted.first().mode)
         assertEquals(latestEasy.playerGrid.count { it in '1'..'9' }, sorted.first().filledCells)
     }
+
+    @Test
+    fun `interruption notice resolves the exact marked session for the active owner`() = runBlocking {
+        var now = 500L
+        val games = GameRepository(db, clock = { now }, partitionState = owner)
+        val exact = games.ensureSession(
+            TestPuzzles.easyPuzzle.copy(level = 7), GameMode.LEVEL
+        ).entity
+        db.gameSessionDao().upsert(exact.copy(
+            playerGrid = "123456789" + exact.playerGrid.drop(9),
+            elapsedMillis = 12_345L,
+            mistakes = 2,
+            updatedAt = 500L
+        ))
+        settings.markGameplayActive(exact.sessionKey)
+        val puzzles = PuzzleRepository(
+            db.puzzleDao(), db.dailyPuzzleDao(),
+            source = { difficulty, _ ->
+                GeneratedPuzzle(TestPuzzles.easyPuzzle.initial, TestPuzzles.easyPuzzle.solution, difficulty, difficulty)
+            },
+            partitionState = owner
+        )
+        val vm = HomeViewModel(puzzles, games, StatisticsRepository(db, partitionState = owner), settings)
+        val state = withTimeout(30_000) { vm.state.first { !it.isLoading && it.daily != null } }
+        assertTrue(state.showInterruptionNotice)
+        assertEquals(exact.sessionKey, state.continueGame?.sessionKey)
+        assertEquals(7, state.continueGame?.level)
+        assertEquals(12_345L, state.continueGame?.elapsedMillis)
+        vm.dismissInterruptionNotice()
+        assertFalse(vm.state.value.showInterruptionNotice)
+        assertTrue(games.getSessionByKey(exact.sessionKey) != null)
+    }
 }

@@ -1,5 +1,6 @@
 package com.paper.sudoku.presentation.game.studio
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,63 +15,170 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import com.paper.sudoku.BuildConfig
+import com.paper.sudoku.SudokuApplication
+import com.paper.sudoku.data.partition.PartitionIds
 import com.paper.sudoku.domain.model.BoardSkinId
+import com.paper.sudoku.domain.model.BoardShape
+import com.paper.sudoku.domain.model.BoardStudioPreferences
+import com.paper.sudoku.domain.model.BoardWallpaper
 import com.paper.sudoku.presentation.game.GameViewModel
+import com.paper.sudoku.presentation.game.RewardedHintAdManager
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalDifficultyColors
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.presentation.theme.PaperTypography
 
+private val roundedBoard = RoundedCornerShape(16.dp)
+internal val LocalBoardShape = compositionLocalOf<Shape> { roundedBoard }
+
 @Composable
-internal fun BoardStudioHost(viewModel: GameViewModel, game: @Composable () -> Unit) {
-    val selected by viewModel.boardSkin.collectAsStateWithLifecycle()
+internal fun BoardStudioHost(viewModel: GameViewModel, game: @Composable (RewardedHintAdManager) -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val ads = remember(context) { RewardedHintAdManager(context) }
+    DisposableEffect(ads) {
+        ads.preload()
+        onDispose { ads.release() }
+    }
+    val owner by viewModel.studioOwner.collectAsStateWithLifecycle()
+    val cached by viewModel.boardStudio.collectAsStateWithLifecycle()
+    val prefs = cached.takeIf { it.owner == owner } ?: BoardStudioPreferences(owner = owner)
     val open by viewModel.boardStudioOpen.collectAsStateWithLifecycle()
     val theme = LocalSudokuColors.current
-    val palette = BoardSkinRegistry[selected].resolve(theme.isDark)
+    val palette = BoardSkinRegistry[prefs.skin].resolve(theme.isDark)
     CompositionLocalProvider(
+        LocalBoardWallpaper provides prefs.wallpaper,
+        LocalBoardShape provides if (prefs.shape == BoardShape.SQUARE) RectangleShape else roundedBoard,
         LocalBoardPalette provides palette,
         LocalSudokuColors provides palette.colors,
-        LocalDifficultyColors provides palette.difficulty,
-        content = game
-    )
-    if (open) {
-        val failed by viewModel.boardSkinSaveFailed.collectAsStateWithLifecycle()
-        BoardStudioSelector(selected, failed, viewModel::selectBoardSkin, viewModel::closeBoardStudio)
+        LocalDifficultyColors provides palette.difficulty
+    ) { game(ads) }
+    if (open) key(owner) {
+        val client = (context as SudokuApplication).cosmetics
+        val guest = owner == PartitionIds.GUEST
+        val cosmeticAds = remember(context) {
+            if (guest) ads else RewardedHintAdManager(context, BuildConfig.COSMETIC_AD_UNIT_ID)
+        }
+        DisposableEffect(cosmeticAds) {
+            if (!guest) cosmeticAds.preload()
+            onDispose { if (!guest) cosmeticAds.release() }
+        }
+        val scope = rememberCoroutineScope()
+        val notice by viewModel.boardStudioNotice.collectAsStateWithLifecycle()
+        val earned by viewModel.earnedSkins.collectAsStateWithLifecycle()
+        val earnedWallpapers by viewModel.earnedWallpapers.collectAsStateWithLifecycle()
+        val success by viewModel.wallpaperUnlocked.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
+        LaunchedEffect(success) {
+            val id = success ?: return@LaunchedEffect
+            delay(2600)
+            viewModel.clearWallpaperSuccess(id)
+        }
+        val activity = LocalActivity.current
+        val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+        fun watch(purpose: RewardedHintAdManager.Purpose) {
+            scope.launch {
+                viewModel.showCosmetic(owner, purpose, client, cosmeticAds.ready()) { callbacks, nonce ->
+                    if (lifecycle.currentState == Lifecycle.State.RESUMED)
+                        cosmeticAds.show(activity, callbacks, nonce)
+                    else callbacks.onFailed()
+                }
+            }
+        }
+        var offer by rememberSaveable { mutableStateOf<BoardSkinId?>(null) }
+        var wallpaperOffer by rememberSaveable { mutableStateOf<BoardWallpaper?>(null) }
+        val available = if (guest) prefs.copy(unlocked = prefs.unlocked + earned,
+            unlockedWallpapers = prefs.unlockedWallpapers + earnedWallpapers) else prefs
+        BoardStudioSelector(available, notice, success?.takeIf { it in available.unlockedWallpapers }, { id ->
+            if (id.storageKey in prefs.verifying) viewModel.retryVerification(client)
+            else if (available.locked(id)) offer = id else viewModel.selectBoardSkin(id)
+        }, viewModel::selectBoardShape, { id ->
+            if (id.storageKey in prefs.verifying) viewModel.retryVerification(client)
+            else if (available.locked(id)) wallpaperOffer = id else viewModel.selectBoardWallpaper(id)
+        }, viewModel::closeBoardStudio)
+        wallpaperOffer?.takeIf { available.locked(it) }?.let { id ->
+            LaunchedEffect(id) { cosmeticAds.prepareForOffer() }
+            WallpaperUnlockDialog(id, cancel = { wallpaperOffer = null }) {
+                wallpaperOffer = null
+                watch(RewardedHintAdManager.Purpose.Wallpaper(id))
+            }
+        }
+        offer?.takeIf { available.locked(it) }?.let { id ->
+            LaunchedEffect(id) { cosmeticAds.prepareForOffer() }
+            AlertDialog(
+                onDismissRequest = { offer = null },
+                title = { Text("Unlock ${BoardSkinRegistry[id].name}") },
+                text = { Text("Watch one short rewarded ad to unlock this board skin.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        offer = null
+                        watch(RewardedHintAdManager.Purpose.Skin(id))
+                    }) { Text("Watch Ad") }
+                },
+                dismissButton = { TextButton(onClick = { offer = null }) { Text("Not Now") } }
+            )
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BoardStudioSelector(
-    selected: BoardSkinId, failed: Boolean, select: (BoardSkinId) -> Unit, close: () -> Unit
+    prefs: BoardStudioPreferences, notice: String?, success: BoardWallpaper?, select: (BoardSkinId) -> Unit,
+    selectShape: (BoardShape) -> Unit, selectWallpaper: (BoardWallpaper) -> Unit, close: () -> Unit
 ) {
     val theme = LocalSudokuColors.current
     val config = LocalConfiguration.current
     val wide = config.screenWidthDp > config.screenHeightDp
+    var tab by rememberSaveable { mutableIntStateOf(0) }
     val content = @Composable {
         Column(Modifier.fillMaxWidth().fillMaxHeight(if (wide) 1f else .85f)) {
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Board Studio", Modifier.weight(1f), style = PaperTypography.headlineLarge, color = theme.ink)
                 IconButton(onClick = close) { Icon(Icons.Outlined.Close, "Close Board Studio", tint = theme.ink) }
             }
-            if (failed) Text("Couldn’t save this style. Tap the card to retry.", Modifier.padding(horizontal = 16.dp), color = theme.error)
-            SkinGrid(selected, wide, select)
+            TabRow(selectedTabIndex = tab, containerColor = theme.paper, contentColor = theme.accent) {
+                listOf("Board Skins", "Board Shape", "Board Wallpapers").forEachIndexed { index, title ->
+                    Tab(selected = tab == index, onClick = { tab = index },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        selectedContentColor = theme.accent, unselectedContentColor = theme.inkSecondary) {
+                        Text(title, Modifier.padding(vertical = 8.dp, horizontal = 2.dp),
+                            style = PaperTypography.titleSmall, textAlign = TextAlign.Center)
+                    }
+                }
+            }
+            if (notice != null) Text(notice, Modifier.padding(horizontal = 16.dp), color = theme.error)
+            if (prefs.verifying.isNotEmpty()) Text("Verifying your reward… You can keep playing.",
+                Modifier.padding(horizontal = 16.dp), color = theme.ink)
+            if (success != null) WallpaperSuccess(success)
+            when (tab) {
+                0 -> SkinGrid(prefs, wide, select)
+                1 -> ShapeGrid(prefs, selectShape)
+                else -> WallpaperGrid(prefs, wide, selectWallpaper)
+            }
         }
     }
     if (wide) {
@@ -83,14 +191,46 @@ private fun BoardStudioSelector(
     } else {
         ModalBottomSheet(
             onDismissRequest = close,
-            sheetState = rememberModalBottomSheetState(),
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = theme.paper
         ) { content() }
     }
 }
 
 @Composable
-private fun SkinGrid(selected: BoardSkinId, wide: Boolean, select: (BoardSkinId) -> Unit) {
+private fun ShapeGrid(prefs: BoardStudioPreferences, select: (BoardShape) -> Unit) {
+    val palette = BoardSkinRegistry[prefs.skin].resolve(LocalSudokuColors.current.isDark)
+    val c = palette.colors
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(2), contentPadding = PaddingValues(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.widthIn(max = 460.dp).fillMaxSize()
+    ) {
+        items(BoardShape.entries, key = { it.storageKey }) { option ->
+            val selected = prefs.shape == option
+            val card = RoundedCornerShape(16.dp)
+            val rounded = option == BoardShape.ROUNDED
+            Column(
+                Modifier.clip(card).background(c.paper)
+                    .border(if (selected) 2.dp else 1.dp, if (selected) c.accent else c.border, card)
+                    .selectable(selected, role = Role.RadioButton) { select(option) }.padding(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (rounded) "Rounded Board" else "Square Board", Modifier.weight(1f),
+                        style = PaperTypography.titleSmall, color = c.ink)
+                    Icon(if (selected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                        null, Modifier.size(19.dp), tint = if (selected) c.accent else c.lineThick)
+                }
+                Spacer(Modifier.height(10.dp))
+                BoardSample(palette, if (rounded) RoundedCornerShape(6.dp) else RectangleShape)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SkinGrid(prefs: BoardStudioPreferences, wide: Boolean, select: (BoardSkinId) -> Unit) {
     val theme = LocalSudokuColors.current
     LazyVerticalGrid(
         columns = if (wide) GridCells.Adaptive(142.dp) else GridCells.Fixed(2),
@@ -110,13 +250,14 @@ private fun SkinGrid(selected: BoardSkinId, wide: Boolean, select: (BoardSkinId)
             }
         }
         items(BoardSkinRegistry.skins, key = { it.id.storageKey }) { skin ->
-            SkinCard(skin, theme.isDark, selected == skin.id) { select(skin.id) }
+            SkinCard(skin, theme.isDark, prefs.skin == skin.id, prefs.locked(skin.id),
+                skin.id.storageKey in prefs.verifying) { select(skin.id) }
         }
     }
 }
 
 @Composable
-private fun SkinCard(skin: BoardSkin, dark: Boolean, selected: Boolean, select: () -> Unit) {
+private fun SkinCard(skin: BoardSkin, dark: Boolean, selected: Boolean, locked: Boolean, verifying: Boolean, select: () -> Unit) {
     val palette = skin.resolve(dark)
     val c = palette.colors
     val shape = RoundedCornerShape(16.dp)
@@ -128,10 +269,16 @@ private fun SkinCard(skin: BoardSkin, dark: Boolean, selected: Boolean, select: 
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(skin.name, Modifier.weight(1f), color = c.ink, style = PaperTypography.titleSmall)
             Icon(
-                if (selected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                when {
+                    locked -> Icons.Outlined.Lock
+                    selected -> Icons.Outlined.CheckCircle
+                    else -> Icons.Outlined.RadioButtonUnchecked
+                },
                 null, tint = if (selected) c.accent else c.lineThick, modifier = Modifier.size(19.dp)
             )
         }
+        if (locked) Text(if (verifying) "Check verification" else "Watch ad to unlock",
+            style = PaperTypography.labelSmall, color = c.accent)
         Spacer(Modifier.height(8.dp))
         Column(Modifier.clearAndSetSemantics {}, horizontalAlignment = Alignment.CenterHorizontally) {
             BoardSample(palette)
@@ -168,11 +315,12 @@ private const val sample = "103050050103204060060204305010010305"
 
 /** Fixed Mini fragment; no repository, puzzle generator or interactive board. */
 @Composable
-private fun BoardSample(palette: BoardPalette) {
+private fun BoardSample(palette: BoardPalette, outline: Shape? = null) {
     val c = palette.colors
     val measurer = rememberTextMeasurer()
     val font = HandwrittenFamily
-    Canvas(Modifier.widthIn(max = 146.dp).fillMaxWidth().aspectRatio(1f)) {
+    Canvas(Modifier.widthIn(max = 146.dp).fillMaxWidth().aspectRatio(1f)
+        .then(if (outline == null) Modifier else Modifier.clip(outline).border(1.dp, c.outerLine, outline))) {
         val cell = size.width / 6
         val style = TextStyle(fontFamily = font, fontSize = (cell * .72f).toSp())
         drawRect(c.gridBackground)

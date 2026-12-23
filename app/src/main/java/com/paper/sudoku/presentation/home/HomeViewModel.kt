@@ -254,7 +254,7 @@ class HomeViewModel(
                 if (daily.completed) {
                     dailyPromptActive = false
                 }
-                val showInterruptionNotice = evaluateInterruptionNotice(activeGames)
+                val interruptedGame = interruptedGame(activeGames)
                 _state.value = HomeUiState(
                     isLoading = false,
                     isRefreshing = false,
@@ -263,12 +263,12 @@ class HomeViewModel(
                     date = today,
                     daily = daily,
                     levels = levels,
-                    continueGame = null,
                     activeGames = activeGames,
                     currentStreak = streak,
                     longestStreak = longest,
                     showDailyPrompt = dailyPromptActive,
-                    showInterruptionNotice = showInterruptionNotice
+                    continueGame = interruptedGame,
+                    showInterruptionNotice = interruptedGame != null
                 )
             } catch (error: Exception) {
                 val dbError = DbError.fromException(error)
@@ -282,6 +282,21 @@ class HomeViewModel(
                 }
             }
         }
+    }
+
+    /**
+     * Resolves the interruption marker against live sessions for the active
+     * partition. The marker is only a crash/unclean-exit signal; the session
+     * row remains the source of truth for the exact puzzle and saved state.
+     */
+    private suspend fun interruptedGame(
+        activeGames: Map<Difficulty, ContinueInfo>
+    ): ContinueInfo? {
+        if (interruptionNoticeDismissed) return null
+        val markerKeys = settingsRepository.activeInterruptions.first()
+        return activeGames.values
+            .filter { it.sessionKey in markerKeys }
+            .maxByOrNull { it.lastPlayedAt }
     }
 
     /**
