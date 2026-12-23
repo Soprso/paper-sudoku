@@ -14,6 +14,10 @@ internal class ContractStore : Database {
     var conflict: (() -> Unit)? = null
     var denyCreate: String? = null
     private var generation = 0
+    @Synchronized override fun expiredCosmeticSessions(before: Long, limit: Int) =
+        docs.filter { (path, doc) ->
+            path.substringBeforeLast('/') == "cosmeticRewardSessions" && doc.data.number("expires") < before
+        }.keys.take(limit).map { it.substringAfterLast('/') }
     override fun read(path: String) = docs[path]
     override fun closurePage(scan: ClosureScan, after: String?, limit: Int) =
         docs.filter { (path, doc) ->

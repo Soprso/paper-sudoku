@@ -112,6 +112,70 @@ class CosmeticEntitlementsTest {
         assertTrue(f.db.matching("cosmeticRewardSessions", "uid", "alice").isEmpty())
     }
 
+    @Test fun `competing starts reuse one unchanged session and cannot exceed three active slots`() {
+        var winner = ""
+        f.db.conflict = { winner = start("cyber_neon") }
+        val retry = start("cyber_neon")
+        assertEquals(winner, retry)
+        val snapshot = f.db.docs.toMap()
+        f.clock.time = f.clock.time.plusSeconds(600)
+        val reused = service().begin("alice", "cyber_neon")
+        assertEquals(winner, reused["sessionId"])
+        assertEquals(300_000L, reused.number("expiresAt") - f.clock.millis())
+        assertEquals(snapshot, f.db.docs)
+        start("sakura_gate")
+        f.db.conflict = { start("bamboo_mist") }
+        val blocked = assertThrows(Rejected::class.java) { start("ivory_marble") }
+        assertEquals(429, blocked.status)
+        assertEquals("ACTIVE_SESSION_LIMIT", blocked.code)
+        assertEquals(3, f.db.matching("cosmeticRewardSessions", "uid", "alice").size)
+        assertNotEquals(winner, start("cyber_neon", "bob"))
+        service().verifySsv(signed(winner))
+        start("ivory_marble") // Successful consumption releases a slot immediately.
+        assertEquals(3, f.db.matching("cosmeticRewardSessions", "uid", "alice").size)
+    }
+
+    @Test fun `rolling budget survives restarts and concurrent creation at the daily boundary`() {
+        val first = f.clock.time
+        repeat(11) {
+            start("cyber_neon")
+            f.clock.time = f.clock.time.plusSeconds(900)
+        }
+        var last = ""
+        f.db.conflict = { last = start("sakura_gate") }
+        val blocked = assertThrows(Rejected::class.java) { start("cyber_neon") }
+        assertEquals("DAILY_SESSION_LIMIT", blocked.code)
+        assertEquals(429, blocked.status)
+        assertEquals(last, start("sakura_gate"))
+        assertEquals(12, f.db.matching("cosmeticRewardSessions", "uid", "alice").size)
+        f.clock.time = first.plusSeconds(86399)
+        assertThrows(Rejected::class.java) { start("cyber_neon") }
+        f.clock.time = first.plusSeconds(86400)
+        start("cyber_neon")
+        assertThrows(Rejected::class.java) { start("bamboo_mist") }
+    }
+
+    @Test fun `cleanup retains delayed grants through the inclusive deadline and never deletes receipts`() {
+        val first = start("cyber_neon")
+        val abandoned = start("bamboo_mist")
+        f.clock.time = f.clock.time.plusSeconds(850)
+        assertEquals("SESSION_EXPIRING", assertThrows(Rejected::class.java) { start("cyber_neon") }.code)
+        f.clock.time = f.clock.time.plusSeconds(50)
+        val delayed = signed(first)
+        assertNotEquals(first, start("cyber_neon"))
+        f.clock.time = f.clock.time.plusSeconds(86400)
+        start("sakura_gate", "bob") // Triggers cleanup for inactive owners too.
+        service().verifySsv(delayed)
+        assertEquals(listOf("cyber_neon"), f.db.read(path)!!.data["skins"])
+        val abandonedPath = "cosmeticRewardSessions/${tokenDigest(abandoned)}"
+        assertNotNull(f.db.read(abandonedPath))
+        f.clock.time = f.clock.time.plusSeconds(1)
+        start("ivory_marble", "bob")
+        assertNull(f.db.read(abandonedPath))
+        service().verifySsv(delayed)
+        assertEquals(1, f.db.matching("cosmeticRewardTransactions", "uid", "alice").size)
+    }
+
     @Test fun `delivery survives restart and conflicts without replaying a transaction or a session`() {
         val one = start("sakura_blossom")
         val two = start("sakura_gate")
@@ -146,6 +210,8 @@ class CosmeticEntitlementsTest {
         assertThrows(Rejected::class.java) { service().verifySsv(granted) }
         assertThrows(Rejected::class.java) { service().verifySsv(delayed) }
         assertNull(f.db.read(path))
+        assertNull(f.db.read("users/alice/cosmetics/rewardBudget"))
+        assertNotNull(f.db.read("users/bob/cosmetics/rewardBudget"))
         assertTrue(f.db.matching("cosmeticRewardSessions", "uid", "alice").isEmpty())
         assertTrue(f.db.matching("cosmeticRewardTransactions", "uid", "alice").isEmpty())
         service().verifySsv(other)

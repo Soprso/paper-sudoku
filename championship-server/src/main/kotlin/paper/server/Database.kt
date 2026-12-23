@@ -24,6 +24,7 @@ internal enum class ClosureScan(val collection: String) {
 }
 
 internal interface Database {
+    fun expiredCosmeticSessions(before: Long, limit: Int): List<String> = error("Query unavailable")
     fun closurePage(scan: ClosureScan, after: String?, limit: Int): List<String> = error("Scan unavailable")
     fun matching(collection: String, field: String, value: String): List<String> = error("Query unavailable")
     fun eraseTree(path: String) { error("Deletion unavailable") }
@@ -39,6 +40,12 @@ private fun DocumentSnapshot.record(): Document? {
 }
 
 internal class FirestoreDatabase(private val db: Firestore) : Database {
+    // Immutable session IDs and expirations make a bounded, index-only lookup safe
+    // outside the delete transaction. Never sweep transaction receipts.
+    override fun expiredCosmeticSessions(before: Long, limit: Int) =
+        db.collection("cosmeticRewardSessions").whereLessThan("expires", before)
+            .select("expires").limit(limit).get().get(5, TimeUnit.SECONDS).documents.map { it.id }
+
     override fun closurePage(scan: ClosureScan, after: String?, limit: Int): List<String> {
         var query: Query = db.collection(scan.collection)
         if (scan == ClosureScan.PENDING) query = query.whereEqualTo("pending", true)
