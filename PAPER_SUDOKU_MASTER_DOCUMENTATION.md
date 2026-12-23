@@ -17,8 +17,9 @@
 
 ## Release-readiness snapshot — 2026-12-22
 
-This snapshot records the production release configuration review requested for
-feature freeze. No AAB was generated and no push is included in this snapshot.
+This snapshot records the production release configuration review and approved
+signed-bundle generation. The AAB is an upload-ready artifact only; it has not
+been uploaded or published.
 
 | Item | Verified value/status |
 |---|---|
@@ -32,13 +33,26 @@ feature freeze. No AAB was generated and no push is included in this snapshot.
 | Saturday Championship | Disabled in Android release and live backend |
 | Release signing | Home-only `~/.config/paper-sudoku/production/keystore.properties`, mode 0600; no signing material tracked |
 | SDK levels | `minSdk 26`, `targetSdk 36` |
-| Play version | `versionCode 4`, `versionName 1.0.0` |
+| Play version | `versionCode 5`, `versionName 1.1.0` |
 
-The signed release APK was previously built and installed successfully, but the
-requested AAB and final Play upload have not been generated. The release build
-must explicitly pass `-PchallengeVaultPurchaseEnabled=true`; the Gradle default
-is deliberately false so an accidental debug or unreviewed release cannot
-enable Vault purchases.
+The release build explicitly passes `-PchallengeVaultPurchaseEnabled=true`;
+the Gradle default remains deliberately false so an accidental debug or
+unreviewed release cannot enable Vault purchases.
+
+### Approved production AAB
+
+Generated with the exact approved command:
+
+```text
+./gradlew -PpencilProductionOrigin=https://paper-sudoku-production.onrender.com \
+  -PcosmeticRewardAdUnitId=ca-app-pub-3016810609761058/1391049117 \
+  -PchallengeVaultPurchaseEnabled=true :app:bundleRelease
+```
+
+The resulting signed AAB was verified for package/version, SDK levels, release
+BuildConfig, production Firebase and Render configuration, ad units, signing
+certificate and absence of tracked credentials or test-only configuration. It
+has not been uploaded to Google Play.
 
 ### Account deletion operator workflow
 
@@ -76,8 +90,7 @@ engagement logic or Saturday Championship:
 - Replaced the notification small icon with a transparent monochrome Sudoku
   grid/pencil silhouette and added the full-color logo as the notification
   large icon for reminder notifications.
-- Set the next development version to `versionCode 5`, `versionName 1.1.0`;
-  production version 4 remains unchanged.
+- Set the production update to `versionCode 5`, `versionName 1.1.0`.
 
 The approved debug build was manually installed on the connected Nothing
 device. These changes are not merged to `master`, deployed, or published.
