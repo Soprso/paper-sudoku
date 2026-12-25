@@ -602,6 +602,16 @@ configured in Gradle and the debug build uses Google's official test unit.
 Account cosmetics use a separate manager and unit with server verification.
 Fast Pencils are not ad-unlocked.
 
+**Cosmetic rewards (backend, disabled by default).** `COSMETIC_ENTITLEMENTS_ENABLED`
+gates session creation and grants. `COSMETIC_SSV_VERIFICATION_ENABLED` separately
+allows signed Console probes, which never grant rewards or access Firestore.
+The server-only `users/{uid}/cosmetics/rewardBudget` transaction limits each UID
+to 3 active sessions and 12 creations per rolling 24 hours. Same-item retries
+reuse a 15-minute session without extending it; the final two minutes and
+quota violations return HTTP 429. New creations trigger occasional cleanup of
+up to 40 sessions past expiry plus the 24-hour SSV delivery window. Cleanup
+retains replay receipts. Account deletion removes the budget with the user tree.
+
 The manifest declares `POST_NOTIFICATIONS`, Internet and network-state
 permissions. Retention code uses WorkManager, `ReminderScheduler`,
 `ReminderWorker`, notification onboarding and engagement policy classes.

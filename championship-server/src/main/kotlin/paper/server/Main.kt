@@ -202,7 +202,7 @@ fun main(args: Array<String>) {
         verificationEnabled = settings.cosmeticSsvVerificationEnabled
     ) else null
     // Account deletion uses the accountClosures fence and event-aware cleanup;
-    // it is safe to expose alongside the championship routes.
+    // it remains safe to expose alongside the Championship routes.
     val deletion = if (System.getenv("ACCOUNT_DELETION_ENABLED") == "true") {
         require(identities != null)
         AccountDeletion(events.db, events.clock, deleteAuth = { uid ->
