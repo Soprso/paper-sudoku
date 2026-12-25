@@ -31,12 +31,13 @@ surface and rules. Mini currently means 6×6 with 2×3 boxes.
   services disable Play purchases. Do not include this file in the repository,
   build context or APK. Verify access and consumption with Play license testers
   before enabling real sales.
-* Set `pencilProductionOrigin` (release) or `pencilDevelopmentOrigin` (ordinary
-  debug) in private Gradle properties to a trusted HTTPS origin without a path or
-  trailing slash. These are independent of championship UI enablement. An origin
+* Release pins `pencilProductionOrigin` in `gradle.properties` to the reviewed
+  production HTTPS service; missing or different values fail configuration.
+  Set `pencilDevelopmentOrigin` (ordinary debug) only in private Gradle
+  properties. These are independent of Championship UI enablement. An origin
   receives Firebase bearer tokens: only use a reviewed service for that build's
   Firebase project. Championship-only staging keeps pencils disabled.
-  Empty origins fail closed: gameplay and sign-in work but balances, spends and
+  Empty debug origins fail closed: gameplay and sign-in work but balances, spends and
   checkout are unavailable. The one-time credit is created on the first successful
   authenticated inventory sync, including existing signed-in users after upgrade.
 

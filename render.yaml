@@ -1,6 +1,11 @@
+# Reference for the EXISTING https://paper-sudoku-production.onrender.com.
+# Do not create/sync a Blueprint to adopt a manual service. Verify the linked
+# service ID and branch first. sync:false means retain existing dashboard values.
 services:
   - type: web
-    name: paper-sudoku-championship
+    name: paper-sudoku-production
+    repo: https://github.com/Soprso/paper-sudoku
+    branch: master
     runtime: docker
     plan: free
     dockerContext: .
@@ -9,16 +14,35 @@ services:
     healthCheckPath: /health
     envVars:
       - key: CHAMPIONSHIP_ENV
-        value: development
+        value: production
+      - key: CHAMPIONSHIP_BIND_HOST
+        value: "0.0.0.0"
+      - key: ACCOUNT_DELETION_ENABLED
+        value: "true"
       - key: SATURDAY_CHAMPIONSHIP_ENABLED
         value: "false"
       - key: CHAMPIONSHIP_PARTICIPANT_LIMIT
         value: "50"
       - key: FIREBASE_PROJECT_ID
-        sync: false
+        value: sudoku-5469d
       - key: PRODUCTION_PROJECT_ID
+        value: sudoku-5469d
+      # Secret Files: keep the existing Admin and Publisher file paths.
+      # These two env vars contain paths, never the JSON contents.
+      - key: GOOGLE_APPLICATION_CREDENTIALS
+        sync: false
+      - key: PLAY_PUBLISHER_CREDENTIALS
         sync: false
       - key: MEMBERSHIP_BINDING_KEY
         sync: false
-      - key: GOOGLE_APPLICATION_CREDENTIALS
-        value: /etc/secrets/firebase-admin.json
+      - key: PURCHASE_IDENTITY_KEY
+        sync: false
+      - key: PLAY_RTDN_HMAC_SECRET
+        sync: false
+      # Preserve the live grant/verification split and dedicated rewarded unit.
+      - key: COSMETIC_ENTITLEMENTS_ENABLED
+        sync: false
+      - key: COSMETIC_SSV_VERIFICATION_ENABLED
+        sync: false
+      - key: COSMETIC_REWARDED_AD_UNIT_ID
+        sync: false

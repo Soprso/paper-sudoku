@@ -6,12 +6,20 @@ plugins {
     id 'com.google.gms.google-services'
 }
 
-// Deliberately inert in both variants until a reviewed build opts in. Never
-// take an API origin from an Intent, a remote response or user input.
+// Fail closed even for user/CI Gradle overrides. Never log a supplied URI.
+def productionHost = "paper-sudoku-production.onrender.com"
 def championshipOrigin = { String variant, String service = "championship" ->
-    def value = providers.gradleProperty("${service}${variant}Origin").getOrElse("")
+    def propertyName = "${service}${variant}Origin"
+    def value = providers.gradleProperty(propertyName).getOrElse("")
+    if (variant == "Production" && value != "https://${productionHost}") {
+        throw new GradleException("${propertyName} is required and must be https://${productionHost}")
+    }
     if (value) {
         def uri = new URI(value)
+        if ((variant == "Staging" || (variant == "Development" && service == "championship")) &&
+                productionHost.equalsIgnoreCase(uri.host?.replaceFirst(/\.$/, ""))) {
+            throw new GradleException("Development and staging must use an isolated backend")
+        }
         def localLoopbackHttp = uri.scheme == 'http' && uri.host == '127.0.0.1' &&
                 uri.port in 1..65535
         def validHttps = uri.scheme == 'https' && uri.host && uri.port == -1
@@ -148,8 +156,7 @@ android {
         }
         release {
             signingConfig signingConfigs.release
-            // The backend flag remains authoritative after this future build
-            // carries the production origin. Empty by default keeps this build inert.
+            // The client can reach the service; the server still controls activation.
             buildConfigField "String", "CHAMPIONSHIP_ORIGIN", productionOrigin
             buildConfigField "String", "PENCIL_ORIGIN", championshipOrigin("Production", "pencil")
             buildConfigField "boolean", "CHAMPIONSHIP_ENABLED", (productionOrigin != '""').toString()
