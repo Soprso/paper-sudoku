@@ -1,5 +1,122 @@
 # Championship integration — production readiness
 
+## Final blocker investigation · 2026-12-25
+
+**HOLD: no production writes, deployment or activation.** The operator approved
+the disposition of both empty December events, conditional on verified targets,
+runtime and administrative prerequisites. No second disposition decision is
+needed. Neither event has been voided. This section supersedes earlier approval
+requests. Phase 5.2 staging deletion evidence is accepted; no retest required.
+
+### Play reversal finding
+
+- Remote master `a0b10fadff10ab6cf3bf9f8c7f6fe0d6a80f2366` and integration
+  `1abfcbf` both contain `GooglePlayVoidAdapter` in `PlayReconciliation.kt`.
+  Both `Main.kt` entrypoints optionally pass `playVoid` but omit `playRelay`,
+  audience, project and caller identity. There is no production implementation
+  wired for the OIDC and Play reversal verification interfaces. `Api.kt`
+  rejects a well-shaped `POST /internal/play/void` with 503
+  `VERIFICATION_NOT_CONFIGURED`. A secret alone cannot enable this route.
+  This is a pre-existing limitation, not an integration regression.
+- Read-only Pub/Sub list requests in `sudoku-5469d` both returned 200: zero
+  topics, zero subscriptions, no further pages. This does not exclude another
+  project, a separate consumer or Voided Purchases polling. Live Render SHA,
+  overrides and actual handling remain unknown. No callback was sent.
+- The intended flow authenticates the caller and independently verifies the
+  void, original purchase, owner and quantity before HMAC, expiry and replay
+  checks and atomic `Pencils.voidPurchase`. Raw RTDN is not this signed envelope.
+  Missing delivery leaves already granted `fast_pencil_5`, `fast_pencil_10`
+  and `fast_pencil_20` credits, paid debt and recovered settlements potentially
+  stale after Play voids, including qualifying refunds or chargebacks. It does
+  not issue money refunds. Normal Publisher verification, credit deduplication,
+  consumption and recovery are separate. Free credits are not reversal targets.
+- `challenge_vault_unlock` is not handled by this reconciler. Online redemption
+  and restore recheck Play, but rejection is not automatic removal of a prior
+  entitlement or offline cache. A Vault revocation policy needs separate review.
+  AdMob SSV cosmetics, Championship rewards and Future Sight are independent.
+- No regression expected **if** live uses the same entrypoint and all external
+  paths are preserved. Compare the actual deployed SHA, command and configuration
+  first. If an external processor works, preserve it. If an existing trusted
+  relay targets this route, supply verified OIDC/Play implementations and
+  nonempty expected identities in the existing backend after separate review.
+  If there is no source, consider bounded, checkpointed Voided Purchases
+  reads on the existing host instead of new infrastructure. Require verified
+  token-to-owner mapping, pack units (one Play item is not one Pencil),
+  idempotency and manual review for unresolved/deleted owners. No paid host
+  inherently required; verify quotas and sleep/retry limits. No fix implemented.
+
+### Outstanding evidence and order
+
+1. Render → existing production service → Settings, Events, Environment and
+   Logs: capture live and rollback SHA, service ID, repo/branch, manual deploy
+   and Blueprint linkage, Docker context/command, JVM, flags and masked mounts
+   per [Phase 5.2 §4](PHASE_5_2_FINAL_PRODUCTION_VERIFICATION_REPORT.md).
+   Verify the actual runtime principal and effective rights, not operator IAM.
+2. Play Console → Users and permissions and Monetization setup: confirm
+   package-specific Publisher lookup access, RTDN destination or absence.
+   Trace the actual subscription or polling job to sanitized downstream
+   outcomes. Verify AdMob rewarded unit and signed SSV continuity separately.
+   Preserve all existing identities, key versions, receipts and entitlements.
+   If there is no working reversal path, record the gap and obtain a risk
+   decision or approval for a scoped correction before deployment.
+3. Independently clear and **report** the cancellation preflight below before
+   any writes. Keep all schedulers disabled. Do not wait for a Championship
+   activation to cancel. The standalone operator path needs no Play relay.
+4. After separate deployment approval follow Phase 5.2 §5 with Saturday off,
+   deletion on and capacity 50. Require both voids before any activation.
+   January 3 IST remains the preferred separately approved preparation window
+   for January 9; recheck existing roots first. No push, merge or deploy here.
+
+### Approved disposition — unexecuted operator runbook
+
+**Stop until verified:** identify `https://paper-sudoku-production.onrender.com`
+and every worker/replica. Confirm no other scheduler or reconciliation process,
+`SATURDAY_CHAMPIONSHIP_ENABLED=false`, `ACCOUNT_DELETION_ENABLED=true`,
+capacity 50. Verify a protected, already-authorized one-shot host and reviewed
+distribution with the same code and `/srv/lib` layout. Confirm production
+`CHAMPIONSHIP_ENV=production`, `FIREBASE_PROJECT_ID=PRODUCTION_PROJECT_ID=sudoku-5469d`,
+default Firestore database, `CHAMPIONSHIP_BIND_HOST=0.0.0.0`, valid port,
+no local launcher, clock file or emulator variables. Check matching mounted
+Admin identity, existing valid membership binding key and real UTC. The
+argument branch in `Main.kt` returns before HTTP, workers, Play and purchase
+key initialization; do not copy service secrets or change the web start command.
+
+Confirm the executing identity can read roots and seals, transact, update
+existing roots and create audit documents. No delete access needed for void.
+Immediately before **each** operation repeat Phase 5.2 §1 targeted reads,
+record UTC, operator, image/SHA, root update time and sanitized original fields.
+Require pending true, void false, no publishedAt, seal, prior void or published
+audit, zero roster, registrations, attempts, drafts, submissions, rewards,
+credit/medal obligations or validation rows. Preserve December 19's existing
+empty validation and December 26's absent validation. Stop on any drift,
+unknown target, live scheduler or incomplete evidence. The CLI checks pending
+and no settlement, **not** the zero counts. Report preflight before proceeding.
+
+Run only in a separate authorized execution phase. First, in the protected
+runtime using the reviewed distribution:
+
+```sh
+java -cp '/srv/lib/*' paper.server.MainKt void-unpublished 2026-12-19 PS-PRELAUNCH-20261219
+```
+
+Verify the postconditions below, then repeat preflight for December 26 before:
+
+```sh
+java -cp '/srv/lib/*' paper.server.MainKt void-unpublished 2026-12-26 PS-PRELAUNCH-20261226
+```
+
+For each, record exit status and sanitized `event_void` log; independently
+confirm `void=true`, `pending` **absent**, `audit/void` with matching incident
+and timestamp, original paper, validation state, roster, capacity fields and
+audit intact; no new awards, seal or publication. Never set `pending=false`
+(published history). The preserved root/archive prevent recreation; participation
+rejects `EVENT_VOID`, history excludes it, direct status may display `VOID`.
+The transactions are separate. On error or lost response read back first,
+stop on mismatch, never undo the first void or edit documents by hand.
+An already-void retry is a no-op, so the log alone cannot prove the incident.
+
+## Historical Phase 5.2 decision
+
 **Phase 5.2 · 2026-12-25 · NO-GO for deployment or activation.**
 [Final verification and outstanding actions](PHASE_5_2_FINAL_PRODUCTION_VERIFICATION_REPORT.md)
 supersede the earlier checklists. Frozen source through `de19f20` is unchanged.
