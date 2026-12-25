@@ -12,9 +12,15 @@ def championshipOrigin = { String variant, String service = "championship" ->
     def value = providers.gradleProperty("${service}${variant}Origin").getOrElse("")
     if (value) {
         def uri = new URI(value)
-        if (uri.scheme != 'https' || !uri.host || uri.userInfo || uri.rawPath ||
+        def localLoopbackHttp = uri.scheme == 'http' && uri.host == '127.0.0.1' &&
+                uri.port in 1..65535
+        def validHttps = uri.scheme == 'https' && uri.host && uri.port == -1
+        if ((!validHttps && !localLoopbackHttp) || uri.userInfo || uri.rawPath ||
                 uri.query != null || uri.fragment != null || value.endsWith('/')) {
             throw new GradleException("Expected an HTTPS service origin without a path")
+        }
+        if (localLoopbackHttp && (variant != "Development" || service != "championship")) {
+            throw new GradleException("HTTP is restricted to the staging/debug Championship loopback origin")
         }
     }
     return '"' + value + '"'
@@ -33,8 +39,13 @@ if (productionSigningPropertiesFile.isFile()) {
 def pencilStaging = providers.gradleProperty("pencilStagingEnabled").orNull == "true"
 def staging = pencilStaging || providers.gradleProperty("championshipDevelopmentEnabled").orNull == "true"
 def developmentOrigin = championshipOrigin("Development")
+def productionOrigin = championshipOrigin("Production")
 def stagingPencilOrigin = staging ? championshipOrigin("Staging", "pencil") : '""'
 def championshipEnabled = staging && developmentOrigin != '""'
+if (developmentOrigin.startsWith('"http://127.0.0.1:') &&
+        (!staging || providers.gradleProperty("championshipDevelopmentEnabled").orNull != "true")) {
+    throw new GradleException("Local HTTP Championship requires the staging debug build")
+}
 def challengeVaultPurchaseEnabled =
     providers.gradleProperty("challengeVaultPurchaseEnabled").orNull == "true"
 // Keep the local unit out of version control. Explicit build properties take precedence.
@@ -137,9 +148,11 @@ android {
         }
         release {
             signingConfig signingConfigs.release
-            buildConfigField "String", "CHAMPIONSHIP_ORIGIN", championshipOrigin("Production")
+            // The backend flag remains authoritative after this future build
+            // carries the production origin. Empty by default keeps this build inert.
+            buildConfigField "String", "CHAMPIONSHIP_ORIGIN", productionOrigin
             buildConfigField "String", "PENCIL_ORIGIN", championshipOrigin("Production", "pencil")
-            buildConfigField "boolean", "CHAMPIONSHIP_ENABLED", "false"
+            buildConfigField "boolean", "CHAMPIONSHIP_ENABLED", (productionOrigin != '""').toString()
             buildConfigField "boolean", "CHALLENGE_VAULT_PURCHASE_ENABLED",
                 challengeVaultPurchaseEnabled.toString()
             minifyEnabled true

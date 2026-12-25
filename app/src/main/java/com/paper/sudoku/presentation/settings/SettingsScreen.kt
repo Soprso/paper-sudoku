@@ -345,6 +345,12 @@ fun SettingsScreen(
                             onCheckedChange = { viewModel.setEngagementCategory("unfinished", it) }
                         )
                         ToggleRow(
+                            title = "Saturday Championship",
+                            description = "Registration, event and published-result notifications.",
+                            checked = settings.championshipNotificationsEnabled,
+                            onCheckedChange = { viewModel.setChampionshipNotifications(it) }
+                        )
+                        ToggleRow(
                             title = "Quiet hours",
                             description = "Defer reminders from 10:00 PM to 8:00 AM.",
                             checked = settings.quietHoursEnabled,

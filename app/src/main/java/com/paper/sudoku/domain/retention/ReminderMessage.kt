@@ -1,7 +1,7 @@
 package com.paper.sudoku.domain.retention
 
 enum class ReminderMode { GENERAL, MINI, HEX, DAILY, ACHIEVEMENT }
-enum class EngagementCategory { DAILY, STREAK, UNFINISHED, COMEBACK }
+enum class EngagementCategory { DAILY, STREAK, UNFINISHED, COMEBACK, CHAMPIONSHIP }
 
 data class ReminderMessage(
     val id: String,
@@ -13,6 +13,57 @@ data class ReminderMessage(
 )
 
 object ReminderMessages {
+    enum class ChampionshipKind { REGISTRATION, PREPARATION, OPENING, UNFINISHED, RESULTS }
+
+    private val championshipVariations = mapOf(
+        ChampionshipKind.REGISTRATION to listOf(
+            "Your next challenge awaits! 🏆" to "Saturday Championship registration is open. Reserve your free seat before they're gone.",
+            "A new championship is ready" to "Registration is open for this Saturday's free Sudoku Championship.",
+            "Your seat could be waiting" to "Join the next Saturday Championship while places remain.",
+            "The next title is up for grabs" to "Reserve a free seat in the upcoming Saturday Championship.",
+            "Ready for the next challenge?" to "Saturday Championship registration is now available."
+        ),
+        ChampionshipKind.PREPARATION to listOf(
+            "Ready to become a champion?" to "Your Saturday Championship begins tomorrow. Get ready for four exciting rounds!",
+            "Tomorrow is championship day" to "Your reserved seat is ready for four rounds of Sudoku.",
+            "Your championship is nearly here" to "A little preparation today will set you up for Saturday's rounds.",
+            "Your seat is waiting" to "The Saturday Championship starts tomorrow. We hope you enjoy the challenge!",
+            "A big Sudoku morning is ahead" to "Your championship entry is confirmed for tomorrow."
+        ),
+        ChampionshipKind.OPENING to listOf(
+            "The championship has begun!" to "Your seat is reserved. It's time to put your Sudoku skills to the test.",
+            "Round one is ready" to "The Saturday Championship is now open. Good luck with all four rounds!",
+            "Your championship starts now" to "Open your question paper when you're ready to begin.",
+            "The grid is waiting" to "Your reserved championship seat is active. Enjoy the competition!",
+            "Today is championship day" to "The Saturday Championship is officially underway."
+        ),
+        ChampionshipKind.UNFINISHED to listOf(
+            "Your championship journey isn't over!" to "There's still time to complete your remaining rounds.",
+            "There are rounds left to play" to "Your Saturday Championship remains open until the global closing time.",
+            "One more look at the question paper?" to "You still have eligible championship rounds available.",
+            "Your seat is still active" to "Continue your remaining Saturday Championship rounds while the event is open.",
+            "The final rounds are waiting" to "There is still time to finish the championship."
+        ),
+        ChampionshipKind.RESULTS to listOf(
+            "The results are in!" to "Discover your official Saturday Championship ranking and rewards.",
+            "Your official results are ready" to "See the published results from your Saturday Championship.",
+            "The championship has been settled" to "Open the official results page to see your confirmed outcome.",
+            "Your Saturday result is published" to "View the official ranking and any confirmed rewards.",
+            "A new result awaits" to "Your Saturday Championship results have been officially published."
+        )
+    )
+
+    fun championship(kind: ChampionshipKind, eventId: String): ReminderMessage {
+        val variations = championshipVariations.getValue(kind)
+        val index = (eventId.hashCode().and(Int.MAX_VALUE) + kind.ordinal) % variations.size
+        val (title, body) = variations[index]
+        return ReminderMessage(
+            "championship_${kind.name.lowercase()}_$index",
+            title, body, category = EngagementCategory.CHAMPIONSHIP,
+            destination = com.paper.sudoku.presentation.navigation.Routes.WEEKLY_CONTEST
+        )
+    }
+
     val dailyChallenge = listOf(
         "Today's puzzle is waiting!" to "Take a peaceful break and solve today's Sudoku challenge.",
         "A fresh challenge awaits" to "Ready to put your logic skills to the test?",

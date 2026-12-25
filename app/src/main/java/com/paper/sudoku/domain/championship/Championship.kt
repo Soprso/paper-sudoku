@@ -28,7 +28,9 @@ enum class Round(val label: String, val difficulty: Difficulty, val minutes: Int
 data class ChampionshipWeek(val saturday: LocalDate) {
     init { require(saturday.dayOfWeek == SATURDAY) }
     val id = saturday.toString()
+    val registrationOpens = saturday.minusDays(5).atTime(8, 0).atZone(INDIA).toInstant()
     val opens = saturday.atTime(8, 0).atZone(INDIA).toInstant()
+    val closes = saturday.atTime(22, 0).atZone(INDIA).toInstant()
     val resultsAt = saturday.plusDays(2).atTime(8, 0).atZone(INDIA).toInstant()
 
     /** Only a confirmed server publication marker can unlock history. */
@@ -40,6 +42,21 @@ data class ChampionshipWeek(val saturday: LocalDate) {
         else -> ChampionshipStatus.PUBLISHED
     }
 
+    fun status(
+        now: Instant,
+        registrationOpens: Instant,
+        validationAt: Instant,
+        prepared: Boolean,
+        published: Boolean
+    ) = when {
+        !prepared || now < registrationOpens -> ChampionshipStatus.UPCOMING
+        now < opens -> ChampionshipStatus.REGISTRATION
+        now < validationAt -> ChampionshipStatus.PLAYING
+        now < resultsAt || !published -> ChampionshipStatus.VALIDATION
+        else -> ChampionshipStatus.PUBLISHED
+    }
+
+    /** Legacy participant-local deadline calculation retained for old archives only. */
     fun closeIn(zone: ZoneId): Instant = opens.atZone(zone).toLocalDate()
         .with(nextOrSame(SATURDAY)).atTime(22, 0).atZone(zone).toInstant()
 

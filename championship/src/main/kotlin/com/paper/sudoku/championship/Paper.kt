@@ -46,7 +46,7 @@ class Paper private constructor(
     companion object {
         fun verify(week: ChampionshipWeek, grids: Map<Round, String>, eventId: String = week.id,
                    deadlines: Map<String, Instant> = ZoneId.getAvailableZoneIds().associateWith {
-                       week.closeIn(ZoneId.of(it))
+                       week.closes
                    }): Paper {
             require(deadlines.isNotEmpty() && deadlines.values.all { it > week.opens && it < week.resultsAt })
             val copy = grids.toMap()
@@ -78,6 +78,8 @@ class PaperGenerator(
 ) {
     fun prepare(week: ChampionshipWeek, eventId: String = week.id): Paper {
         archive.read(eventId)?.let { return it }
+        // Preparation may recover after the Monday registration boundary, but
+        // never after the competitive event opens.
         check(clock.instant() < week.opens)
         val grids = mutableMapOf<Round, String>()
         for (round in Round.entries) {

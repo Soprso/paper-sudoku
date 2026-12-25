@@ -19,6 +19,14 @@ class ApiTest {
         }
     }
 
+    @Test fun disabledChampionshipFailsClosedWithExplicitServerStatus() = testApplication {
+        val f = Fixture()
+        application { api(f.events, auth, saturdayChampionshipEnabled = false) }
+        val response = client.get("/v1/weeks/current")
+        assertEquals(503, response.status.value)
+        assertTrue(response.bodyAsText().contains("CHAMPIONSHIP_DISABLED"))
+    }
+
     @Test fun inventoryUsesVerifiedOwnerAndNeverAcceptsClientBalances() = testApplication {
         val f = Fixture()
         application { api(f.events, auth) }
@@ -48,12 +56,14 @@ class ApiTest {
         assertEquals(200, client.get("/health").status.value)
         assertEquals(200, client.get("/ready").status.value)
         val public = client.get("/v1/weeks/current").bodyAsText()
-        assertTrue(public.contains(f.paper.version))
+        assertTrue(public.contains("\"eventId\""))
+        assertTrue(public.contains("\"status\""))
         assertFalse(public.contains("clues"))
         assertEquals(401, client.get("$root/me").status.value)
         assertEquals(401, client.get("$root/me") { bearerAuth("invalid") }.status.value)
         assertEquals(400, client.get("/v1/weeks/test-2026-12-19").status.value)
         assertEquals(404, client.post("/v1/admin/settle") { bearerAuth("token-a") }.status.value)
+        f.clock.time = f.week.registrationOpens
         suspend fun register(body: String) = client.post("$root/register") {
             bearerAuth("token-a")
             contentType(ContentType.Application.Json)
@@ -70,12 +80,14 @@ class ApiTest {
         assertFalse(client.get("$root/me") { bearerAuth("token-a") }.bodyAsText().contains("binding"))
     }
 
-    @Test fun disabledChampionshipRoutesAreAbsentButVaultAndPencilsRemainAvailable() = testApplication {
+    @Test fun disabledChampionshipRoutesFailClosedButVaultAndPencilsRemainAvailable() = testApplication {
         val f = Fixture()
         application { api(f.events, auth, saturdayChampionshipEnabled = false) }
 
         assertEquals(200, client.get("/health").status.value)
-        assertEquals(404, client.get("/v1/weeks/current").status.value)
+        val disabled = client.get("/v1/weeks/current")
+        assertEquals(503, disabled.status.value)
+        assertTrue(disabled.bodyAsText().contains("CHAMPIONSHIP_DISABLED"))
         assertEquals(
             200,
             client.post("/v1/pencils") {

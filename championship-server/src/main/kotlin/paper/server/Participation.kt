@@ -9,8 +9,6 @@ import java.util.HexFormat
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-internal const val PILOT_LIMIT = 100
-
 internal class Membership(private val key: ByteArray) {
     init { require(key.size >= 32) }
 
@@ -45,9 +43,18 @@ internal class Participation(
     private val clock = Clock.fixed(now, ZoneOffset.UTC)
     private val engine = ChampionshipService(this, clock)
 
+    private fun capacity(meta: Fields) = meta.participantCapacity()
+    private fun registrationOpens(meta: Fields) =
+        meta.eventInstant("registrationOpens", Instant.MIN)
+    private fun eventCloses(meta: Fields, zone: String) =
+        (meta["closes"] as? Long)?.let(Instant::ofEpochMilli) ?: close(zone)
+
     private fun Transaction.state(withDrafts: Boolean = false): Map<String, Document> {
         val paths = listOf(root, memberPath, registration, attemptPath)
-        return read(if (withDrafts) paths + drafts else paths).also { it[root].required().checkEvent(paper) }
+        return read(if (withDrafts) paths + drafts else paths).also {
+            it[root].required().checkEvent(paper)
+            ensure("accountClosures/$uid" !in it, 409, "ACCOUNT_CLOSED")
+        }
     }
 
     private fun active(docs: Map<String, Document>): Enrollment {
@@ -67,15 +74,16 @@ internal class Participation(
         }
 
     fun eligibility(zone: String): Fields {
-        val closing = close(zone)
         val docs = db.atomic { it.state() }
         val existing = docs[registration]?.data
         val meta = docs[root].required()
+        val closing = eventCloses(meta, zone)
         val reason = when {
             existing != null || attemptPath in docs -> "ALREADY_ENTERED"
             memberPath !in docs -> "GLOBAL_REQUIRED"
+            now < registrationOpens(meta) -> "NOT_OPEN"
             now >= closing || meta["pending"] != true -> "CLOSED"
-            meta.roster().size >= PILOT_LIMIT -> "FULL"
+            meta.roster().size >= capacity(meta) -> "FULL"
             else -> "AVAILABLE"
         }
         return mapOf("eligible" to (reason == "AVAILABLE"), "reason" to reason,
@@ -87,7 +95,7 @@ internal class Participation(
 
     fun register(zone: String, version: String): Fields {
         ensure(version == paper.version, 409, "STALE_VERSION")
-        ensure(now < close(zone), 409, "CLOSED")
+        close(zone) // Validate the presentation timezone without using it as the event deadline.
         return RegistrationService(this, clock).register(paper, uid, zone, version).publicRegistration()
     }
 
@@ -101,10 +109,19 @@ internal class Participation(
         val meta = docs[root].required()
         val roster = meta.roster()
         ensure(meta["pending"] == true, 409, "CLOSED")
+        ensure(now >= registrationOpens(meta), 409, "REGISTRATION_NOT_OPEN")
         ensure(registration !in docs && attemptPath !in docs && uid !in roster, 409, "ALREADY_ENTERED")
-        ensure(roster.size < PILOT_LIMIT, 409, "FULL")
+        ensure(roster.size < capacity(meta), 409, "FULL")
         val current = membership.verified(eventId, uid, docs[memberPath]) ?: throw Rejected(403, "GLOBAL_REQUIRED")
-        val player = create(current, false)
+        val player = try {
+            create(current, false)
+        } catch (failure: IllegalArgumentException) {
+            if (now >= meta.eventInstant("closes", Instant.MAX)) {
+                throw Rejected(409, "CLOSED")
+            }
+            throw failure
+        }
+        ensure(now < eventCloses(meta, player.zone), 409, "CLOSED")
         tx.create(registration, player.recordEnrollment())
         tx.update(root, mapOf("roster" to roster + uid))
         player

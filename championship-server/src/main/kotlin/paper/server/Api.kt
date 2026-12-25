@@ -15,6 +15,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.*
 import java.time.Instant
+import java.time.Clock
 import java.util.concurrent.TimeUnit
 
 internal fun interface Identity {
@@ -88,8 +89,9 @@ internal fun Application.api(
     identities: PurchaseIdentity? = null,
     cosmetics: CosmeticEntitlements? = null
 ) {
-    val pencils = Pencils(events.db, events.clock, play, identities)
-    val challengeVault = ChallengeVault(events.db, events.clock, play, identities)
+    val authClock = Clock.systemUTC()
+    val pencils = Pencils(events.db, events.clock, play, identities, authClock)
+    val challengeVault = ChallengeVault(events.db, events.clock, play, identities, authClock)
     install(RequestBodyLimit) { bodyLimit { 4096L } }
     install(StatusPages) {
         exception<Throwable> { call, failure ->
@@ -208,7 +210,7 @@ internal fun Application.api(
             endpoint("challenge-vault/redeem", HttpMethod.Post, "token") {
                 challengeVault.redeem(uid, field("token"), actor)
             }
-            if (deletion != null && identities != null && !saturdayChampionshipEnabled) {
+            if (deletion != null && identities != null) {
                 endpoint("account/delete", HttpMethod.Post, "expectedUid", "ticket") {
                     deletion.begin(actor, field("expectedUid"), field("ticket"))
                 }
@@ -216,7 +218,15 @@ internal fun Application.api(
                     deletion.status(field("ticket"), field("expectedUid"))
                 }
                 endpoint("challenge-vault/recover", HttpMethod.Post, "token") {
-                    challengeVault.redeem(uid, field("token"), actor.recent(events.clock), recover = true)
+                    challengeVault.redeem(uid, field("token"), actor, recover = true)
+                }
+            }
+            if (!saturdayChampionshipEnabled) {
+                // Keep the route namespace explicit for clients that already
+                // contain Championship support. This is the server-side
+                // emergency kill switch and remains fail-closed.
+                route("weeks/{path...}") {
+                    handle { throw Rejected(503, "CHAMPIONSHIP_DISABLED") }
                 }
             }
             if (saturdayChampionshipEnabled) {
@@ -242,7 +252,8 @@ internal fun Application.api(
                 endpoint("weeks/{id}/rounds/{slot}/receipt") { player.receipt(slot) }
                 endpoint("weeks/{id}/results") {
                     val offset = (call.request.queryParameters["offset"] ?: "0").toIntOrNull()
-                        ?.takeIf { it in 0..PILOT_LIMIT } ?: throw Rejected(400, "INVALID_OFFSET")
+                        ?.takeIf { it in 0..Settings.MAX_CHAMPIONSHIP_PARTICIPANT_LIMIT }
+                        ?: throw Rejected(400, "INVALID_OFFSET")
                     events.history.results(id, uid, at, false, offset)
                 }
                 endpoint("weeks/{id}/results/me") { events.history.results(id, uid, at, true, 0) }

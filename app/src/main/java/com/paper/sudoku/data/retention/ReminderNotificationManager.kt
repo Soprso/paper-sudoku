@@ -107,7 +107,8 @@ class ReminderNotificationManager(context: Context) {
     }
 
     fun cancelAllEngagementNotifications() {
-        listOf(NOTIFICATION_ID, DAILY_NOTIFICATION_ID, STREAK_NOTIFICATION_ID, UNFINISHED_NOTIFICATION_ID)
+        listOf(NOTIFICATION_ID, DAILY_NOTIFICATION_ID, STREAK_NOTIFICATION_ID, UNFINISHED_NOTIFICATION_ID,
+            CHAMPIONSHIP_NOTIFICATION_ID)
             .forEach(compatManager::cancel)
     }
 
@@ -159,6 +160,7 @@ class ReminderNotificationManager(context: Context) {
         const val DAILY_NOTIFICATION_ID = 2403
         const val STREAK_NOTIFICATION_ID = 2404
         const val UNFINISHED_NOTIFICATION_ID = 2405
+        const val CHAMPIONSHIP_NOTIFICATION_ID = 2406
         const val CHANNEL_NAME = "Sudoku reminders"
         const val CHANNEL_DESCRIPTION = "Friendly reminders to return to a Sudoku puzzle"
 
@@ -168,6 +170,7 @@ class ReminderNotificationManager(context: Context) {
                 com.paper.sudoku.domain.retention.EngagementCategory.STREAK -> STREAK_NOTIFICATION_ID
                 com.paper.sudoku.domain.retention.EngagementCategory.UNFINISHED -> UNFINISHED_NOTIFICATION_ID
                 com.paper.sudoku.domain.retention.EngagementCategory.COMEBACK -> NOTIFICATION_ID
+                com.paper.sudoku.domain.retention.EngagementCategory.CHAMPIONSHIP -> CHAMPIONSHIP_NOTIFICATION_ID
             }
     }
 }

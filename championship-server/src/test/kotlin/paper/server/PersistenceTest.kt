@@ -14,6 +14,22 @@ class PersistenceTest {
         assertEquals(code, assertThrows(Rejected::class.java) { block() }.code)
     }
 
+    @Test fun capacityIsAtomicAndExistingParticipantKeepsAccessAfterSellout() = with(Fixture()) {
+        db.docs[event(id)] = db.docs.getValue(event(id)).let {
+            it.copy(data = it.data + ("capacity" to 1L))
+        }
+        clock.time = week.opens
+
+        register("alice")
+        assertEquals(1L, events.status(id, clock.time)["reservedSeats"])
+        assertEquals(0L, events.status(id, clock.time)["remainingSeats"])
+        assertEquals(true, events.status(id, clock.time)["soldOut"])
+        assertEquals("ALREADY_ENTERED", player("alice").eligibility("Asia/Kolkata")["reason"])
+        assertNotNull(player("alice").me())
+        reject("FULL") { register("bob") }
+        assertEquals(1, db.read(event(id))!!.data.roster().size)
+    }
+
     @Test fun voidSurvivesReconciliationAndCannotBeUsedToUndoPublication() = with(Fixture()) {
         clock.time = week.opens
         finish("alice")

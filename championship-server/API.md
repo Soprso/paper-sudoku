@@ -13,6 +13,10 @@ Google account ID token. A verified Google-backed Firebase account is required.
 Current Global membership is required to register, play and see full result pages.
 Registration binds the alias, public identity and membership creation instant.
 `{id}` is an ISO Saturday date, `{slot}` is `EASY_1`, `EASY_2`, `MEDIUM` or `HARD`.
+Event responses also include `registrationOpens`, `closes`, `capacity`,
+`reservedSeats`, `remainingSeats` and `soldOut`. These are server-authoritative
+UTC instants and seat counts; they contain no participant identities. Capacity
+and schedule timestamps are frozen when an event is prepared.
 Use `Content-Type: application/json` for every POST/PUT, including `{}`.
 Only the listed request fields are allowed. No UID, score, rank or time parameters.
 
@@ -34,12 +38,22 @@ Only the listed request fields are allowed. No UID, score, rank or time paramete
 | GET | `/weeks/{id}/results/me` | Own qualifying position or empty `results`. Personal puzzle scores also available in `/me`. |
 | GET | `/me/credits?after=2026-12-26` | `total` lifetime credits and `items` with eventId, publishedAt, position, points. |
 | GET | `/me/medals?after=2026-12-26` | `items` with eventId, place and awardedAt. No locked previews. |
+| POST | `/account/delete` | Fresh Google-authenticated request with `expectedUid` and a random `ticket`; freezes the account, withdraws unpublished entries and begins retryable cleanup. |
+| POST | `/account/status` | Read-only ticket status; `DONE` means Firebase Auth removal and server cleanup completed. |
 
 `after` is optional and exclusive. Pass the last date from the previous page;
 history and ledger pages contain at most ten events. For public ranking use the
 number of rows already shown as `offset`. Results remain hidden until the sealed
 publication exists even if the calendar already advanced. Retain the selected
 event ID across Monday; query that ID to check delayed publication.
+
+Account deletion remains available while Championship is enabled. Its closure
+fence is read by registration, round, draft, submission and publication
+transactions. A pending entry is permanently withdrawn and retains its reserved
+seat. If publication commits first, the sealed position and reward remain in the
+private settlement, while the public row is replaced by a non-identifying
+deleted-participant tombstone. Championship credits and medals are removed with
+the account and are never restored by paid-purchase recovery.
 
 Outside the version prefix: `GET /health` returns `{"api":1,"alive":true}` without
 external calls. `GET /ready` verifies a Firestore server read (cached for 60 s on

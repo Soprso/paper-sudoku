@@ -11,6 +11,8 @@ import com.paper.sudoku.domain.game.ScoreEvent
 import com.paper.sudoku.domain.game.ScoreEventType
 import com.paper.sudoku.domain.model.BoardGeometry
 
+private const val WAVE_LOG_TAG = "SudokuWave"
+
 /**
  * A validated unit completion emitted by the game state machine: a row, a
  * column, a 3x3 subgrid, or any combination of the three finished by the same
@@ -202,13 +204,20 @@ internal suspend fun playCompletionWave(
     event: LineCompletionEvent,
     glow: SnapshotStateMap<Int, Float>,
     scale: SnapshotStateMap<Int, Float>
-) = playCompletionWave(event, glow, scale) {}
+) = playCompletionWave(
+    event = event,
+    glow = glow,
+    scale = scale,
+    onScorePopup = {},
+    onCellStart = {}
+)
 
 internal suspend fun playCompletionWave(
     event: LineCompletionEvent,
     glow: SnapshotStateMap<Int, Float>,
     scale: SnapshotStateMap<Int, Float>,
-    onScorePopup: suspend (ScoreEvent) -> Unit
+    onScorePopup: suspend (ScoreEvent) -> Unit,
+    onCellStart: (cell: Int) -> Unit = {}
 ) {
     val phases = buildCompletionPhases(event)
     if (phases.isEmpty()) return
@@ -229,7 +238,8 @@ internal suspend fun playCompletionWave(
                 },
                 event = event,
                 glow = glow,
-                scale = scale
+                scale = scale,
+                onCellStart = onCellStart
             )
             event.scoreEvents.filter { it.type == completedType }.forEach { onScorePopup(it) }
         }
@@ -267,7 +277,8 @@ private suspend fun playPhase(
     phaseName: String,
     event: LineCompletionEvent,
     glow: SnapshotStateMap<Int, Float>,
-    scale: SnapshotStateMap<Int, Float>
+    scale: SnapshotStateMap<Int, Float>,
+    onCellStart: (cell: Int) -> Unit
 ) {
     val startBase = withFrameNanos { it } + WAVE_START_DELAY_MS * 1_000_000L
     coroutineScope {
@@ -282,14 +293,15 @@ private suspend fun playPhase(
                     scale = scale,
                     onStarted = if (phaseName == "BOX_SPIRAL") {
                         {
+                            onCellStart(cell)
                             val box = event.subgrid ?: -1
                             val boxRow = event.geometry.boxTop(box)
                             val boxCol = event.geometry.boxLeft(box)
                             val absoluteRow = event.geometry.row(cell)
                             val absoluteCol = event.geometry.col(cell)
-                            if (Log.isLoggable("SudokuWave", Log.DEBUG)) {
+                            if (Log.isLoggable(WAVE_LOG_TAG, Log.DEBUG)) {
                                 Log.d(
-                                    "SudokuWave",
+                                    WAVE_LOG_TAG,
                                     "BOX_SPIRAL_START puzzle=${event.puzzleKey} box=$box " +
                                         "relative=(${absoluteRow - boxRow},${absoluteCol - boxCol}) " +
                                         "absolute=($absoluteRow,$absoluteCol) index=$cell " +
@@ -298,7 +310,7 @@ private suspend fun playPhase(
                             }
                         }
                     } else {
-                        null
+                        { onCellStart(cell) }
                     }
                 )
             }

@@ -22,8 +22,10 @@ internal fun contestMessage(error: Exception): String {
         else -> when (problem?.code) {
             "OFFLINE" -> "Couldn’t connect. Check your internet and try again."
             "TIMEOUT", "UNAVAILABLE", "BUSY" -> "The service may be waking up. Try again shortly."
+            "CHAMPIONSHIP_DISABLED" -> "Saturday Championship is temporarily unavailable. Your saved local game data is safe."
             "GLOBAL_REQUIRED" -> "Join Global with a public name first."
             "INVALID_ZONE" -> "Choose a valid IANA time zone."
+            "REGISTRATION_NOT_OPEN" -> "Registration has not opened yet. Check back on Monday at 08:00 IST."
             "ALREADY_ENTERED" -> "Already registered. Refresh to recover your entry."
             "CLOSED", "NOT_PLAYING", "ATTEMPT_REJECTED" -> "This action was declined. Refresh to check the timer and saved result."
             "ENTRY_INACTIVE" -> "This entry is no longer active."
@@ -75,7 +77,7 @@ internal class WorkingBoard(val round: Round, initial: Checkpoint, var timer: Co
     fun undo(): Int? = undo.removeLastOrNull()?.let { board = it.second; it.first }
 }
 
-internal enum class ContestPage { GUIDE, PAPER, PLAY, RECEIPT, PENDING, HISTORY, RESULTS }
+internal enum class ContestPage { GUIDE, PAPER, PLAY, RECEIPT, PENDING, COMPLETE, HISTORY, RESULTS }
 
 internal class ChampionshipViewModel(app: Application) : AndroidViewModel(app) {
     private val auth = (app as SudokuApplication).authRepository
@@ -108,6 +110,7 @@ internal class ChampionshipViewModel(app: Application) : AndroidViewModel(app) {
     var credits by mutableStateOf<Credits?>(null)
     var results by mutableStateOf<Results?>(null)
     var personal by mutableStateOf<Position?>(null)
+    var confirmLeaveRound by mutableStateOf(false)
 
     init {
         viewModelScope.launch {
@@ -223,6 +226,10 @@ internal class ChampionshipViewModel(app: Application) : AndroidViewModel(app) {
             try { repo.registration(uid, week.id) } catch (missing: ContestError) {
                 if (missing.code == "NOT_FOUND") throw failure else throw missing
             }
+        } finally {
+            // Seat counts are advisory; refresh after every registration outcome,
+            // including a final-seat conflict or an ambiguous network response.
+            runCatching { event = repo.event(week.id) }
         }
         syncEntry(week.id)
         page = ContestPage.PAPER
@@ -318,10 +325,12 @@ internal class ChampionshipViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun accepted(id: SubmissionId, value: Receipt) {
-        selected = id
-        receipt = value
+        repo.acknowledge(id, value)
+        selected = null
+        receipt = null
         if (event?.id == id.event) boards.remove(id.round)
-        page = ContestPage.RECEIPT
+        if (event?.id == id.event) syncEntry(id.event)
+        page = ContestPage.PAPER
         journal = repo.submissions(id.owner)
     }
 
@@ -341,10 +350,9 @@ internal class ChampionshipViewModel(app: Application) : AndroidViewModel(app) {
         error = ""
         when (page) {
             ContestPage.PLAY -> {
-                playing?.let(::save)
-                playing = null
-                page = ContestPage.PAPER
+                confirmLeaveRound = true
             }
+            ContestPage.COMPLETE -> page = ContestPage.GUIDE
             ContestPage.RESULTS -> page = ContestPage.HISTORY
             ContestPage.PENDING, ContestPage.RECEIPT -> work {
                 val id = selected
@@ -357,6 +365,20 @@ internal class ChampionshipViewModel(app: Application) : AndroidViewModel(app) {
             }
             else -> page = ContestPage.GUIDE
         }
+    }
+
+    fun leaveRound() {
+        if (page != ContestPage.PLAY) return
+        playing?.let(::save)
+        playing = null
+        confirmLeaveRound = false
+        page = ContestPage.PAPER
+    }
+
+    fun finishChampionship() {
+        val slots = entry?.slots ?: return
+        if (Round.entries.any { slots[it]?.receipt == null }) return
+        page = ContestPage.COMPLETE
     }
 
     fun loadHistory() = work {

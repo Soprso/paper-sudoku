@@ -1,13 +1,17 @@
 package com.paper.sudoku.presentation.global
 
 import android.os.SystemClock
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -15,19 +19,31 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.paper.sudoku.championship.PuzzleStatus
 import com.paper.sudoku.championship.SubmissionResult
 import com.paper.sudoku.domain.championship.*
+import com.paper.sudoku.data.championship.Event
+import com.paper.sudoku.data.championship.Phase
 import com.paper.sudoku.presentation.components.*
 import com.paper.sudoku.presentation.game.GameUiState
+import com.paper.sudoku.domain.engine.SudokuSolver
+import com.paper.sudoku.domain.model.SudokuBoard
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.presentation.theme.PaperTypography
+import com.paper.sudoku.data.retention.ReminderNotificationManager
+import com.paper.sudoku.domain.retention.ReminderMessages
 import kotlinx.coroutines.*
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 internal const val WARNING = "DEVELOPER TESTING — NOT AN OFFICIAL EVENT"
 internal fun points(cents: Int) = "%d.%02d".format(Locale.ROOT, cents / 100, cents % 100)
+
+internal enum class SeatPreviewMode { AVAILABLE, SOLD_OUT, REGISTERED }
+internal enum class LandingPreviewMode {
+    UPCOMING, AVAILABLE, NEARLY_FULL, SOLD_OUT, REGISTERED, ACTIVE, VALIDATION, PUBLISHED, UNAVAILABLE
+}
 
 internal class ChampionshipPanelModel : ViewModel() {
     var event by mutableStateOf<ChampionshipSandbox?>(null)
@@ -43,6 +59,9 @@ internal class ChampionshipPanelModel : ViewModel() {
     var preview by mutableStateOf(false)
     var seconds by mutableIntStateOf(0)
     var zone by mutableStateOf(ZoneId.systemDefault().id)
+    var seatPreview by mutableStateOf(SeatPreviewMode.AVAILABLE)
+    var landingPreview by mutableStateOf<LandingPreviewMode?>(null)
+    var localCompleted by mutableStateOf(false)
     val drafts = mutableStateMapOf<Round, ContestDraft>()
     val notes = mutableStateMapOf<Pair<Round, Int>, Set<Int>>()
     private data class Edit(val index: Int, val digit: Int, val notes: Set<Int>)
@@ -193,6 +212,8 @@ internal class ChampionshipPanelModel : ViewModel() {
         registering = false
         round = null
         zone = ZoneId.systemDefault().id
+        seatPreview = SeatPreviewMode.AVAILABLE
+        localCompleted = false
     }
 
     fun action(block: () -> Unit) {
@@ -207,12 +228,39 @@ internal class ChampionshipPanelModel : ViewModel() {
         revision++
     }
 
+    fun seedPendingSubmission() {
+        val sandbox = event ?: return
+        val slot = Round.EASY_1
+        val playing = sandbox.start(slot, seconds)
+        val solution = SudokuSolver.solve(SudokuBoard.fromGridString(playing.clues))
+            ?.toGridString() ?: return
+        drafts[slot] = ContestDraft(playing.clues, solution)
+        round = slot
+        delivery = Delivery.BEFORE
+        confirm(slot)
+    }
+
+    fun seedConfirmedSubmissions() {
+        val sandbox = event ?: return
+        if (pending != null) return
+        Round.entries.forEach { slot ->
+            if (sandbox.attempt?.rounds?.get(slot)?.solve == null) {
+                val playing = sandbox.start(slot, seconds)
+                val solution = SudokuSolver.solve(SudokuBoard.fromGridString(playing.clues))
+                    ?.toGridString() ?: return@forEach
+                sandbox.submit(slot, solution, "local-confirmed-${slot.name}")
+            }
+        }
+        revision++
+    }
+
     fun back() {
         message = ""
         when {
             pending != null -> return
             result != null -> result = null
             preview -> preview = false
+            landingPreview != null -> landingPreview = null
             registering -> registering = false
             round != null -> round = null
             else -> panel = false
@@ -244,12 +292,22 @@ internal fun ChampionshipGuide(modifier: Modifier, onBack: () -> Unit) {
     val stage = event?.status
     val player = event?.registration
     val validated = event?.validationDone == true
+    val context = LocalContext.current
+    val notifications = remember(context) { ReminderNotificationManager(context) }
+    model.landingPreview?.let { scenario ->
+        ChampionshipLandingPreview(modifier, scenario) { model.landingPreview = null }
+        return
+    }
     if (model.preview) {
         MedalPreview(modifier, model::back)
         return
     }
     if (model.pending != null || model.result != null) {
         SubmissionPanel(model, modifier)
+        return
+    }
+    if (model.localCompleted) {
+        LocalCompletionPreview(model, modifier)
         return
     }
     if (model.registering && event != null) {
@@ -264,7 +322,8 @@ internal fun ChampionshipGuide(modifier: Modifier, onBack: () -> Unit) {
                             label = { Text("IANA time zone") })
                         val zone = model.zone.takeIf { it in ZoneId.getAvailableZoneIds() }?.let(ZoneId::of)
                         Text(if (zone == null) "Enter a zone such as Asia/Kolkata."
-                            else "Closes ${event.paper.week.closeIn(zone).atZone(zone)}. Registration locks this zone.")
+                            else "Global registration closes ${event.paper.week.closes.atZone(ZoneId.systemDefault())}. " +
+                                "Your timezone only changes how this is displayed.")
                         Text("No sign-in or real rewards. Only this local test participant is registered.")
                         if (model.message.isNotBlank()) Text(model.message, color = colors.error)
                         PrimaryActionButton("Accept rules & register", {
@@ -288,6 +347,20 @@ internal fun ChampionshipGuide(modifier: Modifier, onBack: () -> Unit) {
             QuietActionButton("← Championship guide", model::back)
             Text(WARNING, color = colors.error, style = PaperTypography.titleMedium)
             Text("Local simulation · No Firebase, account or lifetime credits.", color = colors.inkSecondary)
+            Text("Local notification preview · respects Android permission and channel settings.",
+                style = PaperTypography.bodySmall, color = colors.inkSecondary)
+            ReminderMessages.ChampionshipKind.entries.forEach { kind ->
+                QuietActionButton("Preview ${kind.name.lowercase().replace('_', ' ')} notification", {
+                    notifications.post(ReminderMessages.championship(kind, "debug-2026-12-26"))
+                })
+            }
+            SeatAvailabilityPreview(model)
+            SectionLabel("Production landing · isolated scenario previews")
+            LandingPreviewMode.entries.forEach { scenario ->
+                QuietActionButton("Preview ${scenario.name.lowercase().replace('_', ' ')}", {
+                    model.landingPreview = scenario
+                })
+            }
             QuietActionButton("Preview championship medals", { model.preview = true })
             ScenarioRunner()
             if (model.message.isNotBlank()) Text(model.message, color = colors.ink)
@@ -316,6 +389,12 @@ internal fun ChampionshipGuide(modifier: Modifier, onBack: () -> Unit) {
             if (player == null && stage in listOf(ChampionshipStatus.REGISTRATION, ChampionshipStatus.PLAYING)) item {
                 PrimaryActionButton("Review rules & register", { model.registering = true })
             }
+            if (stage == ChampionshipStatus.UPCOMING) item {
+                Text("Registration is not open yet. The event opens Monday at 08:00 IST.")
+                QuietActionButton("Open registration · Monday 08:00 IST", {
+                    model.action { event.beginRegistration() }
+                })
+            }
             if (stage == ChampionshipStatus.REGISTRATION) item {
                 QuietActionButton("Start test championship", { model.action { event.open() } })
             }
@@ -330,24 +409,13 @@ internal fun ChampionshipGuide(modifier: Modifier, onBack: () -> Unit) {
                     }
                     Text("On start, ${if (model.seconds == 0) "normal time" else "${model.seconds}s per full puzzle"}. Other started timers also advance.", color = colors.inkSecondary)
                 }
-                Round.entries.forEach { slot ->
-                    val status = event.attempt?.status(slot, now) ?: PuzzleStatus.NOT_STARTED
-                    item {
-                        val label = when (status) {
-                            PuzzleStatus.COMPLETED -> "Solved · ${points(event.attempt!!.rounds.getValue(slot).receipt!!.cents)}"
-                            PuzzleStatus.INCORRECT -> "Incorrect · 0.00"
-                            PuzzleStatus.EXPIRED -> "Time expired"
-                            PuzzleStatus.IN_PROGRESS -> "Resume"
-                            PuzzleStatus.NOT_STARTED -> "Start"
-                        }
-                        PrimaryActionButton("${slot.label} · $label", {
-                            model.action {
-                                val board = event.start(slot, model.seconds)
-                                model.drafts.getOrPut(slot) { ContestDraft(board.clues) }
-                                model.round = slot
-                            }
-                        }, Modifier.fillMaxWidth(), enabled = status == PuzzleStatus.NOT_STARTED || status == PuzzleStatus.IN_PROGRESS)
-                    }
+                item { LocalQuestionPaper(model, event, now) }
+                item {
+                    SectionLabel("Deterministic local examination fixtures")
+                    QuietActionButton("Show pending submission · Easy 1", model::seedPendingSubmission)
+                    ChampionshipActionButton("Seed four confirmed submissions", model::seedConfirmedSubmissions)
+                    Text("These controls use only the in-memory sandbox and never write Firebase or rewards.",
+                        color = colors.inkSecondary, style = PaperTypography.bodySmall)
                 }
             }
             event.attempt?.rounds?.forEach { (slot, timer) ->
@@ -381,6 +449,243 @@ internal fun ChampionshipGuide(modifier: Modifier, onBack: () -> Unit) {
         }
         if (event != null) item {
             QuietActionButton("Reset test event & test history", model::reset, enabled = !model.generating)
+        }
+    }
+}
+
+@Composable
+private fun SeatAvailabilityPreview(model: ChampionshipPanelModel) {
+    val capacity = 50
+    val reserved = when (model.seatPreview) {
+        SeatPreviewMode.AVAILABLE -> 18
+        SeatPreviewMode.SOLD_OUT -> capacity
+        SeatPreviewMode.REGISTERED -> capacity
+    }
+    val remaining = capacity - reserved
+    val now = Instant.now()
+    val previewEvent = Event(
+        id = "preview-saturday",
+        phase = if (model.seatPreview == SeatPreviewMode.SOLD_OUT) Phase.REGISTRATION else Phase.REGISTRATION,
+        serverNow = now,
+        registrationOpens = now.minusSeconds(3600),
+        opens = now.plusSeconds(86400),
+        closes = now.plusSeconds(172800),
+        publishedAt = now.plusSeconds(259200),
+        version = "preview",
+        capacity = capacity,
+        reservedSeats = reserved,
+        remainingSeats = remaining,
+        soldOut = remaining == 0
+    )
+    PaperCard(Modifier.fillMaxWidth(), containerColor = ChampionshipPalette.midnight,
+        borderColor = ChampionshipPalette.antiqueGold) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ChampionshipTrophyArtwork(Modifier.size(58.dp))
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text("SATURDAY CHAMPIONSHIP", style = PaperTypography.labelLarge,
+                        color = ChampionshipPalette.champagne)
+                    Text("Four puzzles. One champion.", style = PaperTypography.titleMedium,
+                        color = Color.White)
+                    Text("LOCAL-ONLY VISUAL PREVIEW", style = PaperTypography.labelSmall,
+                        color = ChampionshipPalette.silver)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                QuietActionButton("Available", { model.seatPreview = SeatPreviewMode.AVAILABLE },
+                    enabled = model.seatPreview != SeatPreviewMode.AVAILABLE)
+                QuietActionButton("Sold out", { model.seatPreview = SeatPreviewMode.SOLD_OUT },
+                    enabled = model.seatPreview != SeatPreviewMode.SOLD_OUT)
+                QuietActionButton("Registered", { model.seatPreview = SeatPreviewMode.REGISTERED },
+                    enabled = model.seatPreview != SeatPreviewMode.REGISTERED)
+            }
+            ChampionshipSeatProgress(previewEvent, onDark = true)
+            when (model.seatPreview) {
+                SeatPreviewMode.AVAILABLE -> Text("Reserve your free seat · First come, first served.",
+                    color = Color.White)
+                SeatPreviewMode.SOLD_OUT -> {
+                    Text("Registration full", style = PaperTypography.titleMedium,
+                        color = ChampionshipPalette.gold)
+                    Text("All seats have been reserved. The next championship opens soon.",
+                        color = ChampionshipPalette.silver)
+                }
+                SeatPreviewMode.REGISTERED -> {
+                    Text("SEAT RESERVED", style = PaperTypography.titleMedium,
+                        color = ChampionshipPalette.gold)
+                    Text("Already registered participants retain access after sellout.",
+                        color = ChampionshipPalette.silver)
+                    ChampionshipCountdown(previewEvent.opens, previewEvent.serverNow, "Competition opens")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChampionshipLandingPreview(
+    modifier: Modifier,
+    scenario: LandingPreviewMode,
+    onBack: () -> Unit
+) {
+    val now = when (scenario) {
+        LandingPreviewMode.UPCOMING -> Instant.parse("2026-12-20T09:00:00Z")
+        LandingPreviewMode.ACTIVE -> Instant.parse("2026-12-26T10:00:00Z")
+        LandingPreviewMode.VALIDATION -> Instant.parse("2026-12-27T10:00:00Z")
+        LandingPreviewMode.PUBLISHED -> Instant.parse("2026-12-28T10:00:00Z")
+        else -> Instant.parse("2026-12-24T09:00:00Z")
+    }
+    val phase = when (scenario) {
+        LandingPreviewMode.UPCOMING -> Phase.UPCOMING
+        LandingPreviewMode.AVAILABLE, LandingPreviewMode.NEARLY_FULL,
+        LandingPreviewMode.SOLD_OUT, LandingPreviewMode.REGISTERED -> Phase.REGISTRATION
+        LandingPreviewMode.ACTIVE -> Phase.PLAYING
+        LandingPreviewMode.VALIDATION -> Phase.VALIDATION
+        LandingPreviewMode.PUBLISHED -> Phase.PUBLISHED
+        LandingPreviewMode.UNAVAILABLE -> Phase.UNAVAILABLE
+    }
+    val reserved = when (scenario) {
+        LandingPreviewMode.NEARLY_FULL -> 47
+        LandingPreviewMode.SOLD_OUT -> 50
+        LandingPreviewMode.REGISTERED -> 50
+        else -> 18
+    }
+    val capacityEvent = Event(
+        id = "2026-12-26",
+        phase = phase,
+        serverNow = now,
+        registrationOpens = ChampionshipWeek(LocalDate.of(2026, 12, 26)).registrationOpens,
+        opens = ChampionshipWeek(LocalDate.of(2026, 12, 26)).opens,
+        closes = ChampionshipWeek(LocalDate.of(2026, 12, 26)).closes,
+        publishedAt = ChampionshipWeek(LocalDate.of(2026, 12, 26)).resultsAt,
+        version = "local-visual-preview",
+        capacity = 50,
+        reservedSeats = reserved,
+        remainingSeats = 50 - reserved,
+        soldOut = reserved == 50
+    )
+    val previewEvent = capacityEvent.takeUnless { scenario == LandingPreviewMode.UNAVAILABLE }
+    ChampionshipInformation(
+        modifier = modifier,
+        onBack = onBack,
+        connected = true,
+        event = previewEvent,
+        extra = {
+            Text("LOCAL VISUAL PREVIEW · NO OFFICIAL EVENT OR REWARD",
+                color = ChampionshipPalette.antiqueGold, style = PaperTypography.labelSmall)
+            if (scenario == LandingPreviewMode.UNAVAILABLE) {
+                ChampionshipStatusCard("Championship temporarily unavailable",
+                    "The official service could not confirm an event. No availability or countdown is fabricated.")
+                QuietActionButton("Retry preview", {})
+            } else when (scenario) {
+                LandingPreviewMode.REGISTERED, LandingPreviewMode.ACTIVE ->
+                    ChampionshipRegistrationCard(capacityEvent, registered = true,
+                        alias = "Sample Challenger") {
+                        if (scenario == LandingPreviewMode.ACTIVE) {
+                            PrimaryActionButton("Open question paper", {}, Modifier.fillMaxWidth())
+                        }
+                    }
+                LandingPreviewMode.VALIDATION ->
+                    ChampionshipStatusCard("Competition completed · Results under review",
+                        "The local simulation is validating submissions. This is not published standing.")
+                LandingPreviewMode.PUBLISHED -> {
+                    ChampionshipStatusCard("Official results · SIMULATED",
+                        "These sample placements are local preview data only.")
+                    ChampionshipPodium(
+                        listOf(
+                            com.paper.sudoku.data.championship.Position("A. Solver", 1, 19_250, 10_000, false),
+                            com.paper.sudoku.data.championship.Position("B. Solver", 2, 18_700, 5_000, false),
+                            com.paper.sudoku.data.championship.Position("C. Solver", 3, 17_950, 2_500, false)
+                        )
+                    )
+                }
+                else -> if (scenario != LandingPreviewMode.UPCOMING) {
+                    ChampionshipRegistrationCard(capacityEvent) {
+                        PrimaryActionButton(
+                            if (capacityEvent.soldOut) "Registration full" else "Reserve your free seat",
+                            {},
+                            Modifier.fillMaxWidth(),
+                            enabled = !capacityEvent.soldOut
+                        )
+                    }
+                }
+            }
+        },
+        registration = null
+    )
+}
+
+@Composable
+private fun LocalQuestionPaper(
+    model: ChampionshipPanelModel,
+    event: ChampionshipSandbox,
+    now: Instant
+) {
+    ChampionshipPaperHeader(
+        eventDate = event.paper.week.opens.atZone(ZoneId.systemDefault())
+            .format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy")),
+        participant = "${event.registration?.publicName ?: "Sample Challenger"} · REGISTERED",
+        closing = globalClockText(Duration.between(now, event.paper.week.closes).seconds.coerceAtLeast(0)),
+        confirmed = event.attempt?.rounds?.count { it.value.receipt != null } ?: 0,
+        localPreview = true
+    )
+    Spacer(Modifier.height(12.dp))
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Round.entries.forEach { slot ->
+            val status = event.attempt?.status(slot, now) ?: PuzzleStatus.NOT_STARTED
+            val label = when (status) {
+                PuzzleStatus.COMPLETED -> "Submitted · ${points(event.attempt!!.rounds.getValue(slot).receipt!!.cents)}"
+                PuzzleStatus.INCORRECT -> "Submitted · 0.00"
+                PuzzleStatus.EXPIRED -> "Expired"
+                PuzzleStatus.IN_PROGRESS -> "In progress"
+                PuzzleStatus.NOT_STARTED -> "Not started"
+            }
+            ChampionshipRoundCard(
+                number = slot.ordinal + 1,
+                round = slot,
+                status = label,
+                action = if (status == PuzzleStatus.IN_PROGRESS) "Continue question" else "Enter question",
+                enabled = status == PuzzleStatus.NOT_STARTED || status == PuzzleStatus.IN_PROGRESS,
+                onClick = {
+                    model.action {
+                        val board = event.start(slot, model.seconds)
+                        model.drafts.getOrPut(slot) { ContestDraft(board.clues) }
+                        model.round = slot
+                    }
+                },
+                prominent = status == PuzzleStatus.IN_PROGRESS || status == PuzzleStatus.COMPLETED
+            )
+        }
+    }
+    val confirmed = event.attempt?.rounds?.count { it.value.receipt != null } ?: 0
+    if (confirmed == Round.entries.size) {
+        ChampionshipActionButton("Finish Championship", { model.localCompleted = true },
+            Modifier.fillMaxWidth())
+    } else {
+        Text("Finish Championship becomes available only after all four local submissions are confirmed.",
+            color = LocalSudokuColors.current.inkSecondary, style = PaperTypography.bodySmall)
+    }
+}
+
+@Composable
+private fun LocalCompletionPreview(model: ChampionshipPanelModel, modifier: Modifier) {
+    val colors = LocalSudokuColors.current
+    Column(modifier.fillMaxSize().paperTexture(colors).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        QuietActionButton("← Question paper", { model.localCompleted = false })
+        PaperCard(Modifier.fillMaxWidth(), containerColor = ChampionshipPalette.midnight,
+            borderColor = ChampionshipPalette.gold, contentPadding = PaddingValues(20.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                ChampionshipTrophyArtwork(Modifier.fillMaxWidth().height(136.dp))
+                Text("Championship completed", style = PaperTypography.headlineMedium,
+                    color = ChampionshipPalette.champagne)
+                Text("Your four submissions have been received. Official results will be available after validation.",
+                    style = PaperTypography.titleMedium, color = Color.White)
+                Text("This local simulation does not imply correctness, qualification or rewards.",
+                    style = PaperTypography.bodySmall, color = ChampionshipPalette.silver)
+                ChampionshipActionButton("Return to Global", { model.panel = false },
+                    Modifier.fillMaxWidth())
+            }
         }
     }
 }

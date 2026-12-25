@@ -12,6 +12,8 @@ services:
         value: development
       - key: SATURDAY_CHAMPIONSHIP_ENABLED
         value: "false"
+      - key: CHAMPIONSHIP_PARTICIPANT_LIMIT
+        value: "50"
       - key: FIREBASE_PROJECT_ID
         sync: false
       - key: PRODUCTION_PROJECT_ID

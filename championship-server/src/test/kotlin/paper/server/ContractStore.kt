@@ -87,7 +87,7 @@ internal class TestClock(var time: Instant) : Clock() {
 internal class Fixture {
     val week = ChampionshipWeek(LocalDate.parse("2026-12-19"))
     val id = week.id
-    val clock = TestClock(week.opens.minusSeconds(7200))
+    val clock = TestClock(week.registrationOpens.minusSeconds(7200))
     val db = ContractStore()
     private val bindings = Membership(ByteArray(32) { it.toByte() })
     fun restart() = Events(db, bindings, clock, Random(617)::nextLong)
@@ -99,7 +99,10 @@ internal class Fixture {
     }
     val paper = checkNotNull(events.read(id))
     fun player(uid: String = "alice") = events.participation(id, uid, clock.instant())
-    fun register(uid: String = "alice") = player(uid).register("Asia/Kolkata", paper.version)
+    fun register(uid: String = "alice"): Fields {
+        if (clock.time < week.registrationOpens) clock.time = week.registrationOpens
+        return player(uid).register("Asia/Kolkata", paper.version)
+    }
     fun answer(round: Round): String = SudokuSolver.solve(
         SudokuBoard.fromGridString(paper.archiveGrids().getValue(round))
     )!!.toGridString()

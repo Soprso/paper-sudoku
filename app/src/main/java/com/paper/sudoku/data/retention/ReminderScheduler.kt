@@ -166,6 +166,9 @@ class ReminderScheduler(
         EngagementCategory.STREAK -> ReminderMessages.streak(7)
         EngagementCategory.UNFINISHED -> ReminderMessages.unfinished.first()
         EngagementCategory.COMEBACK -> ReminderMessages.choose(0, emptySet(), null)
+        EngagementCategory.CHAMPIONSHIP -> ReminderMessages.championship(
+            ReminderMessages.ChampionshipKind.REGISTRATION, "debug"
+        )
     }
 
     private fun enqueue(delay: Long, generation: Long) {

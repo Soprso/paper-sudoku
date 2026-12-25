@@ -70,17 +70,27 @@ internal fun SubmissionPanel(model: ChampionshipPanelModel, modifier: Modifier) 
 internal fun MedalPreview(modifier: Modifier, onBack: () -> Unit) {
     val colors = LocalSudokuColors.current
     var wins by remember { mutableStateOf(emptyList<ChampionshipMedal>()) }
+    val credits = mapOf(
+        ChampionshipMedal.GOLD to 10_000,
+        ChampionshipMedal.SILVER to 5_000,
+        ChampionshipMedal.BRONZE to 2_500
+    )
     Column(modifier.fillMaxSize().paperTexture(colors).verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         QuietActionButton("← Back to panel", onBack)
         Text(WARNING, color = colors.error, style = PaperTypography.titleMedium)
-        Text("Preview only · Each tap adds a separate test week.", color = colors.ink)
+        Text("Preview only · Each tap adds a separate test week. No Firebase, profile score, or official reward is changed.",
+            color = colors.ink)
         ChampionshipMedal.entries.forEach { medal ->
             MedalCard(medal, wins.mapIndexedNotNull { i, win ->
                 if (win == medal) "Test week ${i + 1} · Preview only" else null
             })
+            Text("${medal.placement} place · ${credits.getValue(medal)} championship credits",
+                style = PaperTypography.bodySmall, color = colors.inkSecondary)
             QuietActionButton("Simulate ${medal.placement} place", { wins = wins + medal })
         }
+        Text("Non-podium / incomplete · unranked · 0 championship credits",
+            style = PaperTypography.bodySmall, color = colors.inkSecondary)
         QuietActionButton("Show all locked", { wins = emptyList() })
     }
 }

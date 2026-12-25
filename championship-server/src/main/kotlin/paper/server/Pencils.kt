@@ -51,7 +51,8 @@ internal fun verifyReceipt(data: JsonObject, product: String, account: String) {
 /** The debit and immutable result commit together. An unacknowledged result is
  * discoverable even after reinstall; no session or backup writer owns this data. */
 internal class Pencils(private val db: Database, private val clock: Clock, private val play: PlayVerifier?,
-                       private val identities: PurchaseIdentity? = null) {
+                       private val identities: PurchaseIdentity? = null,
+                       private val authClock: Clock = clock) {
     private val packs = mapOf("fast_pencil_5" to 5L, "fast_pencil_10" to 10L, "fast_pencil_20" to 20L)
     private val operationId = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
     private val hash = Regex("[a-f0-9]{64}")
@@ -91,7 +92,7 @@ internal class Pencils(private val db: Database, private val clock: Clock, priva
     /** A new account receives only the unspent, verified net balance. Never
      * recompute from order quantities, replay a debit or copy old free credits. */
     fun recover(actor: Principal): Fields {
-        val purchaser = identities?.pencil(actor.recent(clock)) ?: throw Rejected(403, "REAUTHENTICATE")
+        val purchaser = identities?.pencil(actor.recent(authClock)) ?: throw Rejected(403, "REAUTHENTICATE")
         val paths = db.matching("pencilSettlements", "purchaser", purchaser).map { "pencilSettlements/$it" }
         if (paths.isEmpty()) return balance(actor.uid)
         return change(actor.uid) { tx, wallet, _, now ->

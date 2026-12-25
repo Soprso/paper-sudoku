@@ -140,11 +140,12 @@ fun SudokuBoard(
      */
     onRevealStart: () -> Unit = {},
     geometry: BoardGeometry = BoardGeometry.CLASSIC,
+    championship: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSudokuColors.current
     val styled = LocalBoardPalette.current?.classic == false
-    val outline = LocalBoardShape.current
+    val outline = if (championship) RoundedCornerShape(0.dp) else LocalBoardShape.current
     val n = geometry.size
     val selectedRow = selectedIndex?.let(geometry::row)
     val selectedCol = selectedIndex?.let(geometry::col)

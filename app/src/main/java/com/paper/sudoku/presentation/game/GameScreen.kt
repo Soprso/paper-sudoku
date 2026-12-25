@@ -111,6 +111,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.paper.sudoku.domain.model.AppSettings
 import com.paper.sudoku.domain.model.BoardGeometry
 import com.paper.sudoku.domain.game.ScoreEvent
+import com.paper.sudoku.domain.game.ScoreEventType
 import com.paper.sudoku.domain.game.RewardedHintAllowance
 import com.paper.sudoku.domain.hints.HintResult
 import com.paper.sudoku.domain.hints.SudokuHint
@@ -272,12 +273,29 @@ fun GameScreen(
 
     LaunchedEffect(viewModel) {
         viewModel.lineCompletionEvents.collect { event ->
-            event.takeUnseen(seenLineWaves)?.let { accepted ->
-                playCompletionWave(accepted, lineGlow, lineScale) { popup ->
-                    if (seenScorePopupIds.add(popup.id)) scorePopups.add(popup)
+                event.takeUnseen(seenLineWaves)?.let { accepted ->
+                    // The triggering correct-entry pop already played at input
+                    // time. Skip only that cell's wave pop to avoid an
+                    // unnecessarily loud double-pop; all other cells play at
+                    // their exact scale-up start frame.
+                    val triggeringCell = accepted.scoreEvents
+                        .firstOrNull { it.type == ScoreEventType.CORRECT_ENTRY }
+                        ?.sourceCell
+                    playCompletionWave(
+                        event = accepted,
+                        glow = lineGlow,
+                        scale = lineScale,
+                        onScorePopup = { popup ->
+                        if (seenScorePopupIds.add(popup.id)) scorePopups.add(popup)
+                        },
+                        onCellStart = { cell ->
+                            if (cell != triggeringCell) {
+                                feedback.correctEntry(latestSettings.soundEnabled)
+                            }
+                        }
+                    )
+                    if (accepted.celebrateBoard) viewModel.finishBoardAnimation(accepted.puzzleKey)
                 }
-                if (accepted.celebrateBoard) viewModel.finishBoardAnimation(accepted.puzzleKey)
-            }
         }
     }
 

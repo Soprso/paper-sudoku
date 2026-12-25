@@ -1,6 +1,7 @@
 package com.paper.sudoku.data.championship
 
 import android.os.SystemClock
+import com.paper.sudoku.BuildConfig
 import com.paper.sudoku.data.auth.GoogleAuthRepository
 import kotlinx.coroutines.*
 import org.json.JSONObject
@@ -8,7 +9,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.URI
-import javax.net.ssl.HttpsURLConnection
+import java.net.HttpURLConnection
 
 internal class ContestError(val code: String, val status: Int = 0) : Exception(code)
 
@@ -26,9 +27,9 @@ internal class HttpRequest(val url: String, val method: String, val headers: Map
 internal class HttpResponse(val status: Int, val body: String)
 internal fun interface ContestTransport { fun execute(request: HttpRequest): HttpResponse }
 
-private object HttpsTransport : ContestTransport {
+private object HttpTransport : ContestTransport {
     override fun execute(request: HttpRequest): HttpResponse {
-        val connection = URI(request.url).toURL().openConnection() as HttpsURLConnection
+        val connection = URI(request.url).toURL().openConnection() as HttpURLConnection
         try {
             connection.apply {
                 instanceFollowRedirects = false
@@ -62,15 +63,27 @@ private object HttpsTransport : ContestTransport {
 
 internal class Reply(val json: JSONObject, val serverNow: Long, val sentAt: Long)
 
+private const val LOCAL_INTEGRATION_ORIGIN = "http://127.0.0.1:18080"
+
+internal fun validateChampionshipOrigin(origin: String, allowLocalHttp: Boolean) {
+    val uri = URI(origin)
+    val validHttps = uri.scheme == "https" && uri.host != null
+    val validLocalHttp = allowLocalHttp && origin == LOCAL_INTEGRATION_ORIGIN
+    require((validHttps || validLocalHttp) && uri.userInfo == null &&
+        uri.rawPath.isEmpty() && uri.query == null && uri.fragment == null)
+}
+
 internal class ChampionshipApiClient(
     val origin: String, private val identity: ContestIdentity,
-    private val transport: ContestTransport = HttpsTransport,
+    private val transport: ContestTransport = HttpTransport,
     private val elapsed: () -> Long = SystemClock::elapsedRealtime
 ) {
     init {
-        val uri = URI(origin)
-        require(uri.scheme == "https" && uri.host != null && uri.userInfo == null &&
-            uri.rawPath.isEmpty() && uri.query == null && uri.fragment == null)
+        validateChampionshipOrigin(
+            origin,
+            BuildConfig.DEBUG && BuildConfig.APPLICATION_ID == "com.paper.sudoku.staging" &&
+                BuildConfig.CHAMPIONSHIP_ENABLED
+        )
     }
 
     fun checkOwner(owner: String) {

@@ -2,6 +2,7 @@ package paper.server
 
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.util.Base64
 
@@ -20,9 +21,24 @@ class SettingsTest {
     @Test fun developmentAcceptsThePinnedProjectAndAccount() {
         Settings(env).validateCredential(staging, account)
         assertFalse(Settings(env).saturdayChampionshipEnabled)
+        assertEquals(50, Settings(env).championshipParticipantLimit)
         org.junit.Assert.assertTrue(
             Settings(env + ("SATURDAY_CHAMPIONSHIP_ENABLED" to "true")).saturdayChampionshipEnabled
         )
+    }
+
+    @Test fun participantLimitAcceptsConfiguredBoundsAndRejectsUnsafeValues() {
+        assertEquals(75, Settings(env + ("CHAMPIONSHIP_PARTICIPANT_LIMIT" to "75"))
+            .championshipParticipantLimit)
+        assertThrows(IllegalArgumentException::class.java) {
+            Settings(env + ("CHAMPIONSHIP_PARTICIPANT_LIMIT" to "0"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            Settings(env + ("CHAMPIONSHIP_PARTICIPANT_LIMIT" to "1001"))
+        }
+        assertThrows(IllegalStateException::class.java) {
+            Settings(env + ("CHAMPIONSHIP_PARTICIPANT_LIMIT" to "not-a-number"))
+        }
     }
 
     @Test fun championshipFlagRejectsInvalidValues() {
@@ -78,5 +94,34 @@ class SettingsTest {
         val settings = Settings(env + mapOf("CHAMPIONSHIP_ENV" to "production", "FIREBASE_PROJECT_ID" to production))
         settings.validateCredential(production, "runtime@$production.iam.gserviceaccount.com")
         assertThrows(IllegalArgumentException::class.java) { settings.validateCredential(staging, account) }
+    }
+
+    @Test fun localIntegrationRequiresLoopbackBindHost() {
+        assertEquals("127.0.0.1", Settings(env + ("CHAMPIONSHIP_BIND_HOST" to "127.0.0.1")).bindHost)
+        assertThrows(IllegalArgumentException::class.java) {
+            Settings(env + ("CHAMPIONSHIP_BIND_HOST" to "192.168.1.5"))
+        }
+    }
+
+    @Test fun productionCannotBindLocalIntegrationHost() {
+        assertThrows(IllegalArgumentException::class.java) {
+            Settings(env + mapOf(
+                "CHAMPIONSHIP_ENV" to "production",
+                "FIREBASE_PROJECT_ID" to production,
+                "CHAMPIONSHIP_BIND_HOST" to "127.0.0.1"
+            ))
+        }
+    }
+
+    @Test fun localClockRequiresExplicitLoopbackLauncher() {
+        val local = env + mapOf(
+            "CHAMPIONSHIP_BIND_HOST" to "127.0.0.1",
+            "CHAMPIONSHIP_LOCAL_LAUNCHER" to "paper-sudoku-local-integration",
+            "CHAMPIONSHIP_CLOCK_FILE" to "/tmp/paper-clock.state"
+        )
+        assertEquals("/tmp/paper-clock.state", Settings(local).localClockFile.toString())
+        assertThrows(IllegalArgumentException::class.java) {
+            Settings(local - "CHAMPIONSHIP_LOCAL_LAUNCHER")
+        }
     }
 }

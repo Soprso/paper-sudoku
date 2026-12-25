@@ -60,11 +60,11 @@ class FontPreferenceTest {
     }
 
     @Test
-    fun `default and unknown preferences fall back to Patrick Hand`() = runBlocking {
-        assertEquals(AppFont.PATRICK_HAND, AppSettings().fontStyle)
-        assertEquals(AppFont.PATRICK_HAND, repository.settings.first().fontStyle)
+    fun `default and unknown preferences fall back to Manrope`() = runBlocking {
+        assertEquals(AppFont.MANROPE, AppSettings().fontStyle)
+        assertEquals(AppFont.MANROPE, repository.settings.first().fontStyle)
         store.edit { it[stringPreferencesKey("device_font_style")] = "unknown-future-font" }
-        assertEquals(AppFont.PATRICK_HAND, repository.settings.first().fontStyle)
+        assertEquals(AppFont.MANROPE, repository.settings.first().fontStyle)
     }
 
     @Test

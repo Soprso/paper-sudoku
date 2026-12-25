@@ -20,6 +20,15 @@ import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.presentation.theme.PaperTypography
 
 internal fun clockText(seconds: Long) = "%02d:%02d".format(seconds / 60, seconds % 60)
+internal fun globalClockText(seconds: Long): String {
+    val safe = seconds.coerceAtLeast(0)
+    val days = safe / 86_400
+    val hours = (safe % 86_400) / 3_600
+    val minutes = (safe % 3_600) / 60
+    val secs = safe % 60
+    return if (days > 0) "%dd %02d:%02d:%02d".format(days, hours, minutes, secs)
+    else "%02d:%02d:%02d".format(hours, minutes, secs)
+}
 
 @Composable
 private fun ConfirmSubmission(round: Round, remaining: Long, onCancel: () -> Unit, onSubmit: () -> Unit) {
@@ -66,15 +75,30 @@ internal fun ContestPlay(
         val sizing = gameplaySizing(maxWidth, maxHeight)
         val padding = Modifier.padding(horizontal = sizing.horizontalPadding, vertical = sizing.verticalPadding)
         val board: @Composable () -> Unit = {
-            SudokuBoard(cells = state.cells, selectedIndex = selected,
+            SudokuBoard(cells = state.cells, selectedIndex = selected, championship = true,
                 highlightedNumber = 0, highlightMatchingNumbers = false,
                 highlightMistakes = false, showConflictWarnings = false, errorIndices = emptySet(),
                 conflictIndices = emptySet(), onCellClick = { selected = it })
         }
         val header: @Composable () -> Unit = {
             if (warning.isNotBlank()) Text(warning, color = colors.error, style = PaperTypography.labelLarge)
-            Text("${round.label} · ${round.base} base · ${clockText(remaining)}",
-                color = colors.ink, style = PaperTypography.titleLarge)
+            PaperCard(Modifier.fillMaxWidth(), borderColor = ChampionshipPalette.antiqueGold,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("CHAMPIONSHIP · ${round.label.uppercase()}",
+                        color = ChampionshipPalette.antiqueGold, style = PaperTypography.labelSmall)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(round.difficulty.toString(), color = colors.ink,
+                            style = PaperTypography.titleMedium)
+                        Text("${round.base} base points", color = colors.inkSecondary,
+                            style = PaperTypography.bodySmall)
+                        Text(clockText(remaining), color = if (remaining <= 30) colors.error
+                        else ChampionshipPalette.antiqueGold, style = PaperTypography.titleLarge)
+                    }
+                    Text("Round ${round.ordinal + 1} of ${Round.entries.size}",
+                        color = colors.inkSecondary, style = PaperTypography.labelSmall)
+                }
+            }
         }
         val controls: @Composable () -> Unit = {
             Spacer(Modifier.height(sizing.boardGap))

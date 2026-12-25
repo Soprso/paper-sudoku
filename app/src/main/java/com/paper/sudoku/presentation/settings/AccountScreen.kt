@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.paper.sudoku.SudokuApplication
 import com.paper.sudoku.data.auth.DeletionState
 import com.paper.sudoku.presentation.components.*
@@ -35,6 +36,7 @@ internal fun AccountScreen(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var restored by remember { mutableStateOf(false) }
+    val currentAccount by app.authRepository.currentAccount.collectAsStateWithLifecycle()
     LaunchedEffect(deletion) {
         if (deletion == DeletionState.DONE) {
             kotlinx.coroutines.delay(1200)
@@ -73,7 +75,7 @@ internal fun AccountScreen(
                 return@Column
             }
             val uid = checkNotNull(owner)
-            val account = app.authRepository.currentAccount.value?.takeIf { it.uid == uid }
+            val account = currentAccount?.takeIf { it.uid == uid }
             Text(account?.email ?: account?.displayName ?: "Google account",
                 style = PaperTypography.titleMedium, color = colors.accent)
             PaperCard(Modifier.fillMaxWidth()) {
@@ -87,6 +89,8 @@ internal fun AccountScreen(
                         Text("We’ll delete your Paper Sudoku sign-in, profile, leaderboard entry, saved boards, scores, streaks, achievements and account settings from the cloud and this device.",
                             style = PaperTypography.bodyLarge, color = colors.ink)
                         Text("Your Google account, guest progress and other profiles are unaffected.",
+                            style = PaperTypography.bodyMedium, color = colors.inkSecondary)
+                        Text("If you entered an unpublished Saturday Championship, deletion permanently withdraws that entry and removes eligibility for its results. Published historical rankings remain anonymized and prizes are not redistributed.",
                             style = PaperTypography.bodyMedium, color = colors.inkSecondary)
                         Text("Purchases", style = PaperTypography.titleLarge, color = colors.ink)
                         Text("Free Pencils are lost. Verified unused paid Pencils can return when you sign in again with the original Google account. Spent Pencils won’t return. Unverified balances need review. Finish pending purchases first.",

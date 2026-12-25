@@ -23,7 +23,9 @@ class FeedbackController(
     private val view: View
 ) {
     private val soundPool = SoundPool.Builder()
-        .setMaxStreams(1)
+        // Permit quick consecutive correct entries to overlap instead of
+        // stopping the preceding pop.
+        .setMaxStreams(4)
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
@@ -38,7 +40,7 @@ class FeedbackController(
     @Volatile private var revealReady = false
 
     init {
-        sampleId = soundPool.load(context, R.raw.paper_input, 1)
+        sampleId = soundPool.load(context, R.raw.correct_number_pop, 1)
         revealSampleId = soundPool.load(context, R.raw.paper_loading, 1)
         soundPool.setOnLoadCompleteListener { _, loadedId, status ->
             if (status != 0) return@setOnLoadCompleteListener
@@ -69,10 +71,10 @@ class FeedbackController(
 
     /**
      * The only recurring audible feedback: a tactile input tap for an accepted
-     * correct manual entry. The [R.raw.paper_input] asset is an MP3 (44.1 kHz
-     * stereo) whose peak sits at about -2.4 dBFS; it is played at 0.40, so the
-     * perceived peak lands near -10.4 dBFS: subtle and comfortable during
-     * extended play, still clearly audible at normal media volume.
+     * correct manual entry. The [R.raw.correct_number_pop] asset is played
+     * through the preloaded SoundPool at 0.40, so consecutive entries remain
+     * responsive without changing the user's sound preference or volume
+     * behavior.
      */
     fun correctEntry(sound: Boolean) {
         if (!sound || released || !ready) return

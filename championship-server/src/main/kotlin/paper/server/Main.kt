@@ -33,10 +33,19 @@ private const val STAGING_PROJECT = "paper-sudoku-staging"
 private const val STAGING_ACCOUNT = "championship-staging@$STAGING_PROJECT.iam.gserviceaccount.com"
 
 internal class Settings(env: Map<String, String>) {
+    companion object {
+        const val DEFAULT_CHAMPIONSHIP_PARTICIPANT_LIMIT = 50
+        const val MIN_CHAMPIONSHIP_PARTICIPANT_LIMIT = 1
+        const val MAX_CHAMPIONSHIP_PARTICIPANT_LIMIT = 1000
+    }
+
     private val environment = env["CHAMPIONSHIP_ENV"]
     val isDevelopment = environment == "development"
     val project = env.getValue("FIREBASE_PROJECT_ID")
     val port = (env["PORT"] ?: "8080").toInt()
+    val bindHost = env["CHAMPIONSHIP_BIND_HOST"] ?: "0.0.0.0"
+    val localLauncher = env["CHAMPIONSHIP_LOCAL_LAUNCHER"]
+    val localClockFile = env["CHAMPIONSHIP_CLOCK_FILE"]?.let(Path::of)
     val credentialFile = Path.of(env.getValue("GOOGLE_APPLICATION_CREDENTIALS"))
     val bindingKey = Base64.getDecoder().decode(env.getValue("MEMBERSHIP_BINDING_KEY"))
     val saturdayChampionshipEnabled: Boolean =
@@ -45,7 +54,17 @@ internal class Settings(env: Map<String, String>) {
                 "SATURDAY_CHAMPIONSHIP_ENABLED must be true or false"
             }
             it == "true"
-        } ?: false
+         } ?: false
+    val championshipParticipantLimit: Int =
+        (env["CHAMPIONSHIP_PARTICIPANT_LIMIT"] ?: DEFAULT_CHAMPIONSHIP_PARTICIPANT_LIMIT.toString())
+            .toIntOrNull()
+            ?.also {
+                require(it in MIN_CHAMPIONSHIP_PARTICIPANT_LIMIT..MAX_CHAMPIONSHIP_PARTICIPANT_LIMIT) {
+                    "CHAMPIONSHIP_PARTICIPANT_LIMIT must be between " +
+                        "$MIN_CHAMPIONSHIP_PARTICIPANT_LIMIT and $MAX_CHAMPIONSHIP_PARTICIPANT_LIMIT"
+                }
+            }
+            ?: error("CHAMPIONSHIP_PARTICIPANT_LIMIT must be an integer")
     val cosmeticEntitlementsEnabled =
         env["COSMETIC_ENTITLEMENTS_ENABLED"]?.equals("true", ignoreCase = true) == true
     val cosmeticSsvVerificationEnabled = env["COSMETIC_SSV_VERIFICATION_ENABLED"] == "true"
@@ -58,12 +77,23 @@ internal class Settings(env: Map<String, String>) {
         require(listOf(project, production).all { it.matches(Regex("[a-z][a-z0-9-]{4,28}[a-z0-9]")) })
         require(port in 1..65535 && bindingKey.size >= 32)
         when (environment) {
-            "production" -> require(project == production && !project.startsWith("demo-"))
+            "production" -> require(project == production && !project.startsWith("demo-") &&
+                bindHost == "0.0.0.0" && localLauncher == null && localClockFile == null)
             "development" -> {
                 require(project == STAGING_PROJECT && production == "sudoku-5469d") {
                     "Invalid development project configuration"
                 }
                 require(credentialFile.isAbsolute) { "An absolute staging credential path is required" }
+                require(bindHost == "127.0.0.1" || bindHost == "0.0.0.0") {
+                    "Development bind host must be loopback or explicit public host"
+                }
+                if (localClockFile != null || localLauncher != null) {
+                    require(localLauncher == "paper-sudoku-local-integration" &&
+                        localClockFile != null && localClockFile.isAbsolute &&
+                        bindHost == "127.0.0.1") {
+                        "Local clock requires the loopback integration launcher"
+                    }
+                }
             }
             else -> error("Explicit environment required")
         }
@@ -144,7 +174,12 @@ fun main(args: Array<String>) {
     val settings = Settings(System.getenv())
     val app = firebase(settings)
     val firestore = FirestoreClient.getFirestore(app)
-    val events = Events(FirestoreDatabase(firestore), Membership(settings.bindingKey), Clock.tickMillis(ZoneOffset.UTC))
+    val events = Events(
+        FirestoreDatabase(firestore),
+        Membership(settings.bindingKey),
+        localClock(settings),
+        participantLimit = settings.championshipParticipantLimit
+    )
     if (args.isNotEmpty()) {
         try {
             require(args.size == 3 && args[0] == "void-unpublished")
@@ -166,15 +201,16 @@ fun main(args: Array<String>) {
         grantsEnabled = settings.cosmeticEntitlementsEnabled,
         verificationEnabled = settings.cosmeticSsvVerificationEnabled
     ) else null
-    // Operational interlock: enable only after publishing and testing the write fence.
+    // Account deletion uses the accountClosures fence and event-aware cleanup;
+    // it is safe to expose alongside the championship routes.
     val deletion = if (System.getenv("ACCOUNT_DELETION_ENABLED") == "true") {
-        require(identities != null && !settings.saturdayChampionshipEnabled)
-        AccountDeletion(events.db, events.clock) { uid ->
+        require(identities != null)
+        AccountDeletion(events.db, events.clock, deleteAuth = { uid ->
             try { FirebaseAuth.getInstance(app).deleteUser(uid) }
             catch (e: FirebaseAuthException) {
                 if (e.authErrorCode?.name != "USER_NOT_FOUND") throw e
             }
-        }.also { it.start() }
+        }, authClock = Clock.systemUTC()).also { it.start() }
     } else null
     val jobs = jobsFor(settings, events)
     val play = if (settings.isDevelopment) null else System.getenv("PLAY_PUBLISHER_CREDENTIALS")
@@ -185,8 +221,9 @@ fun main(args: Array<String>) {
     // purchase identity, then signs the normalized event. No secret is
     // generated or provisioned by this code.
     val playVoid = System.getenv("PLAY_RTDN_HMAC_SECRET")?.takeIf { it.isNotBlank() }
-        ?.let { PlayVoidReconciler(Pencils(events.db, events.clock, play), HmacPlayVoidVerifier(it.toByteArray())) }
-    val server = embeddedServer(CIO, port = settings.port, host = "0.0.0.0") {
+        ?.let { PlayVoidReconciler(Pencils(events.db, events.clock, play, authClock = Clock.systemUTC()),
+            HmacPlayVoidVerifier(it.toByteArray())) }
+    val server = embeddedServer(CIO, port = settings.port, host = settings.bindHost) {
         api(
             events,
             auth,
@@ -207,3 +244,6 @@ fun main(args: Array<String>) {
     jobs?.wake()
     server.start(wait = true)
 }
+
+private fun localClock(settings: Settings): Clock =
+    settings.localClockFile?.let(::LocalIntegrationClock) ?: Clock.tickMillis(ZoneOffset.UTC)

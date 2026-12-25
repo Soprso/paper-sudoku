@@ -84,6 +84,7 @@ class SettingsRepository(
         val streakEnabled: Boolean = false,
         val comebackEnabled: Boolean = enabled,
         val unfinishedEnabled: Boolean = false,
+        val championshipNotificationsEnabled: Boolean = true,
         val quietHoursEnabled: Boolean = true,
         val quietStartMinutes: Int = 22 * 60,
         val quietEndMinutes: Int = 8 * 60,
@@ -254,8 +255,9 @@ class SettingsRepository(
             , streakProtectionEnabled = prefs[Keys.streakEnabled(owner)] ?: false
             , comebackRemindersEnabled = prefs[Keys.comebackEnabled(owner)]
                 ?: (prefs[Keys.remindersEnabled(owner)] ?: true)
-            , unfinishedPuzzleRemindersEnabled = prefs[Keys.unfinishedEnabled(owner)] ?: false
-            , quietHoursEnabled = prefs[Keys.quietHoursEnabled(owner)] ?: true
+             , unfinishedPuzzleRemindersEnabled = prefs[Keys.unfinishedEnabled(owner)] ?: false
+             , championshipNotificationsEnabled = prefs[Keys.championshipNotificationsEnabled(owner)] ?: true
+             , quietHoursEnabled = prefs[Keys.quietHoursEnabled(owner)] ?: true
             , quietHoursStartMinutes = prefs[Keys.quietStart(owner)] ?: 22 * 60
             , quietHoursEndMinutes = prefs[Keys.quietEnd(owner)] ?: 8 * 60
             , dailyReminderMinutes = prefs[Keys.dailyReminderMinutes(owner)] ?: 19 * 60
@@ -547,6 +549,8 @@ class SettingsRepository(
                 comebackEnabled = prefs[Keys.comebackEnabled(owner)]
                     ?: (prefs[Keys.remindersEnabled(owner)] ?: true),
                 unfinishedEnabled = prefs[Keys.unfinishedEnabled(owner)] ?: false,
+                championshipNotificationsEnabled =
+                    prefs[Keys.championshipNotificationsEnabled(owner)] ?: true,
                 quietHoursEnabled = prefs[Keys.quietHoursEnabled(owner)] ?: true,
                 quietStartMinutes = prefs[Keys.quietStart(owner)] ?: 22 * 60,
                 quietEndMinutes = prefs[Keys.quietEnd(owner)] ?: 8 * 60,
@@ -578,6 +582,28 @@ class SettingsRepository(
         }
     }
 
+    suspend fun setChampionshipNotificationsEnabled(enabled: Boolean) = edit { prefs, owner ->
+        prefs[Keys.championshipNotificationsEnabled(owner)] = enabled
+    }
+
+    suspend fun claimChampionshipNotification(key: String): Boolean {
+        require(key.matches(Regex("[A-Za-z0-9_.:-]{1,160}")))
+        var claimed = false
+        edit { prefs, owner ->
+            val current = prefs[Keys.championshipNotificationKeys(owner)].orEmpty()
+            if (key !in current) {
+                prefs[Keys.championshipNotificationKeys(owner)] = current + key
+                claimed = true
+            }
+        }
+        return claimed
+    }
+
+    suspend fun releaseChampionshipNotification(key: String) = edit { prefs, owner ->
+        prefs[Keys.championshipNotificationKeys(owner)] =
+            prefs[Keys.championshipNotificationKeys(owner)].orEmpty() - key
+    }
+
     suspend fun setQuietHours(enabled: Boolean, startMinutes: Int, endMinutes: Int) =
         edit { prefs, owner ->
             prefs[Keys.quietHoursEnabled(owner)] = enabled
@@ -597,7 +623,8 @@ class SettingsRepository(
         edit { prefs, owner ->
             prefs[Keys.lastEngagementAt(owner)] = clock()
             prefs[Keys.lastEngagementDate(owner)] =
-                java.time.LocalDate.now().toString()
+                java.time.Instant.ofEpochMilli(clock())
+                    .atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
             if (category == "unfinished" && sessionKey != null) {
                 prefs[Keys.lastUnfinishedSession(owner)] = sessionKey
                 sessionUpdatedAt?.let { prefs[Keys.lastUnfinishedUpdatedAt(owner)] = it }
@@ -1249,6 +1276,10 @@ class SettingsRepository(
             booleanPreferencesKey(name("engagement_comeback_enabled", owner))
         fun unfinishedEnabled(owner: String) =
             booleanPreferencesKey(name("engagement_unfinished_enabled", owner))
+        fun championshipNotificationsEnabled(owner: String) =
+            booleanPreferencesKey(name("engagement_championship_enabled", owner))
+        fun championshipNotificationKeys(owner: String) =
+            stringSetPreferencesKey(name("engagement_championship_keys", owner))
         fun quietHoursEnabled(owner: String) =
             booleanPreferencesKey(name("engagement_quiet_enabled", owner))
         fun quietStart(owner: String) = intPreferencesKey(name("engagement_quiet_start", owner))

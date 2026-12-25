@@ -162,6 +162,23 @@ class ChampionshipClientTest {
         assertEquals(1, calls.size)
     }
 
+    @Test fun originValidationAllowsOnlyTheApprovedLocalIntegrationHttpOrigin() {
+        validateChampionshipOrigin("https://contest.invalid", allowLocalHttp = false)
+        validateChampionshipOrigin("http://127.0.0.1:18080", allowLocalHttp = true)
+        assertThrows(IllegalArgumentException::class.java) {
+            validateChampionshipOrigin("http://127.0.0.1:18080", allowLocalHttp = false)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            validateChampionshipOrigin("http://localhost:18080", allowLocalHttp = true)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            validateChampionshipOrigin("http://192.168.1.10:18080", allowLocalHttp = true)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            validateChampionshipOrigin("http://127.0.0.1:18081", allowLocalHttp = true)
+        }
+    }
+
     @Test fun expiredRequestRecheckedWithoutRetryEvenOnExplicitRetry() = runBlocking {
         journal().reserve(id, grid)
         answer = { if (it.url.endsWith("/me")) me("EXPIRED") else error(404, "NO_RECEIPT") }

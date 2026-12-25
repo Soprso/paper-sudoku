@@ -115,6 +115,16 @@ the ticket or Authorization header. The verified principal supplies the only
 target. A future website can use this same signed flow; an email address, order
 ID or a support form alone is not authorization.
 
+Account deletion remains available when Saturday Championship is enabled. The
+initial transaction creates the `accountClosures/{uid}` fence. Championship
+registration, round, draft, submission and publication transactions read that
+fence. Before publication, cleanup withdraws the entry, removes playable
+evidence and retains the occupied seat. After publication, cleanup preserves
+the sealed position and reward accounting but replaces the participant with a
+non-identifying tombstone and removes the public identity. Championship credits
+and medals are deleted with the account and are not included in paid purchase
+recovery.
+
 The initial transaction freezes writes and reserves paid value. Cleanup removes
 public projections, historical competition records, private trees and wallet
 data, then removes Firebase Auth and only then releases Vault recovery records.

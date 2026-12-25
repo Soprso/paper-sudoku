@@ -35,14 +35,17 @@ internal class Publication(
 
     private fun snapshot(tx: Transaction, meta: Fields): Snapshot {
         val roster = meta.roster()
-        check(roster.size <= PILOT_LIMIT && roster.distinct().size == roster.size)
-        val docs = tx.read(roster.flatMap { listOf(member(it), "$path/registrations/$it", "$path/attempts/$it") })
+        check(roster.size <= meta.participantCapacity() && roster.distinct().size == roster.size)
+        val docs = tx.read(roster.flatMap {
+            listOf(member(it), "$path/registrations/$it", "$path/attempts/$it", "accountClosures/$it")
+        })
         val entries = roster.mapNotNull { uid ->
             val facts = docs["$path/registrations/$uid"].required()
             val current = facts.enrollment()
             check(current.uid == uid)
             val verified = membership.verified(id, uid, docs[member(uid)])
-            if (facts["withdrawn"] != false || verified?.binding != current.publicationId) return@mapNotNull null
+            if (facts["withdrawn"] != false || "accountClosures/$uid" in docs ||
+                verified?.binding != current.publicationId) return@mapNotNull null
             check(current.publicName == verified.publicName)
             val attempt = docs["$path/attempts/$uid"]?.data?.attempt() ?: return@mapNotNull null
             // Corrupted evidence fails closed, leaving publication pending for investigation.

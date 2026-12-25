@@ -35,6 +35,8 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 EngagementCategory.UNFINISHED -> ReminderMessages.unfinished.first()
                 EngagementCategory.COMEBACK, null ->
                     ReminderMessages.choose(0, emptySet(), null)
+                EngagementCategory.CHAMPIONSHIP ->
+                    ReminderMessages.championship(ReminderMessages.ChampionshipKind.REGISTRATION, "debug")
             }
             val result = notifications.post(
                 debugMessage,

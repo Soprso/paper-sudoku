@@ -182,7 +182,7 @@ fun SudokuApp(
         }
     }
     val showBottomBar = currentRoute == Routes.HOME ||
-        Routes.isGlobal(currentRoute) ||
+        (Routes.isGlobal(currentRoute) && currentRoute != Routes.WEEKLY_CONTEST) ||
         currentRoute == Routes.PUZZLE_SHOP ||
         currentRoute == Routes.PUZZLE_COLLECTION ||
         currentRoute == Routes.PROFILE ||

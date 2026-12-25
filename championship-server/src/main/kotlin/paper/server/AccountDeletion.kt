@@ -7,7 +7,7 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 internal data class Principal(val uid: String, val googleSubject: String?, val authenticatedAt: Long) {
-    fun recent(clock: Clock): Principal {
+    fun recent(clock: Clock = Clock.systemUTC()): Principal {
         ensure(!googleSubject.isNullOrBlank() && authenticatedAt > 0 &&
             clock.instant().epochSecond - authenticatedAt in 0..300, 403, "REAUTHENTICATE")
         return this
@@ -38,11 +38,13 @@ internal fun Transaction.requireOpen(uid: String) {
 }
 
 /** The Firebase user is removed only after all destructive Firestore work has
- * succeeded. Every stage can be replayed after losing a process or a reply. */
+ * succeeded. The accountClosures document fences championship mutations and
+ * every stage can be replayed after losing a process or a reply. */
 internal class AccountDeletion(
     private val db: Database,
     private val clock: Clock,
     private val dispatch: Boolean = true,
+    private val authClock: Clock = clock,
     private val deleteAuth: (String) -> Unit
 ) {
     private val executor = Executors.newSingleThreadScheduledExecutor()
@@ -96,7 +98,8 @@ internal class AccountDeletion(
     }
 
     fun begin(actor: Principal, expectedUid: String, ticket: String): Fields {
-        val uid = actor.recent(clock).uid
+        // Re-authentication freshness is real-time security, not competition time.
+        val uid = actor.recent(authClock).uid
         user(uid)
         ensure(uid == expectedUid && uid != "guest", 403, "IDENTITY_MISMATCH")
         ensure(ticketPattern.matches(ticket), 400, "INVALID_TICKET")
@@ -257,16 +260,57 @@ internal class AccountDeletion(
             if (!id.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) return@scan
             val root = event(id)
             db.atomic { tx ->
-                val docs = tx.read(listOf(root, "$root/private/validation", "$root/private/settlement"))
-                for ((path, doc) in docs) {
-                    val field = if (path == root) "roster" else "rows"
-                    val rows = doc.data[field] as? List<*> ?: continue
-                    val kept = rows.filterNot { it == uid || (it as? Map<*, *>)?.get("uid") == uid }
-                    if (kept.size != rows.size) tx.update(path, mapOf(field to kept))
+                val validation = "$root/private/validation"
+                val settlement = "$root/private/settlement"
+                val registration = "$root/registrations/$uid"
+                val attempt = "$root/attempts/$uid"
+                val drafts = "$root/drafts/$uid"
+                val docs = tx.read(listOf(root, validation, settlement, registration, attempt, drafts))
+                val meta = docs[root]?.data ?: return@atomic
+                val roster = meta.roster()
+                if (docs[settlement] != null) {
+                    // Publication won the race. Keep the sealed ranking and
+                    // reward accounting, but replace the participant with a
+                    // stable non-identifying tombstone.
+                    val tombstone = championshipTombstone(id, uid)
+                    val rows = docs[settlement]!!.data["rows"] as? List<*> ?: emptyList<Any>()
+                    val anonymized = rows.map { row ->
+                        if ((row as? Map<*, *>)?.get("uid") == uid) {
+                            @Suppress("UNCHECKED_CAST")
+                            (row as Map<String, Any>) - setOf("name", "binding") +
+                                ("uid" to tombstone)
+                        } else row
+                    }
+                    tx.update(settlement, mapOf("rows" to anonymized))
+                    if (uid in roster) tx.update(root, mapOf("roster" to roster.map {
+                        if (it == uid) tombstone else it
+                    }))
+                    if (docs[validation] != null) tx.delete(validation)
+                    if (docs[registration] != null) tx.delete(registration)
+                } else {
+                    // The closure fence wins over a pending event. Keep the
+                    // seat tombstone so capacity is never released, withdraw
+                    // the registration and remove playable evidence.
+                    val tombstone = championshipTombstone(id, uid)
+                    if (uid in roster) tx.update(root, mapOf("roster" to roster.map {
+                        if (it == uid) tombstone else it
+                    }))
+                    if (docs[registration] != null) {
+                        val tombstoneRegistration = docs[registration]!!.data +
+                            ("uid" to tombstone) + ("name" to "Deleted participant") +
+                            ("zone" to "UTC") + ("withdrawn" to true) +
+                            ("withdrawnAt" to clock.millis())
+                        tx.create("$root/registrations/$tombstone", tombstoneRegistration)
+                        tx.delete(registration)
+                    }
+                    if (docs[validation] != null) {
+                        val rows = docs[validation]!!.data["rows"] as? List<*> ?: emptyList<Any>()
+                        val kept = rows.filterNot { (it as? Map<*, *>)?.get("uid") == uid }
+                        tx.update(validation, mapOf("rows" to kept))
+                    }
                 }
-                for (collection in listOf("registrations", "attempts", "drafts")) {
-                    tx.delete("$root/$collection/$uid")
-                }
+                if (docs[attempt] != null) tx.delete(attempt)
+                if (docs[drafts] != null) tx.delete(drafts)
             }
         }
     }

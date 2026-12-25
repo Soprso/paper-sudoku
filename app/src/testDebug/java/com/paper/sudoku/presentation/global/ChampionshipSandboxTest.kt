@@ -23,6 +23,7 @@ class ChampionshipSandboxTest {
 
     @Test fun lostReplyAndUndeliveredRequestRecoverAcrossClientRecreation() {
         val event = create()
+        event.beginRegistration()
         event.register("Asia/Kolkata")
         event.open()
         for ((slot, mode) in listOf(Round.EASY_1 to Delivery.AFTER, Round.EASY_2 to Delivery.BEFORE)) {
@@ -94,6 +95,7 @@ class ChampionshipSandboxTest {
 
     @Test fun acceleratedExpiryUsesRealDeadlinesAndNeverRewardsIncompleteGrids() {
         val sandbox = create()
+        sandbox.beginRegistration()
         sandbox.open()
         assertThrows(IllegalArgumentException::class.java) { sandbox.start(Round.HARD, 30) }
         sandbox.register("Asia/Kolkata")
@@ -120,6 +122,7 @@ class ChampionshipSandboxTest {
         assertNotEquals(event.paper.eventId, other.paper.eventId)
         assertTrue(event.paper.eventId.startsWith("test-"))
         assertNotEquals(week.id, event.paper.eventId)
+        event.beginRegistration()
         event.register("Europe/London")
         event.open()
         for (slot in Round.entries) {
@@ -142,6 +145,7 @@ class ChampionshipSandboxTest {
         model.event = event
         model.history[result.eventId] = "test"
         model.drafts[Round.EASY_1] = ContestDraft("0".repeat(81))
+        other.beginRegistration()
         other.register("Europe/London")
         model.reset()
         assertNull(model.event)

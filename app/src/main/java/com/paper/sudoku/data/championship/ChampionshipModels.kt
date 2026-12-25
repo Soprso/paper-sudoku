@@ -27,7 +27,20 @@ internal enum class Phase(val title: String) {
     VALIDATION("Results under validation"), PUBLISHED("Official results published"),
     UNAVAILABLE("Event unavailable"), VOID("Championship cancelled")
 }
-internal class Event(val id: String, val phase: Phase, val opens: Instant, val publishedAt: Instant, val version: String?)
+internal class Event(
+    val id: String,
+    val phase: Phase,
+    val serverNow: Instant,
+    val registrationOpens: Instant,
+    val opens: Instant,
+    val closes: Instant,
+    val publishedAt: Instant,
+    val version: String?,
+    val capacity: Int,
+    val reservedSeats: Int,
+    val remainingSeats: Int,
+    val soldOut: Boolean
+)
 internal class Eligibility(val reason: String, val closes: Instant)
 internal class Registration(val name: String, val zone: ZoneId, val closes: Instant, val version: String, val inactive: Boolean)
 internal enum class RoundState { NOT_STARTED, IN_PROGRESS, EXPIRED, COMPLETED, INCORRECT }

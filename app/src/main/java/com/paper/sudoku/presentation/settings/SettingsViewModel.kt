@@ -109,6 +109,13 @@ class SettingsViewModel(
         }
     }
 
+    fun setChampionshipNotifications(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setChampionshipNotificationsEnabled(enabled)
+            if (settings.value.remindersEnabled) reminderScheduler.reschedule("championship notifications changed")
+        }
+    }
+
     fun setQuietHours(enabled: Boolean, startMinutes: Int = 22 * 60, endMinutes: Int = 8 * 60) {
         viewModelScope.launch {
             settingsRepository.setQuietHours(enabled, startMinutes, endMinutes)

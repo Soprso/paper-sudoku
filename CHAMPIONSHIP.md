@@ -212,18 +212,17 @@ No billing changes, new hosted resources, keys or live data are needed to run th
 
 ## Library and calendar
 
-* `ChampionshipWeek` uses the **Saturday date in Asia/Kolkata** (`YYYY-MM-DD`) as
-  immutable event ID. Opening is 08:00 there. Compute closing with the registered zone's
-  `nextOrSame(SATURDAY)` from the local opening date at 22:00. No device offsets.
-  For 2026-12-19, opening is 02:30Z, Los Angeles Friday 18:30 and closing Sunday
-  06:00Z. `Paper.validationAt` takes the latest closing across the server's IANA
-  registry (Sunday 10:00Z for that event). Persist this cutoff, the allowed zone
-  definitions/deadlines and version at preparation. Pin the time-zone database for
-  the event. Monday release is 08:00 **India time**, displayed in each viewer's zone.
-* `RegistrationService` accepts explicit registration once a paper is prepared,
-  including after opening, strictly before that participant's Saturday 22:00.
-  Validate the IANA identifier, snapshot the Global alias and persist the derived closing
-  instant, verified Firebase UID, event/version, membership generation and acceptance.
+ * `ChampionshipWeek` uses the **Saturday date in Asia/Kolkata** (`YYYY-MM-DD`) as
+   immutable event ID. Registration opens Monday 08:00 IST, competition opens
+   Saturday 08:00 IST and the global competition deadline is Saturday 22:00 IST.
+   Monday release is 08:00 IST, displayed in each viewer's zone. New event
+   timestamps are persisted as UTC instants at preparation; device and participant
+   timezones affect presentation only. Archived papers retain their original
+   per-timezone deadlines for historical compatibility.
+ * `RegistrationService` accepts registration from the frozen Monday opening
+   through the frozen Saturday 22:00 global close. Validate the IANA identifier,
+   snapshot the Global alias and persist the canonical closing instant, verified
+   Firebase UID, event/version, membership generation and acceptance.
   `RegistrationStore.registerOnce` must atomically check the event/UID registration,
   withdrawal tombstone and existing attempt, even after an app reinstall or account
   change. Never delete or reuse a withdrawn registration. Retry by reading `/me`.
@@ -241,11 +240,12 @@ No billing changes, new hosted resources, keys or live data are needed to run th
   Reconstruct unique answers against that revision on load, not a later classifier.
   Never derive seeds from a predictable week ID. Reveal only the selected clues
   after the start transaction commits.
-* Run reconciliation hourly and at release boundaries. Prepare next Saturday at
-  least 48 hours ahead; retry failures with bounded backoff, alert on missing papers
-  or late validation. If opening passes without a complete paper, mark unavailable,
-  never publish late or replace it. Catch up missed validation and settlement jobs
-  in event order. No client WorkManager clock or administrator-generated weekly paper.
+ * Run reconciliation hourly and at release boundaries. Prepare next Saturday
+   before Monday registration opens; a restart can recover preparation until the
+   Saturday competitive opening. Retry failures with bounded backoff, alert on
+   missing papers or late validation. Catch up missed validation and settlement
+   jobs in event order. No client WorkManager clock or administrator-generated
+   weekly paper.
 * `ChampionshipService` handles start/resume, submission and receipt recovery. Each timer spans
   `[startedAt, min(startedAt + round limit, participantClose))`. A started timer
   never pauses. Switching away does not stop any started timer. Solved, incorrect and expired

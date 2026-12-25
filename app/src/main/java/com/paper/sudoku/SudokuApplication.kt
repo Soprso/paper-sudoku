@@ -52,6 +52,9 @@ class SudokuApplication : Application() {
     val reminderNotificationManager: ReminderNotificationManager by lazy {
         ReminderNotificationManager(this)
     }
+    internal val championshipNotificationScheduler: com.paper.sudoku.data.retention.ChampionshipNotificationScheduler by lazy {
+        com.paper.sudoku.data.retention.ChampionshipNotificationScheduler(this, settingsRepository)
+    }
     val engagementCoordinator: EngagementCoordinator by lazy {
         EngagementCoordinator(settingsRepository, gameRepository, statisticsRepository)
     }
@@ -144,6 +147,10 @@ class SudokuApplication : Application() {
                     runCatching { reminderScheduler.recover(force = true) }
                         .onFailure { error ->
                             Log.w("SudokuApplication", "Reminder recovery failed", error)
+                        }
+                    runCatching { championshipNotificationScheduler.recover() }
+                        .onFailure { error ->
+                            Log.w("SudokuApplication", "Championship notification recovery failed", error)
                         }
                 }
         }

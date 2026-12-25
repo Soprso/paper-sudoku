@@ -36,7 +36,7 @@ class AccountDeletionTest {
         assertEquals(owners.size, removed.size)
     }
 
-    @Test fun removesOwnerAcrossEventPageBoundary() {
+    @Test fun keepsReservedSeatsAcrossEventPageBoundary() {
         val roots = (1L..51L).map { event(f.week.saturday.plusWeeks(it).toString()) }
         db.atomic { tx ->
             roots.forEach { tx.create(it, record("roster" to listOf("bob", "alice"))) }
@@ -44,7 +44,9 @@ class AccountDeletionTest {
         deletion.begin(alice, "alice", ticket)
         deletion.resume()
         assertEquals("DONE", deletion.status(ticket, "alice")["stage"])
-        assertTrue(roots.all { db.read(it)!!.data.roster() == listOf("bob") })
+        assertTrue(roots.all {
+            db.read(it)!!.data.roster() == listOf("bob", championshipTombstone(it.substringAfterLast('/'), "alice"))
+        })
     }
 
     @Test fun rejectsUnauthenticatedStaleAndSubstitutedTargets() = testApplication {
@@ -191,6 +193,96 @@ class AccountDeletionTest {
         assertEquals(key.pencil(alice), db.read("pencilWallets/alice")!!.data["purchaser"])
     }
 
+    @Test fun deletionRouteRemainsAvailableWhenChampionshipIsEnabled() = testApplication {
+        application {
+            api(f.events, object : Identity {
+                override fun verify(token: String) = "alice"
+                override fun principal(token: String) = alice
+            }, saturdayChampionshipEnabled = true, deletion = deletion, identities = key)
+        }
+        val response = client.post("/v1/account/delete") {
+            bearerAuth("fake")
+            contentType(ContentType.Application.Json)
+            setBody("""{"expectedUid":"alice","ticket":"$ticket"}""")
+        }
+        assertEquals(200, response.status.value)
+        assertEquals("FROZEN", db.read("accountClosures/alice")!!.data["stage"])
+    }
+
+    @Test fun pendingChampionshipDeletionWithdrawsAndKeepsTheSeat() {
+        f.clock.time = f.week.opens
+        f.register()
+        f.player().start(com.paper.sudoku.domain.championship.Round.EASY_1)
+        f.player().submit(com.paper.sudoku.domain.championship.Round.EASY_1,
+            f.answer(com.paper.sudoku.domain.championship.Round.EASY_1), KEY)
+        deletion.begin(alice.copy(authenticatedAt = f.clock.instant().epochSecond),
+            "alice", ticket)
+        deletion.process("alice")
+
+        val root = event(f.id)
+        val tombstone = championshipTombstone(f.id, "alice")
+        val registration = db.read("$root/registrations/$tombstone")!!.data
+        assertEquals(true, registration["withdrawn"])
+        assertEquals("Deleted participant", registration["name"])
+        assertNull(db.read("$root/registrations/alice"))
+        assertNull(db.read("$root/attempts/alice"))
+        assertNull(db.read("$root/drafts/alice"))
+        assertEquals(listOf(tombstone), db.read(root)!!.data.roster())
+        assertEquals(1L, f.restart().status(f.id, f.clock.instant())["reservedSeats"])
+        assertThrows(Rejected::class.java) {
+            f.restart().participation(f.id, "alice", f.clock.instant()).start(
+                com.paper.sudoku.domain.championship.Round.EASY_2)
+        }
+    }
+
+    @Test fun closureFenceExcludesParticipantFromValidationAndPublication() {
+        f.clock.time = f.week.opens
+        f.finish("alice")
+        f.clock.time = f.paper.validationAt
+        f.restart().reconcile()
+        assertNotNull(db.read("${event(f.id)}/private/validation"))
+
+        deletion.begin(alice.copy(authenticatedAt = f.clock.instant().epochSecond),
+            "alice", ticket)
+        f.clock.time = f.week.resultsAt
+        f.restart().reconcile()
+
+        val settlement = db.read("${event(f.id)}/private/settlement")!!.data
+        assertTrue((settlement["rows"] as List<*>).isEmpty())
+        assertNull(db.read(creditsPath("alice")))
+    }
+
+    @Test fun publishedChampionshipIsAnonymizedWithoutChangingSettlement() {
+        f.clock.time = f.week.opens
+        f.finish("alice")
+        f.clock.time = f.week.resultsAt
+        f.restart().reconcile()
+        val before = db.read("${event(f.id)}/private/settlement")!!.data
+        val original = (before["rows"] as List<*>).single() as Map<*, *>
+
+        deletion.begin(alice.copy(authenticatedAt = f.clock.instant().epochSecond),
+            "alice", ticket)
+        deletion.process("alice")
+
+        val after = db.read("${event(f.id)}/private/settlement")!!.data
+        val row = (after["rows"] as List<*>).single() as Map<*, *>
+        assertEquals(original["position"], row["position"])
+        assertEquals(original["reward"], row["reward"])
+        assertNotEquals("alice", row["uid"])
+        assertFalse(row.containsKey("name"))
+        assertFalse(row.containsKey("binding"))
+        assertEquals(championshipTombstone(f.id, "alice"), row["uid"])
+        assertEquals(listOf(championshipTombstone(f.id, "alice")),
+            db.read(event(f.id))!!.data.roster())
+        assertNull(db.read(creditsPath("alice")))
+        assertNull(db.read(member("alice")))
+        f.restart().reconcile()
+        assertNull(db.read(creditsPath("alice")))
+        assertEquals(championshipTombstone(f.id, "alice"),
+            ((db.read("${event(f.id)}/private/settlement")!!.data["rows"] as List<*>)
+                .single() as Map<*, *>)["uid"])
+    }
+
     @Test fun cleansNestedAndHistoricalRowsWithoutTouchingAnotherMember() {
         val root = event(f.id)
         val id = db.read(member("alice"))!!.data.text("id")
@@ -205,8 +297,10 @@ class AccountDeletionTest {
         deletion.begin(alice, "alice", ticket)
         deletion.resume()
         assertEquals("DONE", deletion.status(ticket, "alice")["stage"])
-        assertEquals(listOf("bob"), db.read(root)!!.data.roster())
-        assertEquals(listOf(keep), db.read("$root/private/settlement")!!.data["rows"])
+        assertEquals(listOf(championshipTombstone(f.id, "alice"), "bob"), db.read(root)!!.data.roster())
+        val rows = db.read("$root/private/settlement")!!.data["rows"] as List<*>
+        assertEquals(championshipTombstone(f.id, "alice"), (rows[0] as Map<*, *>)["uid"])
+        assertEquals(keep, rows[1])
         assertNull(db.read("$root/drafts/alice"))
         assertNull(db.read("globalPlayers/$id"))
         assertTrue(db.docs.keys.none { it.startsWith("users/alice/") || it.startsWith("globalMedals/$id/") })

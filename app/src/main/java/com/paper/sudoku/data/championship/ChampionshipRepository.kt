@@ -6,6 +6,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.time.Instant
+import java.time.LocalDate
 
 internal sealed interface Recovery {
     class Accepted(val receipt: Receipt) : Recovery
@@ -18,7 +19,8 @@ internal class ChampionshipRepository(private val api: ChampionshipApiClient, pr
     private fun slot(id: String, round: Round) = "${week(id)}/rounds/${round.name}"
 
     suspend fun event(id: String? = null): Event {
-        val json = api.request(if (id == null) "/weeks/current" else week(id)).json
+        val reply = api.request(if (id == null) "/weeks/current" else week(id))
+        val json = reply.json
         return decode {
             val event = eventId(json.text("eventId"))
             check(id == null || event == id)
@@ -29,8 +31,22 @@ internal class ChampionshipRepository(private val api: ChampionshipApiClient, pr
                 val facts = allocations.single { it.text("round") == round.name }
                 check(facts.intValue("seconds") == round.seconds && facts.intValue("base") == round.base)
             }
-            Event(event, phase, Instant.ofEpochMilli(json.number("opens")), Instant.ofEpochMilli(json.number("resultsAt")),
-                if (json.has("version")) json.text("version") else null)
+            val capacity = json.optInt("capacity", 50)
+            val reserved = json.optInt("reservedSeats", 0)
+            val remaining = json.optInt("remainingSeats", (capacity - reserved).coerceAtLeast(0))
+            check(capacity > 0 && reserved in 0..capacity && remaining == capacity - reserved)
+            check(json.optBoolean("soldOut", remaining == 0) == (remaining == 0))
+            val opens = Instant.ofEpochMilli(json.number("opens"))
+            val resultsAt = Instant.ofEpochMilli(json.number("resultsAt"))
+            val registrationOpens = Instant.ofEpochMilli(
+                json.optLong("registrationOpens", ChampionshipWeek(LocalDate.parse(event)).registrationOpens.toEpochMilli())
+            )
+            val closes = Instant.ofEpochMilli(
+                json.optLong("closes", ChampionshipWeek(LocalDate.parse(event)).closes.toEpochMilli())
+            )
+            Event(event, phase, Instant.ofEpochMilli(reply.serverNow), registrationOpens, opens, closes, resultsAt,
+                if (json.has("version")) json.text("version") else null,
+                capacity, reserved, remaining, json.optBoolean("soldOut", remaining == 0))
         }
     }
 

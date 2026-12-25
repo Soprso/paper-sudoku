@@ -43,7 +43,7 @@ preparation.
 
 Docker validation remains pending because the current user cannot access the
 local Docker socket. Physical Android validation, measured server resource
-requirements and measured 100-participant capacity also remain outstanding.
+requirements and measured 50-participant capacity also remain outstanding.
 The accepted client-supplied timezone remains a future fairness issue; valid
 extreme zones can change the registration deadline by approximately 26 hours.
 No competition rule was changed.
@@ -100,6 +100,7 @@ Android Firebase session ──HTTPS──> Render TLS edge ──> CIO / Api.kt
 | `PRODUCTION_PROJECT_ID` | Independently pinned real project ID; must match only in production |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Absolute path to server-only service account JSON, e.g. Render secret file `/etc/secrets/firebase-admin.json` |
 | `MEMBERSHIP_BINDING_KEY` | Secret base64 encoding of at least 32 random bytes, separate per environment; stable across deploys |
+| `CHAMPIONSHIP_PARTICIPANT_LIMIT` | Optional validated capacity for newly prepared events; defaults to `50`, supported range `1..1000` |
 
 Use different projects, identities, key material and databases for development
 and production. The service rejects a mismatched service account project, development
@@ -146,11 +147,11 @@ retain their original formats. The following paths are relative to `championship
 |---|---|
 | root | version, opening, worldwide close, release, pending/validated/void flags, bounded roster |
 | `private/paper` | engine 1, grids, version digest and frozen IANA→epoch-ms closing table |
-| `registrations/{uid}` | UID, HMAC of event/UID/Global ID/Firestore creation generation, alias, zone, frozen cutoff, registration time, permanent withdrawal |
+| `registrations/{uid}` | UID, HMAC of event/UID/Global ID/Firestore creation generation, alias, zone, frozen cutoff, registration time, permanent withdrawal; deletion replaces the alias and withdraws pending entries |
 | `attempts/{uid}` | frozen enrollment, version, map keyed by round; each includes start/deadline and optionally private grid, idempotency key and immutable response |
 | `drafts/{uid}` | per-round optimistic revisions, editable grids and manual notes; never official evidence |
 | `private/validation` | private Sunday validation stamp and ordered eligible rows |
-| `private/settlement` | immutable Monday result rows and release marker |
+| `private/settlement` | immutable Monday result rows and release marker; deleted published participants use stable non-identifying tombstones while positions and rewards remain |
 | `audit/{prepared,validated,published,void}` | create-only transition evidence |
 
 The archive persists unique grids instead of duplicating solutions. `Paper.verify`
@@ -160,16 +161,34 @@ papers. The new frozen closing table prevents a host tzdb update between
 preparation and restart from moving a registration deadline. Validate JVM clock
 synchronization and timezone data before use.
 
-**Pilot bound: 100 registrations per week, including withdrawals.** This is an
-operational guard, not a benchmark. Registration updates one shared roster; burst
-joins contend there. Each normal play transaction reads the event, membership,
-registration and one private attempt; it does not write the shared event.
-Sunday/Monday each read up to 300 participant documents in a batched transaction
-plus metadata and a few balances. Validation and final snapshots are bounded to
-100 small rows. Revalidate all evidence and active memberships on Monday before
-writing one atomic publication, including empty podiums. Invalid evidence fails
-closed for operator investigation. No live standings. Do not raise the bound
-without load, payload and index testing, a sharded roster and resumable validation.
+New events default to **50 registrations per week, including withdrawals**.
+Older events without an explicit capacity retain the legacy 100-seat
+interpretation. This is an operational guard, not a benchmark. Registration
+updates one shared roster; burst joins contend there. Each normal play
+transaction reads the event, membership, registration, closure fence and one
+private attempt; it does not write the shared event. Sunday/Monday snapshots
+are bounded by the event's frozen capacity. Revalidate all evidence, closure
+fences and active memberships on Monday before writing one atomic publication,
+including empty podiums. Invalid evidence fails closed for operator
+investigation. Do not raise the default without load, payload and index
+testing, a sharded roster and resumable validation.
+
+### Event-aware account deletion
+
+Account deletion creates `accountClosures/{uid}` in the same transaction that
+freezes paid-account operations. Championship transactions read that document,
+so a closure established before publication excludes the participant from both
+validation and settlement. A pending registration is marked withdrawn, its
+seat remains reserved, and drafts/attempt evidence are removed. A sealed
+publication is never recalculated: its position and reward remain in the
+private settlement, but the participant row and roster entry are replaced by a
+stable tombstone and identifying fields are removed. User-owned credits and
+medals are deleted with the account; they are not transferable or recoverable
+through Fast Pencil or Challenge Vault recovery.
+
+Cleanup is checkpointed and retryable. Firebase Auth deletion is still the final
+step. A restart can resume any pending closure without recreating championship
+records or paid entitlements.
 Queries use document IDs and the pending flag; verify deployed index settings.
 
 Global/Achievements integration:
@@ -199,8 +218,10 @@ Global/Achievements integration:
 ## Timing, outages and operating limits
 
 Preparation runs at startup and on the next due reconciliation. Always prepare
-the next unopened week; no paper at opening means unavailable, never generate
-retroactively. Opening and expiry are derived from instants, not scheduled writes.
+the next unopened week before Monday registration; a missed preparation can
+recover until Saturday competitive opening, but never after it. Registration
+opening, competition opening and expiry are derived from frozen UTC instants, not
+device clocks or participant timezones.
 Reconciliation wakes hourly while running or sooner at the validation/release
 boundary; normal API traffic wakes overdue work, and startup scans pending
 events oldest first. Failed work is retried after a delay. Sunday validation

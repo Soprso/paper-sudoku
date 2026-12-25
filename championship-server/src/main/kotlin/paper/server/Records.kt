@@ -14,6 +14,8 @@ internal fun week(id: String): ChampionshipWeek {
 }
 
 internal fun event(id: String) = "championships/${week(id).id}"
+internal fun championshipTombstone(eventId: String, uid: String) =
+    "deleted_${tokenDigest("championship:$eventId:$uid")}"
 internal fun user(uid: String): String {
     ensure(uid.matches(Regex("[A-Za-z0-9_-]{1,128}")), 401, "INVALID_IDENTITY")
     return "users/$uid"
@@ -21,6 +23,11 @@ internal fun user(uid: String): String {
 internal fun member(uid: String) = "${user(uid)}/global/member"
 internal fun Fields.instant(key: String): Instant = Instant.ofEpochMilli(number(key))
 internal fun Fields.roster() = (getValue("roster") as List<*>).map { it as String }
+internal fun Fields.eventInstant(key: String, fallback: Instant) =
+    (get(key) as? Long)?.let(Instant::ofEpochMilli) ?: fallback
+internal const val LEGACY_CHAMPIONSHIP_PARTICIPANT_LIMIT = 100
+internal fun Fields.participantCapacity() =
+    (get("capacity") as? Long ?: LEGACY_CHAMPIONSHIP_PARTICIPANT_LIMIT.toLong()).toInt()
 
 internal fun Paper.recordPaper() = record(
     "version" to version, "engine" to 1L,

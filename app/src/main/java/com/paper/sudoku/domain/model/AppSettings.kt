@@ -43,6 +43,7 @@ data class AppSettings(
     val streakProtectionEnabled: Boolean = false,
     val comebackRemindersEnabled: Boolean = true,
     val unfinishedPuzzleRemindersEnabled: Boolean = false,
+    val championshipNotificationsEnabled: Boolean = true,
     val quietHoursEnabled: Boolean = true,
     val quietHoursStartMinutes: Int = 22 * 60,
     val quietHoursEndMinutes: Int = 8 * 60,

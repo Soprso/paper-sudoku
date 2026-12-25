@@ -22,6 +22,7 @@ import org.json.JSONObject
 internal fun runSubmissionScenarios(week: ChampionshipWeek): List<String> {
     val log = mutableListOf<String>()
     val test = ChampionshipSandbox(week, { 0L })
+    test.beginRegistration()
     test.register("Asia/Kolkata")
     test.open()
     fun reject(label: String, operation: () -> Unit) {
@@ -66,6 +67,7 @@ internal fun runSubmissionScenarios(week: ChampionshipWeek): List<String> {
  * is a v1 wire fixture; the actual domain event always has a test- UUID. */
 internal suspend fun clientRecoveryCheck(week: ChampionshipWeek, cache: File): String {
     val test = ChampionshipSandbox(week, { 0L })
+    test.beginRegistration()
     test.register("Asia/Kolkata")
     test.open()
     val active = test.start(Round.EASY_1, 0)

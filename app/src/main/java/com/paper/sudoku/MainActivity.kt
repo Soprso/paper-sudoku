@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
             cloudSync.onAppForeground()
             reminderNotificationManager.ensureChannel()
             applicationScope.launch { reminderScheduler.recover() }
+            applicationScope.launch { championshipNotificationScheduler.recover() }
             pencils.refresh()
             billing.refresh()
         }

@@ -148,6 +148,7 @@ internal class AccountDeletion(private val app: SudokuApplication) {
             for (name in listOf(ReminderScheduler.WORK_NAME, ReminderScheduler.DEBUG_WORK_NAME)) {
                 work.cancelUniqueWork(name).result.get()
             }
+            app.championshipNotificationScheduler.cancel()
             app.reminderNotificationManager.cancelAllEngagementNotifications()
         }
         // Preserve a support reference, never the opaque Play token or playable inventory.

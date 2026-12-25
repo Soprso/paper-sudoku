@@ -20,7 +20,8 @@ internal class ChallengeVault(
     private val db: Database,
     private val clock: Clock,
     private val play: PlayVerifier?,
-    private val identities: PurchaseIdentity? = null
+    private val identities: PurchaseIdentity? = null,
+    private val authClock: Clock = clock
 ) {
     fun redeem(uid: String, token: String, actor: Principal? = null, recover: Boolean = false): Fields {
         ensure(token.isNotBlank() && token.length <= 3072, 400, "INVALID_PURCHASE")
@@ -33,7 +34,7 @@ internal class ChallengeVault(
         if (recovering) {
             ensure(recover && fingerprint != null && fingerprint == prior?.get("purchaser"),
                 409, "REVIEW_REQUIRED")
-            checkNotNull(actor).recent(clock)
+            checkNotNull(actor).recent(authClock)
         } else if (prior != null) {
             ensure(prior["uid"] == uid, 409, "INVALID_PURCHASE")
         } else {
@@ -78,7 +79,7 @@ internal class ChallengeVault(
                     ensure(fingerprint != null && owner == playOwner(uid) &&
                         receipt["createdAt"] is Long && entitlement?.get("product") == VAULT_PRODUCT,
                         409, "REVIEW_REQUIRED")
-                    checkNotNull(actor).recent(clock)
+                    checkNotNull(actor).recent(authClock)
                     tx.update(receiptPath, mapOf("purchaser" to checkNotNull(fingerprint)))
                 }
                 return@atomic mapOf(

@@ -19,7 +19,7 @@ internal class ChampionshipSandbox(
     seed: () -> Long = java.security.SecureRandom()::nextLong
 ) {
     private val id = "test-${UUID.randomUUID()}"
-    private var anchor = week.opens.minusSeconds(3600)
+    private var anchor = week.registrationOpens.minusSeconds(3600)
     private var origin = elapsed()
     private var multiplier = 0
     val now: Instant get() = anchor.plusMillis((elapsed() - origin) * multiplier)
@@ -32,7 +32,7 @@ internal class ChampionshipSandbox(
         var stored: Paper? = null
         override fun read(eventId: String) = stored?.takeIf { it.eventId == eventId }
         override fun createBeforeOpening(paper: Paper): Paper {
-            check(stored == null && paper.eventId == id && now < paper.week.opens)
+            check(stored == null && paper.eventId == id && now < paper.week.registrationOpens)
             stored = paper
             return paper
         }
@@ -47,7 +47,9 @@ internal class ChampionshipSandbox(
     var published: PublishedWeek? = null
         private set
     private var receipts: Settlement? = null
-    val status get() = paper.week.status(now, paper.validationAt, true, published != null)
+    val status get() = paper.week.status(
+        now, paper.week.registrationOpens, paper.validationAt, true, published != null
+    )
     val total get() = attempt?.rounds?.entries?.sumOf { (round, timer) -> round.score(timer).cents } ?: 0
 
     private val memory = object : RegistrationStore, AttemptStore, SettlementStore {
@@ -86,7 +88,15 @@ internal class ChampionshipSandbox(
         multiplier = speed
     }
 
-    fun register(zone: String) = RegistrationService(memory, clock).register(paper, TEST_UID, zone, paper.version)
+    fun register(zone: String): Enrollment {
+        check(now >= paper.week.registrationOpens && now < paper.week.closes)
+        return RegistrationService(memory, clock).register(paper, TEST_UID, zone, paper.version)
+    }
+
+    fun beginRegistration() {
+        check(status == ChampionshipStatus.UPCOMING)
+        advance(paper.week.registrationOpens, 1)
+    }
 
     fun open() {
         check(status == ChampionshipStatus.REGISTRATION)
