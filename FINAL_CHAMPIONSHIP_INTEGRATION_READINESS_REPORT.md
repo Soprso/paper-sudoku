@@ -1,5 +1,24 @@
 # Championship integration — production readiness
 
+**Phase 5.2 · 2026-12-25 · NO-GO for deployment or activation.**
+[Final verification and outstanding actions](PHASE_5_2_FINAL_PRODUCTION_VERIFICATION_REPORT.md)
+supersede the earlier checklists. Frozen source through `de19f20` is unchanged.
+
+- Both December roots are pending, empty and unsealed. Existing operator-only
+  `void-unpublished` supports audited cancellation without publication. Neither
+  has been cancelled. Require fresh checks and explicit approval before writing.
+- Retained staging evidence now confirms both seat tombstones and the January 9
+  anonymized settlement with unchanged rank, score, timings and reward. Public
+  rendering was not observed. No additional destructive test is warranted.
+- Verify the actual Render SHA, service settings, runtime access, persistent keys,
+  Publisher and callback paths. Master is a comparison baseline, not proof of
+  deployment. The integrated entrypoint lacks the authenticated Play void adapter.
+- Deploy only after clearance with deletion on, Championship off and limit 50.
+  January 9 remains conditional on both audited voids and separate activation
+  approval, preferably January 3 IST. No production changes made.
+
+## Historical Phase 5.1 decision
+
 **Phase 5.1 · 2026-12-25 · NO-GO for deployment or activation.**
 See [Phase 5.1](PHASE_5_1_PRODUCTION_BLOCKER_RESOLUTION_REPORT.md) for the
 controlling decision, commit references, evidence and single operator checklist.
