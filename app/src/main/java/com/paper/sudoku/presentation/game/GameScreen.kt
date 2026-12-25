@@ -197,16 +197,17 @@ fun GameScreen(
         )
     }
     var login by remember { mutableStateOf(false) }
-    if (login) {
+    var sightLogin by remember { mutableStateOf(false) }
+    if (login || sightLogin) {
         androidx.compose.material3.AlertDialog(
-            onDismissRequest = { login = false },
-            title = { Text("Fast Pencil requires an account") },
-            text = { Text("Sign in to receive 5 free Fast Pencils and keep your inventory synchronized. This puzzle will stay in your guest progress.") },
+            onDismissRequest = { login = false; sightLogin = false },
+            title = { Text(if (sightLogin) "Future Sight requires an account" else "Fast Pencil requires an account") },
+            text = { Text(if (sightLogin) "Sign in to use your own Future Sight credits. This puzzle stays in guest progress." else "Sign in to receive 5 free Fast Pencils and keep your inventory synchronized. This puzzle will stay in your guest progress.") },
             confirmButton = { androidx.compose.material3.TextButton(onClick = {
-                login = false
+                login = false; sightLogin = false
                 viewModel.signInFromGame(signIn)
             }) { Text("Sign In") } },
-            dismissButton = { androidx.compose.material3.TextButton(onClick = { login = false }) { Text("Cancel") } }
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { login = false; sightLogin = false }) { Text("Cancel") } }
         )
     }
     val elapsed by viewModel.elapsedMillis.collectAsStateWithLifecycle()
@@ -544,11 +545,14 @@ fun GameScreen(
                 onDismissSaveFailureWarning = {}
             )
         } else if (showGameplay) {
+            val sight = sightAction(viewModel, state, account) { sightLogin = true }
+            val activeWallet = wallet?.takeIf { it.uid == account }
             GameplayLayout(
+                sight = sight,
                 state = state.copy(pencilBadge = when {
-                    account == null -> null
-                    state.pencilBusy || wallet?.busy == true -> "…"
-                    else -> wallet?.takeIf { it.uid == account }?.total?.toString() ?: "–"
+                    account == null -> LOCK_BADGE
+                    state.pencilBusy || activeWallet?.busy == true -> "…"
+                    else -> activeWallet?.total?.toString() ?: "–"
                 }),
                 elapsedMillis = elapsed,
                 settings = settings,
@@ -845,6 +849,7 @@ private fun RewardedOfferDialog(
 
 @Composable
 private fun GameplayLayout(
+    sight: SightAction? = null,
     state: GameUiState,
     elapsedMillis: Long,
     settings: AppSettings,
@@ -1004,7 +1009,7 @@ private fun GameplayLayout(
                             onUndo = onUndo,
                             onErase = onErase,
                             onNotes = onNotes,
-                            onFastPencil = onFastPencil,
+                            onFastPencil = onFastPencil, sight = sight,
                             onHint = onHint,
                             sizing = sizing
                         )
@@ -1156,7 +1161,7 @@ private fun GameplayLayout(
                                     onUndo = onUndo,
                                     onErase = onErase,
                                     onNotes = onNotes,
-                                    onFastPencil = onFastPencil,
+                                    onFastPencil = onFastPencil, sight = sight,
                                     onHint = onHint,
                                     sizing = sizing
                                 )
@@ -1724,7 +1729,8 @@ internal fun ToolsRow(
     onNotes: () -> Unit,
     onHint: (() -> Unit)?,
     sizing: GameplaySizing,
-    onFastPencil: (() -> Unit)? = null
+    onFastPencil: (() -> Unit)? = null,
+    sight: SightAction? = null
 ) {
     val colors = LocalSudokuColors.current
     val selected = state.selectedIndex?.let { state.cells.getOrNull(it) }
@@ -1732,7 +1738,7 @@ internal fun ToolsRow(
         !state.paused && selected != null && selected.isEditable
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(sizing.toolsSpacing),
+        horizontalArrangement = Arrangement.spacedBy(if (sight == null) sizing.toolsSpacing else 3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         ToolButton(
@@ -1775,9 +1781,17 @@ internal fun ToolsRow(
                 enabled = !state.pencilBusy && !state.paused && !state.rewardedAdInProgress && !state.isFinishing,
                 tint = colors.correct,
                 onClick = onFastPencil,
-                modifier = Modifier.weight(1.15f),
+                modifier = Modifier.weight(if (sight == null || !sizing.compact) 1.15f else 1f),
                 buttonHeight = sizing.toolsHeight,
                 iconSize = sizing.toolsIconSize
+            )
+        }
+        if (sight != null) {
+            ToolButton(
+                icon = sightEye, label = "Future Sight", badge = sight.badge,
+                enabled = !state.pencilBusy && !state.paused && !state.rewardedAdInProgress && !state.isFinishing,
+                tint = violet(colors.isDark), onClick = sight.open,
+                modifier = Modifier.weight(if (sizing.compact) 1f else 1.2f), buttonHeight = sizing.toolsHeight, iconSize = sizing.toolsIconSize
             )
         }
         if (onHint == null) {
@@ -1799,6 +1813,8 @@ internal fun ToolsRow(
         }
     }
 }
+
+private const val LOCK_BADGE = "🔒"
 
 @Composable
 internal fun ToolButton(
@@ -1867,7 +1883,11 @@ internal fun ToolButton(
                 Text(
                     text = badge,
                     style = PaperTypography.labelSmall.copy(fontFamily = HandwrittenFamily, fontSize = 15.sp),
-                    color = if (palette == null) colors.ink else tint,
+                    color = when {
+                        palette == null -> colors.ink
+                        badge == LOCK_BADGE -> violet(colors.isDark)
+                        else -> tint
+                    },
                     modifier = Modifier.align(Alignment.TopEnd)
                         .then(if (badgeDescription == null) Modifier else Modifier.clearAndSetSemantics {
                             contentDescription = badgeDescription
@@ -1884,6 +1904,7 @@ internal fun ToolButton(
         Spacer(Modifier.height(3.dp))
         Text(
             text = label,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             modifier = Modifier.wallpaperContrast(),
             style = PaperTypography.labelSmall.copy(
                 letterSpacing = 0.3.sp,

@@ -26,8 +26,14 @@ firestore-debug*.log
 .firebase/
 
 # Signing configurations
-/signing.properties
-/secrets.properties
+signing.properties
+keystore.properties
+secrets.properties
+*.pfx
+*.pkcs12
+*publisher*.json
+testers.json.*
+local-clock-*.state
 .env
 .env.*
 *.pem
@@ -61,7 +67,7 @@ Thumbs.db
 
 # Build outputs
 *.apk
-*.ap_.
+*.ap_
 *.aab
 *.jar
 *.war

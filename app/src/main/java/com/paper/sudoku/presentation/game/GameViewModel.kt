@@ -1,6 +1,10 @@
 package com.paper.sudoku.presentation.game
 
 import android.os.SystemClock
+import com.paper.sudoku.data.repository.SightInventory
+import com.paper.sudoku.data.repository.SightReveal
+import com.paper.sudoku.data.repository.supportsSight
+import com.paper.sudoku.data.repository.prepareReveal
 import com.paper.sudoku.data.repository.PencilInventory
 import com.paper.sudoku.data.repository.PencilOperation
 import kotlinx.coroutines.NonCancellable
@@ -260,7 +264,8 @@ class GameViewModel(
      miniRepository: MiniRepository? = null,
      hexRepository: HexRepository? = null,
      private val gameplayActivityTracker: GameplayActivityTracker? = null,
-     private val inventory: PencilInventory? = null
+     private val inventory: PencilInventory? = null,
+     private val sight: SightInventory? = null
 ) : ViewModel() {
 
     // A login during a guest puzzle must not overwrite the account's existing game.
@@ -882,6 +887,38 @@ class GameViewModel(
         val identity = boardAttempt?.persistentId ?: storedGame?.entity?.let(PencilOperation::classicIdentity)
             ?: return null
         return PencilOperation.plan(uid, identity, geometry, game.snapshot())
+    }
+
+    internal fun sightAvailable(state: GameUiState): Boolean = sight != null &&
+        supportsSight(routeMode) && supportsSight(state.mode) && !state.isDaily && state.shopTitle == null &&
+        boardAttempt?.replay != true
+
+    internal fun sightBalance(uid: String): Int = runCatching { sight?.balance(uid) ?: 0 }.getOrDefault(0)
+
+    private fun sightAttempt() = boardAttempt?.persistentId ?: storedGame?.entity?.let(PencilOperation::classicIdentity)
+
+    private fun sightAssisted(): Boolean {
+        val owner = boardAttempt?.owner ?: storedGame?.entity?.ownerUid ?: return false
+        val uid = if (owner == PartitionIds.GUEST) inventory?.owner?.value ?: return false else owner
+        return sight?.assisted(uid, sightAttempt() ?: return false) == true
+    }
+
+    internal fun prepareSight(uid: String): SightReveal? {
+        val wallet = sight ?: return null
+        val game = session ?: return null
+        val attempt = sightAttempt() ?: return null
+        fun eligible(): Boolean {
+            val now = _state.value
+            val owner = boardAttempt?.owner ?: storedGame?.entity?.ownerUid
+            return inventory?.owner?.value == uid && (owner == uid || owner == PartitionIds.GUEST) &&
+                session === game && sightAvailable(now) && now.status == GameStatus.IN_PROGRESS &&
+                !now.isLoading && !now.isFinishing && !now.paused && !now.pencilBusy &&
+                now.hintDialog == null && now.rewardedOffer == null && !now.rewardedAdInProgress
+        }
+        if (!eligible() || sightBalance(uid) <= 0) return null
+        return game.prepareReveal { operation ->
+            eligible() && wallet.consume(uid, attempt, operation)
+        }
     }
 
     fun canRecover(receipt: PencilOperation): Boolean {
@@ -1583,9 +1620,10 @@ class GameViewModel(
         val attempt = boardAttempt ?: return
         val snapshot = (session as? BoardSession)?.snapshot() ?: return
         val elapsed = currentElapsed()
+        val assisted = snapshot.status == GameStatus.COMPLETED && sightAssisted()
         applicationScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                if (!repository.save(attempt, snapshot, elapsed)) return@launch
+                if (!repository.save(attempt, snapshot, elapsed, futureSight = assisted)) return@launch
                 noteSaveSuccess()
                 if (repository.active.value != attempt.owner) return@launch
                 val completed = snapshot.status == GameStatus.COMPLETED
@@ -1664,7 +1702,7 @@ class GameViewModel(
         _state.update { it.copy(isFinishing = true, paused = false) }
         viewModelScope.launch {
             try {
-                val result = games.completeSession(stored, snapshot, duration, adjustedScore)
+                val result = games.completeSession(stored, snapshot, duration, adjustedScore, futureSight = sightAssisted())
                 pendingPuzzleScoreEvent?.let(_scorePopupEvents::tryEmit)
                 pendingPuzzleScoreEvent = null
                 val best = when {

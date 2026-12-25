@@ -438,12 +438,12 @@ interface CompletedGameDao {
              durationMillis, mistakes, hintsUsed, completedAt, wasPerfect, score,
              originalGrid, completedGrid, manualEntryPoints, rowBonusPoints,
              columnBonusPoints, boxBonusPoints, puzzleCompletionBonus,
-             difficultyMultiplier, finalScore)
+             difficultyMultiplier, finalScore, futureSight)
         SELECT :to, sessionKey, puzzleId, difficulty, level, dailyDate, isDaily,
                durationMillis, mistakes, hintsUsed, completedAt, wasPerfect, score,
                originalGrid, completedGrid, manualEntryPoints, rowBonusPoints,
                columnBonusPoints, boxBonusPoints, puzzleCompletionBonus,
-               difficultyMultiplier, finalScore
+               difficultyMultiplier, finalScore, futureSight
         FROM completed_games WHERE ownerUid = :from
         """
     )

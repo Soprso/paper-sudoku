@@ -102,7 +102,8 @@ fun PaperLogoMark(
 fun PaperLaunchScreen(
     visible: Boolean,
     appReady: Boolean,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onExited: () -> Unit = {}
 ) {
     val colors = LocalSudokuColors.current
     val context = LocalContext.current
@@ -129,8 +130,13 @@ fun PaperLaunchScreen(
         }
     }
 
+    val visibility = remember { androidx.compose.animation.core.MutableTransitionState(visible) }
+    visibility.targetState = visible
+    LaunchedEffect(visible, visibility.isIdle, visibility.currentState) {
+        if (!visible && visibility.isIdle && !visibility.currentState) onExited()
+    }
     AnimatedVisibility(
-        visible = visible,
+        visibleState = visibility,
         enter = fadeIn(tween(140)),
         exit = fadeOut(tween(260))
     ) {

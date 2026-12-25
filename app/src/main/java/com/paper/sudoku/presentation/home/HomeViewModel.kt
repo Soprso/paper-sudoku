@@ -180,7 +180,7 @@ class HomeViewModel(
 
     /**
      * Sticky flag for the daily invitation. It is set once when the prompt
-     * becomes due for the day (and the date is persisted immediately) and
+     * becomes due for the day (persisted only on presentation) and
      * stays true across refreshes until the user dismisses it or completes
      * today's puzzle.
      */
@@ -302,7 +302,7 @@ class HomeViewModel(
     /**
      * Decides whether today's daily invitation should be shown.
      *
-     * It is shown at most once per calendar day. The moment it becomes due,
+     * It is shown at most once per calendar day. When Home actually presents it,
      * the date is persisted, so resuming the app, returning to Home or
      * switching tabs on the same day will not show it again. Completing
      * today's puzzle also keeps it hidden for the rest of the day.
@@ -312,10 +312,13 @@ class HomeViewModel(
         val lastShown = settingsRepository.dailyPromptLastShownDate.first()
         val completed = isDailyPuzzleCompleted(today)
         dailyPromptActive = lastShown != today && !completed
-        if (dailyPromptActive) {
-            settingsRepository.markDailyPromptShown(today)
-        }
         _state.update { it.copy(showDailyPrompt = dailyPromptActive) }
+    }
+
+    fun dailyPromptPresented(date: LocalDate) {
+        if (dailyPromptActive && date == LocalDate.now()) {
+            viewModelScope.launch { settingsRepository.markDailyPromptShown(date) }
+        }
     }
 
     private suspend fun isDailyPuzzleCompleted(today: LocalDate): Boolean {

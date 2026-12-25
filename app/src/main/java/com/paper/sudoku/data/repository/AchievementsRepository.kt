@@ -104,12 +104,12 @@ class AchievementsRepository(
                 .toSet()
                 .size,
             noHintPuzzles = games
-                .filter { it.hintsUsed == 0 }
+                .filter { it.hintsUsed == 0 && !it.futureSight }
                 .map { puzzleKey(it) }
                 .toSet()
                 .size,
             perfectPuzzles = games
-                .filter { it.mistakes == 0 && it.hintsUsed == 0 }
+                .filter { it.mistakes == 0 && it.hintsUsed == 0 && !it.futureSight }
                 .map { puzzleKey(it) }
                 .toSet()
                 .size,

@@ -297,7 +297,7 @@ fun HomeScreen(
     }
 
     val daily = state.daily
-    if (daily != null) {
+    if (daily != null && state.showDailyPrompt) {
         DailyPromptDialog(
             visible = state.showDailyPrompt,
             difficulty = daily.difficulty,

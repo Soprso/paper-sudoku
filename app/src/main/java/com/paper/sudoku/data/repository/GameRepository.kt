@@ -322,7 +322,8 @@ class GameRepository(
         stored: StoredGame,
         snapshot: GameSnapshot,
         elapsedMillis: Long,
-        finalScore: Int = snapshot.score
+        finalScore: Int = snapshot.score,
+        futureSight: Boolean = false
     ): CompletionResult {
         val partition = owner()
         check(stored.entity.ownerUid == partition) {
@@ -416,7 +417,8 @@ class GameRepository(
                     mistakes = snapshot.mistakes,
                     hintsUsed = snapshot.hintsUsed,
                     completedAt = completedAt,
-                    wasPerfect = snapshot.mistakes == 0 && snapshot.hintsUsed == 0,
+                    wasPerfect = snapshot.mistakes == 0 && snapshot.hintsUsed == 0 && !futureSight,
+                    futureSight = futureSight,
                     score = adjustedScore,
                     originalGrid = fresh.initialGrid,
                     completedGrid = completedGridString,

@@ -294,7 +294,7 @@ abstract class BoardRepository internal constructor(
     }
 
     suspend fun save(attempt: BoardAttempt, snapshot: BoardSnapshot, elapsed: Long,
-                     pencil: PencilOperation? = null): Boolean = update(attempt.owner) {
+                     pencil: PencilOperation? = null, futureSight: Boolean = false): Boolean = update(attempt.owner) {
         if (attempt.replay) return@update false
         require(snapshot.puzzle.geometry == geometry && attempt.snapshot.puzzle == snapshot.puzzle)
         require(elapsed >= 0 && snapshot.hasEarnedScore())
@@ -319,9 +319,10 @@ abstract class BoardRepository internal constructor(
             delivered.put(pencil.uid, pencil.id)
         }
         val changed = current.noteGeneration > 0 && snapshot.notes != decode(current.game).notes
-        put(document(snapshot, current.difficulty, elapsed, current.previous,
+        val next = document(snapshot, current.difficulty, elapsed, current.previous,
             maxOf(System.currentTimeMillis(), current.updatedAt + 1))
-            .withGeneration(current.noteGeneration + if (pencil != null || changed) 1 else 0))
+            .withGeneration(current.noteGeneration + if (pencil != null || changed) 1 else 0)
+        put(if (futureSight) next.copy(payload = next.data.put("futureSight", true).toString()) else next)
         if (snapshot.status == GameStatus.COMPLETED) root.remove("id")
         true
     }

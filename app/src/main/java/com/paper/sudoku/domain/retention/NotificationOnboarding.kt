@@ -14,3 +14,13 @@ object NotificationOnboarding {
             !settings.notificationPermissionAsked &&
             !settings.remindersPreferenceSet
 }
+
+internal enum class StartupPopup { NONE, NOTIFICATION, DAILY }
+
+internal fun startupPopup(homeReady: Boolean, permissionPending: Boolean,
+                          notify: Boolean, daily: Boolean) = when {
+    !homeReady || permissionPending -> StartupPopup.NONE
+    notify -> StartupPopup.NOTIFICATION
+    daily -> StartupPopup.DAILY
+    else -> StartupPopup.NONE
+}

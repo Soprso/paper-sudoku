@@ -52,14 +52,27 @@ internal suspend fun awaitDeletionDone(status: suspend () -> String) {
     } ?: throw ContestError("TIMEOUT")
 }
 
+// Championship staging has no Pencil endpoint. Only the isolated debug app
+// may use the local integration service for deletion and ticket status.
+internal fun deletionOrigin(debug: Boolean, packageName: String, enabled: Boolean,
+                            championship: String, pencil: String): String =
+    if (debug && packageName == "com.paper.sudoku.staging" && enabled && pencil.isEmpty() &&
+        championship == "http://127.0.0.1:18080") championship else pencil
+
 /** Process-owned so rotating or closing the confirmation screen cannot abandon cleanup.
  * A saved ticket only authorizes reads. Never resend a destructive POST on startup. */
 internal class AccountDeletion(private val app: SudokuApplication) {
     private val journal = app.getSharedPreferences("account_closure", Context.MODE_PRIVATE)
     private val lock = Mutex()
     private val api by lazy {
-        ChampionshipApiClient(BuildConfig.PENCIL_ORIGIN, FirebaseContestIdentity(app.authRepository))
+        val origin = deletionOrigin(BuildConfig.DEBUG, BuildConfig.APPLICATION_ID,
+            BuildConfig.CHAMPIONSHIP_ENABLED, BuildConfig.CHAMPIONSHIP_ORIGIN, BuildConfig.PENCIL_ORIGIN)
+        ChampionshipApiClient(origin, FirebaseContestIdentity(app.authRepository))
     }
+    var failedOwner: String? = null
+        private set
+    var guidance: String? = null
+        private set
     val acceptedUid get() = journal.getString("uid", null)?.takeIf { journal.getBoolean("accepted", false) }
     private val progress = MutableStateFlow(
         if (journal.contains("ticket")) DeletionState.CHECKING else DeletionState.IDLE
@@ -79,13 +92,15 @@ internal class AccountDeletion(private val app: SudokuApplication) {
 
     fun submit(uid: String) {
         require(uid.isNotBlank() && uid != PartitionIds.GUEST)
-        run(uid)
+        if (!journal.contains("ticket")) run(uid)
     }
 
     private fun run(requestUid: String?) {
         if (!lock.tryLock()) return
         progress.value = DeletionState.CHECKING
         app.applicationScope.launch(Dispatchers.IO) {
+            var stage = VerificationStage.CLIENT
+            val priorUid = journal.getString("uid", null) ?: requestUid
             try {
                 val uid = journal.getString("uid", null) ?: checkNotNull(requestUid)
                 val ticket = journal.getString("ticket", null) ?: ByteArray(32).also {
@@ -94,27 +109,37 @@ internal class AccountDeletion(private val app: SudokuApplication) {
                 if (requestUid != null) {
                     check(uid == requestUid && app.authRepository.currentAccount.value?.uid == uid)
                     api.checkOwner(uid)
+                    recordVerification(stage)
+                    stage = VerificationStage.DELETE_REQUEST
                     check(journal.edit().putString("uid", uid).putString("ticket", ticket).commit())
                     val body = JSONObject().put("ticket", ticket).put("expectedUid", uid)
                     val result = api.request("/account/delete", uid, "POST", body).json
                     check(result.getString("uid") == uid)
+                    recordVerification(stage)
                     isolate(uid)
                 }
                 if (!journal.getBoolean("remoteDone", false)) {
+                    stage = VerificationStage.STATUS
                     awaitDeletionDone {
                         val status = api.request("/account/status", method = "POST",
                             body = JSONObject().put("ticket", ticket).put("expectedUid", uid)).json
                         check(status.getString("uid") == uid)
+                        recordVerification(stage)
                         if (acceptedUid == null) isolate(uid)
                         progress.compareAndSet(DeletionState.CHECKING, DeletionState.PENDING)
                         status.getString("stage")
                     }
                     check(journal.edit().putBoolean("remoteDone", true).commit())
                 }
+                stage = VerificationStage.CLEANUP
                 cleanup(uid)
+                recordVerification(stage)
                 check(journal.edit().clear().commit())
                 progress.value = DeletionState.DONE
             } catch (e: Exception) {
+                recordVerification(stage, e)
+                failedOwner = priorUid
+                guidance = verificationMessage(stage, verificationCode(e))
                 // An ambiguous transport failure must be resolved by status, not a second account.
                 if (acceptedUid == null && e is ContestError &&
                     (e.status in listOf(400, 401, 403, 404, 409) || e.code == "AUTH")) {
@@ -162,6 +187,7 @@ internal class AccountDeletion(private val app: SudokuApplication) {
             check(quarantine.commit())
         }
         app.database.eraseAccount(uid)
+        app.sight?.eraseAccount(uid)
         app.miniRepository.eraseAccount(uid)
         app.hexRepository.eraseAccount(uid)
         forgetAvatar(app.settingsRepository.eraseAccount(uid))

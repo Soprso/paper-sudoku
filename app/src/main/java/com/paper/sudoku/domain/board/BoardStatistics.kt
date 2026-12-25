@@ -12,7 +12,8 @@ data class BoardResult(
     val completedDay: LocalDate?,
     val score: Int,
     val mistakes: Int,
-    val hints: Int
+    val hints: Int,
+    val futureSight: Boolean = false
 )
 
 data class BoardStatistics(
@@ -36,7 +37,7 @@ data class BoardStatistics(
         results.sumOf { it.score }
     }
     val flawless = wins.count { it.mistakes == 0 }
-    val noHints = wins.count { it.hints == 0 }
+    val noHints = wins.count { it.hints == 0 && !it.futureSight }
     val perfectRun: Int
     val currentStreak: Int
     val longestStreak: Int

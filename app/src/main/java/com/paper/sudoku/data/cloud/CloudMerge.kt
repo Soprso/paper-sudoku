@@ -62,7 +62,8 @@ object CloudMerge {
             mistakes = mistakes,
             hintsUsed = hints,
             completedAt = earliestCompletedAt,
-            wasPerfect = mistakes == 0 && hints == 0,
+            futureSight = local.futureSight || remote.futureSight,
+            wasPerfect = mistakes == 0 && hints == 0 && !local.futureSight && !remote.futureSight,
             originalGrid = bestScoring.originalGrid ?: local.originalGrid ?: remote.originalGrid,
             completedGrid = bestScoring.completedGrid ?: local.completedGrid ?: remote.completedGrid
         )

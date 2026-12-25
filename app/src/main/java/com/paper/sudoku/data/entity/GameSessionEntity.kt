@@ -98,5 +98,6 @@ data class CompletedGameEntity(
     /** The difficulty multiplier applied at completion (1.0 for legacy pre-multiplier rows). */
     val difficultyMultiplier: Double = 1.0,
     /** The final difficulty-adjusted score (base × multiplier). 0 for legacy rows. */
-    val finalScore: Int = 0
+    val finalScore: Int = 0,
+    @ColumnInfo(defaultValue = "0") val futureSight: Boolean = false
 )

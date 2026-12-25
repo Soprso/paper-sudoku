@@ -25,7 +25,7 @@ data class BoardDocument(val key: String, val updatedAt: Long, val payload: Stri
     fun result() = BoardResult(
         difficulty, elapsed, previous,
         if (status == GameStatus.COMPLETED) LocalDate.parse(data.getString("day")) else null,
-        game.getInt("score"), game.getInt("mistakes"), game.getInt("hints")
+        game.getInt("score"), game.getInt("mistakes"), game.getInt("hints"), data.optBoolean("futureSight")
     )
 
     fun toMap() = mapOf("key" to key, "updatedAt" to updatedAt, "payload" to payload, "schemaVersion" to 1)

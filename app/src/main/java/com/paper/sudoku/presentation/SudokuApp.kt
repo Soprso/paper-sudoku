@@ -46,6 +46,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,6 +63,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.paper.sudoku.domain.retention.StartupPopup
+import com.paper.sudoku.domain.retention.startupPopup
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -118,11 +124,25 @@ fun SudokuApp(
     onNotificationRouteConsumed: () -> Unit = {}
 ) {
     val deletion by app.deletion.state.collectAsStateWithLifecycle()
+    var returnToSettings by rememberSaveable { mutableStateOf(false) }
+    if (deletion == DeletionState.FAILED) {
+        AccountScreen(app, owner = app.deletion.failedOwner, deletion = deletion, back = {
+            returnToSettings = true
+            app.deletion.dismiss()
+        })
+        return
+    }
     if (deletion != DeletionState.IDLE) {
         AccountScreen(app, deletion = deletion)
         return
     }
     val navController = rememberNavController()
+    LaunchedEffect(returnToSettings) {
+        if (returnToSettings) {
+            navController.navigate(Routes.SETTINGS) { launchSingleTop = true }
+            returnToSettings = false
+        }
+    }
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val colors = LocalSudokuColors.current
@@ -140,9 +160,10 @@ fun SudokuApp(
             }
         }.isSuccess
     }
-    val settings by app.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = AppSettings())
-    var showNotificationIntro by remember { mutableStateOf(false) }
-    var permissionRequestStarted by remember { mutableStateOf(false) }
+    val loadedSettings by app.settingsRepository.settings.collectAsStateWithLifecycle(initialValue = null)
+    val settings = loadedSettings ?: AppSettings()
+    var introHandled by rememberSaveable(account?.uid) { mutableStateOf(false) }
+    var permissionRequestStarted by rememberSaveable { mutableStateOf(false) }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -155,30 +176,6 @@ fun SudokuApp(
                 app.settingsRepository.setRemindersEnabled(false)
                 app.reminderScheduler.cancel("onboarding permission denied")
             }
-        }
-    }
-    LaunchedEffect(settings.notificationOnboardingCompleted, settings.remindersPreferenceSet) {
-        if (Build.VERSION.SDK_INT < 33) {
-            if (!settings.notificationOnboardingCompleted) {
-                app.settingsRepository.completeNotificationOnboarding()
-            }
-            return@LaunchedEffect
-        }
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS
-        ) == PackageManager.PERMISSION_GRANTED
-        if (settings.notificationPermissionAsked && !settings.notificationOnboardingCompleted) {
-            app.settingsRepository.completeNotificationOnboarding()
-        } else if (granted && !settings.notificationOnboardingCompleted) {
-            app.settingsRepository.completeNotificationOnboarding()
-        } else if (NotificationOnboarding.shouldShow(
-                supportsRuntimePermission = true,
-                permissionGranted = granted,
-                settings = settings
-            )
-        ) {
-            showNotificationIntro = true
         }
     }
     val showBottomBar = currentRoute == Routes.HOME ||
@@ -231,6 +228,7 @@ fun SudokuApp(
     var launchVisible by remember(showLaunchAnimation) {
         mutableStateOf(showLaunchAnimation)
     }
+    var launchExited by remember(showLaunchAnimation) { mutableStateOf(!showLaunchAnimation) }
     var homeReady by remember(showLaunchAnimation) {
         mutableStateOf(!showLaunchAnimation)
     }
@@ -289,6 +287,63 @@ fun SudokuApp(
                         allowAutoRefresh = state.dbError == null,
                         onResume = { viewModel.refresh() }
                     )
+                    val lifecycle by it.lifecycle.currentStateAsState()
+                    val ready = launchExited && !state.isLoading && state.dbError == null &&
+                        loadedSettings != null && notificationRoute.isNullOrBlank() &&
+                        backStackEntry == it && lifecycle == Lifecycle.State.RESUMED
+                    var interactive by remember { mutableStateOf(false) }
+                    LaunchedEffect(ready) {
+                        interactive = false
+                        if (ready) androidx.compose.runtime.withFrameNanos { interactive = true }
+                    }
+                    val granted = Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(
+                        context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                    LaunchedEffect(ready, granted, settings.notificationPermissionAsked, settings.notificationOnboardingCompleted) {
+                        if (ready && !settings.notificationOnboardingCompleted &&
+                            (granted || settings.notificationPermissionAsked)) {
+                            app.settingsRepository.completeNotificationOnboarding()
+                        }
+                    }
+                    val popup = startupPopup(ready && interactive, permissionRequestStarted,
+                        !introHandled && NotificationOnboarding.shouldShow(Build.VERSION.SDK_INT >= 33, granted, settings),
+                        state.showDailyPrompt && state.daily != null)
+                    LaunchedEffect(popup, state.date) {
+                        if (popup == StartupPopup.DAILY) viewModel.dailyPromptPresented(state.date)
+                    }
+                    if (popup == StartupPopup.NOTIFICATION) {
+                        NotificationIntroduction(
+                            onEnable = {
+                                introHandled = true
+                                permissionRequestStarted = true
+                                app.applicationScope.launch {
+                                    app.settingsRepository.completeNotificationOnboarding()
+                                }
+                                if (Build.VERSION.SDK_INT >= 33) {
+                                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    app.applicationScope.launch {
+                                        if (app.reminderNotificationManager.status() ==
+                                            com.paper.sudoku.data.retention.ReminderNotificationStatus.AVAILABLE
+                                        ) {
+                                            app.settingsRepository.setRemindersEnabled(true)
+                                            app.reminderScheduler.reschedule("onboarding enabled")
+                                        } else {
+                                            app.settingsRepository.setRemindersEnabled(false)
+                                        }
+                                        permissionRequestStarted = false
+                                    }
+                                }
+                            },
+                            onLater = {
+                                introHandled = true
+                                app.applicationScope.launch {
+                                    app.settingsRepository.completeNotificationOnboarding()
+                                    app.settingsRepository.setRemindersEnabled(false)
+                                    app.reminderScheduler.cancel("onboarding declined")
+                                }
+                            }
+                        )
+                    }
                     HomeScreen(
                         onPractice = { navController.navigate(Routes.PRACTICE) { launchSingleTop = true } },
                         hexHistory = hexHistory,
@@ -317,7 +372,7 @@ fun SudokuApp(
                         },
                         onPlayMini = { navController.navigate(Routes.MINI) { launchSingleTop = true } },
                         modifier = Modifier.padding(innerPadding),
-                        state = state,
+                        state = state.copy(showDailyPrompt = popup == StartupPopup.DAILY),
                         settings = settings,
                         onPlayDaily = {
                             viewModel.dismissDailyPrompt()
@@ -428,28 +483,47 @@ fun SudokuApp(
 
                 for (route in listOf(Routes.DELETE_ACCOUNT, Routes.RESTORE_VAULT)) {
                     composable(route) {
-                        val owner = remember { account?.uid }
-                        if (owner == null || owner != account?.uid) {
+                        val owner by app.accountOwner.collectAsState()
+                        if (owner == null) {
                             LaunchedEffect(Unit) { navController.popBackStack() }
                         } else AccountScreen(app, owner = owner, restore = route == Routes.RESTORE_VAULT,
                             back = { navController.popBackStack() })
                     }
                 }
                 composable(Routes.SETTINGS) {
+                    // Read auth at the destination, rather than relying on a
+                    // value captured by a restored NavHost entry. Profile and
+                    // Settings observe the same application repository across
+                    // login, logout and account switching.
+                    // This destination can be restored while its lifecycle is
+                    // below RESUMED. A plain StateFlow collection plus a keyed
+                    // subtree prevents a stale signed-out snapshot from being
+                    // retained after login/account switching.
+                    val settingsOwner by app.accountOwner.collectAsState()
+                    LaunchedEffect(settingsOwner) {
+                        if (BuildConfig.DEBUG) {
+                            android.util.Log.i(
+                                "PaperAuthState",
+                                "settingsOwnerPresent=${settingsOwner != null}"
+                            )
+                        }
+                    }
                     val viewModel: SettingsViewModel = viewModel(factory = SettingsViewModel.factory(app))
                     val openedFromGame =
                         navController.previousBackStackEntry?.destination?.route == Routes.GAME_PATTERN
-                    SettingsScreen(
-                        signedIn = account != null,
-                        modifier = Modifier.padding(innerPadding),
-                        viewModel = viewModel,
-                        onBackToGame = if (openedFromGame) {
-                            { navController.popBackStack() }
-                        } else {
-                            null
-                        },
-                        navController = navController
-                    )
+                    key(settingsOwner) {
+                        SettingsScreen(
+                            signedIn = settingsOwner != null,
+                            modifier = Modifier.padding(innerPadding),
+                            viewModel = viewModel,
+                            onBackToGame = if (openedFromGame) {
+                                { navController.popBackStack() }
+                            } else {
+                                null
+                            },
+                            navController = navController
+                        )
+                    }
                 }
 
                 composable(Routes.PENCIL_ITEMS) {
@@ -622,6 +696,7 @@ fun SudokuApp(
                                 savedStateHandle = savedStateHandle,
                                 applicationScope = app.applicationScope,
                                 inventory = app.pencils,
+                                sight = app.sight,
                                  onCloudSyncRequested = { force ->
                                      app.cloudSync.requestSync(force = force)
                                  },
@@ -675,42 +750,9 @@ fun SudokuApp(
         PaperLaunchScreen(
             visible = launchVisible,
             appReady = homeReady,
-            onDismiss = { launchVisible = false }
+            onDismiss = { launchVisible = false },
+            onExited = { launchExited = true }
         )
-        if (showNotificationIntro && !permissionRequestStarted && currentRoute != Routes.PRACTICE) {
-            NotificationIntroduction(
-                onEnable = {
-                    showNotificationIntro = false
-                    permissionRequestStarted = true
-                    coroutineScope.launch {
-                        app.settingsRepository.completeNotificationOnboarding()
-                    }
-                    if (Build.VERSION.SDK_INT >= 33) {
-                        permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    } else {
-                        coroutineScope.launch {
-                            if (app.reminderNotificationManager.status() ==
-                                com.paper.sudoku.data.retention.ReminderNotificationStatus.AVAILABLE
-                            ) {
-                                app.settingsRepository.setRemindersEnabled(true)
-                                app.reminderScheduler.reschedule("onboarding enabled")
-                            } else {
-                                app.settingsRepository.setRemindersEnabled(false)
-                            }
-                            permissionRequestStarted = false
-                        }
-                    }
-                },
-                onLater = {
-                    showNotificationIntro = false
-                    coroutineScope.launch {
-                        app.settingsRepository.completeNotificationOnboarding()
-                        app.settingsRepository.setRemindersEnabled(false)
-                        app.reminderScheduler.cancel("onboarding declined")
-                    }
-                }
-            )
-        }
         if (showGlobalSignInPrompt) {
             GlobalSignInPrompt(
                 signingIn = globalSignInInProgress,

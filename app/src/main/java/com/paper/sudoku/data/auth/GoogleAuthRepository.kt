@@ -70,15 +70,23 @@ class GoogleAuthRepository(
         checkNotNull(verifiedToken(uid, refresh).token)
 
     suspend fun reauthenticate(context: Context, uid: String) {
-        val user = checkNotNull(auth.currentUser).also { check(it.uid == uid) }
-        val request = googleIdRequest(checkNotNull(webClientId(context)), authorizedOnly = false)
-        val credential = CredentialManager.create(context).getCredential(context, request).credential
-        check(credential is CustomCredential &&
-            credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL)
-        val google = GoogleIdTokenCredential.createFrom(credential.data)
-        check(auth.currentUser?.uid == uid)
-        user.reauthenticate(GoogleAuthProvider.getCredential(google.idToken, null)).awaitResult()
-        ensureAuthenticated(uid, refresh = true)
+        val user = verifiedStep(VerificationStage.IDENTITY) {
+            checkNotNull(auth.currentUser).also { if (it.uid != uid) throw StaleSyncException(uid) }
+        }
+        val credential = verifiedStep(VerificationStage.GOOGLE_PICKER) {
+            val request = googleIdRequest(checkNotNull(webClientId(context)), authorizedOnly = false)
+            CredentialManager.create(context).getCredential(context, request).credential
+        }
+        val google = verifiedStep(VerificationStage.GOOGLE_TOKEN) {
+            check(credential is CustomCredential &&
+                credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL)
+            GoogleIdTokenCredential.createFrom(credential.data)
+        }
+        verifiedStep(VerificationStage.FIREBASE_REAUTH) {
+            if (auth.currentUser?.uid != uid) throw StaleSyncException(uid)
+            user.reauthenticate(GoogleAuthProvider.getCredential(google.idToken, null)).awaitResult()
+        }
+        verifiedStep(VerificationStage.FORCED_TOKEN) { ensureAuthenticated(uid, refresh = true) }
     }
 
     internal suspend fun signOutDeleted(context: Context, uid: String) {

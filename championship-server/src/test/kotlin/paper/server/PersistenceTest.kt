@@ -30,6 +30,38 @@ class PersistenceTest {
         assertEquals(1, db.read(event(id))!!.data.roster().size)
     }
 
+    @Test fun concurrentRegistrationStopsAtCapacityAndDuplicateKeepsOneSeat() = with(Fixture()) {
+        db.docs[event(id)] = db.docs.getValue(event(id)).let {
+            it.copy(data = it.data + ("capacity" to 2L))
+        }
+        (0 until 8).forEach { db.join("entrant$it") }
+        clock.time = week.opens
+        val executor = Executors.newFixedThreadPool(8)
+        val errors = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val results = try {
+            executor.invokeAll((0 until 8).map { index -> Callable {
+                runCatching {
+                    player("entrant$index").register("Asia/Kolkata", paper.version)
+                    true
+                }.onFailure {
+                    errors += it.stackTrace.take(5).joinToString(" <- ") {
+                        "${it.className.substringAfterLast('.')}:${it.lineNumber}"
+                    }
+                }.getOrDefault(false)
+            } }).map { it.get() }
+        } finally {
+            executor.shutdownNow()
+        }
+        assertEquals("errors=$errors", 2, results.count { it })
+        assertEquals(2, db.read(event(id))!!.data.roster().size)
+        assertEquals(true, events.status(id, clock.time)["soldOut"])
+        val winner = db.read(event(id))!!.data.roster().first()
+        reject("ALREADY_ENTERED") {
+            player(winner).register("Asia/Kolkata", paper.version)
+        }
+        assertNotNull(player(winner).me())
+    }
+
     @Test fun voidSurvivesReconciliationAndCannotBeUsedToUndoPublication() = with(Fixture()) {
         clock.time = week.opens
         finish("alice")

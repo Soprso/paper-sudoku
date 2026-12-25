@@ -213,6 +213,7 @@ class SudokuApplication : Application() {
             .map { it?.uid }
             .stateIn(applicationScope, SharingStarted.Eagerly, authRepository.currentAccount.value?.uid)
     }
+    internal val sight by lazy { com.paper.sudoku.data.repository.sightInventory(this) }
     val pencils by lazy {
         val account = authRepository.currentAccount
         val owner = account.map { it?.uid }.stateIn(applicationScope, SharingStarted.Eagerly, account.value?.uid)

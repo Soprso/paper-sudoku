@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.paper.sudoku.SudokuApplication
 import com.paper.sudoku.data.auth.DeletionState
+import com.paper.sudoku.data.auth.VerificationFailure
 import com.paper.sudoku.presentation.components.*
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.presentation.theme.PaperTypography
@@ -34,7 +35,8 @@ internal fun AccountScreen(
     val scope = rememberCoroutineScope()
     var accepted by remember(owner) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val retry = deletion == DeletionState.FAILED
+    var error by remember(owner, retry) { mutableStateOf(if (retry) app.deletion.guidance else null) }
     var restored by remember { mutableStateOf(false) }
     val currentAccount by app.authRepository.currentAccount.collectAsStateWithLifecycle()
     LaunchedEffect(deletion) {
@@ -44,7 +46,7 @@ internal fun AccountScreen(
         }
     }
     BackHandler(enabled = busy || deletion != DeletionState.IDLE) {
-        if (!busy) app.deletion.dismiss()
+        if (!busy) { if (retry) back() else app.deletion.dismiss() }
     }
     Box(Modifier.fillMaxSize().paperTexture(colors).safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
@@ -54,17 +56,21 @@ internal fun AccountScreen(
                 restore -> "Restore Challenge Vault"
                 else -> "Delete Account"
             }, style = PaperTypography.headlineLarge, color = colors.ink)
-            if (deletion != DeletionState.IDLE) {
+            if (retry && (owner == null || currentAccount?.uid != owner)) {
+                Text("Your sign-in changed. Check your account before trying again.")
+                QuietActionButton("Return to Settings", back)
+                return@Column
+            }
+            if (deletion != DeletionState.IDLE && !retry) {
                 Text(when (deletion) {
                     DeletionState.CHECKING -> "Checking your deletion request…"
                     DeletionState.PENDING -> "Deletion is in progress. You can close the app and check back later."
                     DeletionState.RETRY -> "Deletion isn’t confirmed yet. Check your connection and retry to finish cleanup."
-                    DeletionState.FAILED -> "We couldn’t confirm the request. Return to Settings to verify your account and try again."
                     else -> "Your account and its progress have been removed. Your guest puzzles are still here."
                 }, style = PaperTypography.bodyLarge, color = colors.ink)
                 when (deletion) {
                     DeletionState.RETRY -> PrimaryActionButton("Retry", app.deletion::resume)
-                    DeletionState.DONE, DeletionState.FAILED -> PrimaryActionButton("Back to Home", app.deletion::dismiss)
+                    DeletionState.DONE -> PrimaryActionButton("Back to Home", app.deletion::dismiss)
                     else -> CircularProgressIndicator(color = colors.accent)
                 }
                 if (deletion == DeletionState.PENDING ||
@@ -134,17 +140,17 @@ internal fun AccountScreen(
                                 } else app.deletion.submit(uid)
                             } catch (e: CancellationException) {
                                 throw e
-                            } catch (_: Exception) {
+                            } catch (e: Exception) {
                                 error = if (restore) "Couldn’t verify ownership. Retry with the original accounts or contact Shadow Studio Labs for manual review with your Play order ID."
-                                    else "Google verification didn’t complete. Please retry with the same account."
+                                    else (e as? VerificationFailure)?.guidance ?: "Check your signed-in account and retry verification."
                             } finally { busy = false }
                         }
                     }
                 ) {
-                    Text(if (restore) "Verify and Restore" else "Delete My Account", style = PaperTypography.labelLarge)
+                    Text(if (restore) "Verify and Restore" else if (error != null) "Retry verification and delete" else "Delete My Account", style = PaperTypography.labelLarge)
                 }
             }
-            QuietActionButton(if (restore) "Back to Settings" else "Keep My Account",
+            QuietActionButton(if (restore) "Back to Settings" else "Cancel and return to Settings",
                 back, Modifier.fillMaxWidth(), enabled = !busy)
         }
     }

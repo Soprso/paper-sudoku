@@ -224,7 +224,10 @@ class ChampionshipTest {
             paper.enroll("a", "id", "-12:00", week.opens.minusSeconds(1), paper.version, "Fox")
         }
         val store = Store()
-        val end = week.closeIn(ZoneId.of("America/Los_Angeles"))
+        // Paper defaults every participant deadline to the event's authoritative
+        // Saturday close. A per-zone deadline is only used when explicitly
+        // supplied to Paper.verify; this test must use the paper under test.
+        val end = paper.deadline("America/Los_Angeles")
         val service = ChampionshipService(store, clock(end.minusSeconds(30)))
         assertEquals(end, service.start("a", paper, easy).deadline)
         store.registrations["a"] = paper.enroll("a", "public-a", "Pacific/Honolulu",

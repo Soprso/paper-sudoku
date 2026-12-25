@@ -82,6 +82,12 @@ class ProfileViewModel(
         }
         viewModelScope.launch {
             authRepository.currentAccount.collect { account ->
+                if (com.paper.sudoku.BuildConfig.DEBUG) {
+                    android.util.Log.i(
+                        "PaperAuthState",
+                        "profileAccountPresent=${account != null}"
+                    )
+                }
                 _state.update {
                     if (it.account?.uid == account?.uid) it.copy(account = account)
                     else it.copy(account = account, overview = null, stats = null, achievements = null, isLoading = true)
