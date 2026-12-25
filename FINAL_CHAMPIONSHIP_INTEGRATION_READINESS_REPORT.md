@@ -1,5 +1,52 @@
 # Championship integration — production readiness
 
+## December 26 IST — cancellations complete; awaiting deployment approval
+
+Both approved production events were voided separately via the original
+`Events.voidUnpublished` using a temporary local launcher. Verified the
+Firebase operator identity, production project and transaction permissions.
+The launcher passed short-lived credentials in memory, checked the empty
+roster inside each transaction and was removed after independent REST reads.
+
+| Event | Verified audit incident | Firestore commit (UTC) |
+|---|---|---|
+| 2026-12-19 | PS-PRELAUNCH-20261219 | 2026-12-25T18:40:53.386353Z |
+| 2026-12-26 | PS-PRELAUNCH-20261226 | 2026-12-25T18:42:51.585400Z |
+
+Fresh pre/post checks found zero participation, obligations, awards or seals.
+Each root has `void=true`, no `pending` field and the expected new `audit/void`.
+All other fields and original child update times matched. Existing archives
+prevent recreation and the roots are excluded from reconciliation and history.
+No deployment, activation or settings change. Earlier pending-void notes
+below are historical. Next: approved fast-forward of master from `a0b10fa`
+with Render On Commit, deletion on, Saturday off, new capacity default 50.
+
+## Confirmed production baseline — December 25, 2026
+
+Operator evidence supersedes the open Render questions below. The existing
+Free Docker service `paper-sudoku-production` runs `Soprso/paper-sudoku`
+`master` at `a0b10fa`, root context `.`, `championship-server/Dockerfile`,
+no command override or linked groups. **Auto-Deploy is On Commit: a master
+push is a deployment trigger.** Keep master untouched until consolidated approval;
+do not launch a duplicate manual deploy. Do not sync the Blueprint.
+
+Startup at 11:07:38 IST and prior entries confirm `project=sudoku-5469d
+purchaseKey=true publisher=true deletion=true saturday=false`. Both credential
+files are configured. Publisher construction confirms credential loading, not
+a successful Play lookup. Preserve all dashboard settings, mounts and keys.
+The missing limit is fine: integrated `Settings` defaults to 50 and new events
+store that value. No retrofit or Render edit. The live SHA confirms the deferred
+relay gap is pre-existing; SSV and reversal modules are unchanged.
+
+The local backend `installDist` succeeded offline. The reviewed `void-unpublished`
+entrypoint requires a production service-account JSON via `ServiceAccountCredentials`;
+the authorized Firebase CLI operator session is not that credential. No matching
+local file found. Render Shell is not required. Obtain an existing authorized
+local credential path or separate authorization for a one-shot local operator
+launcher using the same `Events.voidUnpublished` transaction. Never export a
+Render key into chat or mint a key for this task. Both cancellations remain
+pending; refresh event checks immediately before each approved transaction.
+
 ## Release execution handoff
 
 The operator accepts the existing Play reversal limitation for this release
