@@ -12,7 +12,7 @@
 | Local source before checkpoint | `fb8030ee40a7130d3dd560dd6019f17aee1f8664` |
 | Remote master verified | `a0b10fadff10ab6cf3bf9f8c7f6fe0d6a80f2366` |
 | Local checkpoint | `372b3c8d80e64d80f6988966391e1a196a82392f` |
-| Merge commit | recorded below after commit |
+| Merge commit | `bb965faa9425c03c24bf24ca262e03279e00417b` |
 
 Recovery snapshot verification passed at:
 
@@ -141,8 +141,12 @@ the outstanding production checks above.
 
 ## Final state and next phase
 
-After the merge commit is created, the working tree must be clean and the
-merge SHA will be recorded in this section.
+The merge commit was created with both parents:
+
+- Local checkpoint: `372b3c8d80e64d80f6988966391e1a196a82392f`
+- Remote master: `a0b10fadff10ab6cf3bf9f8c7f6fe0d6a80f2366`
+
+The working tree was clean after the merge commit.
 
 No remote push, production deployment, activation, Firebase write, IAM/rules/
 index change, APK build or AAB build was performed.
