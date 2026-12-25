@@ -1,5 +1,23 @@
 # Championship integration — production readiness
 
+## Release execution handoff
+
+The operator accepts the existing Play reversal limitation for this release
+**provided live behavior is preserved**. No relay implementation is planned.
+The December voids are approved, not executed. Keep Saturday off, deletion
+on and limit 50. January 9 requires separate activation approval.
+
+Remote master `a0b10fadff10ab6cf3bf9f8c7f6fe0d6a80f2366` is already an
+ancestor of the clean integration branch. GitHub confirms push access but
+provides no Render deployment SHA. Production health and readiness returned
+200/API 1. Obtain existing service deployment, environment, startup and
+callback evidence before assuming parity. The Firebase CLI operator passed
+project permission checks for database get and entity get/list/create/update;
+this does not establish the Render principal's access. The supported standalone
+CLI requires a matching Admin service-account credential, not the CLI user
+session. No local production Admin file found. Verify a protected execution
+host before the just-in-time event checks and separate voids below.
+
 ## Final blocker investigation · 2026-12-25
 
 **HOLD: no production writes, deployment or activation.** The operator approved
