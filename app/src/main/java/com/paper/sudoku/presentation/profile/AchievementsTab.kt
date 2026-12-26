@@ -1,5 +1,8 @@
 package com.paper.sudoku.presentation.profile
 
+import com.paper.sudoku.presentation.components.LocalUpdates
+import com.paper.sudoku.presentation.components.readOnView
+import com.paper.sudoku.presentation.components.UpdateDot
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
@@ -339,12 +342,13 @@ internal fun RankJourney(rank: RankProgress, solved: Int, best: Int?) {
     val c = LocalSudokuColors.current
     var expanded by rememberSaveable { mutableStateOf(false) }
     Panel {
-        Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.heightIn(min = 48.dp),
+        Row(Modifier.fillMaxWidth().readOnView("rank").clickable { expanded = !expanded }.heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Caption("Personal rank  ·  ${rank.rank.ordinal + 1} of ${PlayerRank.entries.size}")
                 Heading(rank.rank.title)
             }
+            UpdateDot(LocalUpdates.current.unread("rank"), "Rank promotion")
             Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                 if (expanded) "Hide thresholds" else "Show rank thresholds", tint = c.accent)
         }
@@ -407,13 +411,15 @@ internal fun BadgeGallery(state: AchievementUiState?, category: AchievementCateg
         val earned = all.count { it.unlocked }
         Metric("Collection", "$earned / ${all.size} earned")
         Track(earned.toFloat() / all.size, c.correct)
+        val updates = LocalUpdates.current
         Selector(AchievementCategory.entries.map { group ->
             val items = all.filter { it.definition.category == group }
             "${group.title}  ·  ${items.count { it.unlocked }}/${items.size}"
-        }, category.ordinal) { select(AchievementCategory.entries[it]) }
+        }, category.ordinal, AchievementCategory.entries.filter { updates.unread("award:${it.name}") }
+            .map { it.ordinal }.toSet()) { select(AchievementCategory.entries[it]) }
         Crossfade(category, animationSpec = tween(180), label = "Badge category") { group ->
             val badges = all.filter { it.definition.category == group }
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
+            BoxWithConstraints(Modifier.fillMaxWidth().readOnView("award:${group.name}")) {
                 val columns = profileGridColumns(maxWidth, 92.dp * LocalDensity.current.fontScale, 3)
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     badges.chunked(columns).forEach { row ->

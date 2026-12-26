@@ -48,14 +48,15 @@ class AchievementsRepository(
     }
 
     suspend fun evaluate(today: LocalDate = LocalDate.now(), notify: Boolean = true,
-                         expectedOwner: String? = null, refreshCredits: Boolean = false): AchievementUiState =
+                         expectedOwner: String? = null, refreshCredits: Boolean = expectedOwner != null,
+                         scoreAdded: Int = 0): AchievementUiState =
         evaluationMutex.withLock {
             partitionState.awaitReady()
             val owner = partitionState.current
             check(expectedOwner == null || expectedOwner == owner)
             val gameplay = statisticsRepository.overview(today)
             val overview = gameplay.copy(totalScore = displayedLifetime(gameplay.totalScore.toLong(),
-                credits(owner, refreshCredits || expectedOwner != null)))
+                credits(owner, refreshCredits)))
             val games = completedDao.getAllForOwner(owner)
             check(partitionState.current == owner)
             val snapshot = buildSnapshot(overview, games)
@@ -65,7 +66,9 @@ class AchievementsRepository(
                 .map { it.definition.id }
                 .toSet()
 
-            val (unlockedNow, pendingIds) = settingsRepository.recordAchievements(owner, conditionUnlocked, notify)
+            val (unlockedNow, pendingIds) = settingsRepository.recordAchievements(owner, conditionUnlocked, notify,
+                RankProgress.from(overview.totalScore).rank.ordinal,
+                RankProgress.from(overview.totalScore - scoreAdded).rank.ordinal)
             check(partitionState.current == owner)
             val achievements = AchievementEvaluator.evaluate(snapshot, unlockedNow)
 

@@ -1,5 +1,8 @@
 package com.paper.sudoku.presentation.profile
 
+import com.paper.sudoku.presentation.components.LocalUpdates
+import com.paper.sudoku.presentation.components.readOnView
+import com.paper.sudoku.presentation.components.UpdateDot
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -65,7 +68,7 @@ internal fun Track(fraction: Float, tint: Color = LocalSudokuColors.current.acce
 }
 
 @Composable
-internal fun Selector(labels: List<String>, index: Int, select: (Int) -> Unit) {
+internal fun Selector(labels: List<String>, index: Int, unread: Set<Int> = emptySet(), select: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val c = LocalSudokuColors.current
     Box {
@@ -73,11 +76,13 @@ internal fun Selector(labels: List<String>, index: Int, select: (Int) -> Unit) {
             .clickable(role = Role.Button) { open = true }.heightIn(min = 48.dp).padding(12.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(labels[index], Modifier.weight(1f), style = PaperTypography.titleMedium, color = c.ink)
+            UpdateDot(unread.isNotEmpty(), "Updates in menu")
             Icon(Icons.Outlined.ExpandMore, "Choose", tint = c.accent)
         }
         DropdownMenu(open, { open = false }, shape = panelShape) {
             labels.forEachIndexed { i, title ->
                 DropdownMenuItem(text = { Text(title, color = if (i == index) c.accent else c.ink) },
+                    trailingIcon = { UpdateDot(i in unread, title) },
                     onClick = { select(i); open = false })
             }
         }
@@ -85,11 +90,11 @@ internal fun Selector(labels: List<String>, index: Int, select: (Int) -> Unit) {
 }
 
 @Composable
-internal fun Segments(labels: List<String>, index: Int, select: (Int) -> Unit) {
+internal fun Segments(labels: List<String>, index: Int, unread: Set<Int> = emptySet(), select: (Int) -> Unit) {
     val c = LocalSudokuColors.current
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         if (maxWidth < (88 * labels.size).dp * LocalDensity.current.fontScale) {
-            Selector(labels, index, select)
+            Selector(labels, index, unread, select)
         } else {
             Row(Modifier.fillMaxWidth().background(c.paperElevated, panelShape).border(1.dp, c.border, panelShape)
                 .padding(4.dp).height(IntrinsicSize.Min)) {
@@ -98,6 +103,7 @@ internal fun Segments(labels: List<String>, index: Int, select: (Int) -> Unit) {
                         .background(if (index == i) c.accent else Color.Transparent)
                         .selectable(index == i, role = Role.Tab) { select(i) }.heightIn(min = 48.dp),
                         contentAlignment = Alignment.Center) {
+                        UpdateDot(i in unread, title, Modifier.align(Alignment.TopEnd).padding(4.dp))
                         Text(title, color = if (index == i) c.onAccent else c.ink,
                             textAlign = TextAlign.Center, style = PaperTypography.labelLarge)
                     }
@@ -116,7 +122,12 @@ internal fun Dashboard(overview: StatisticsOverview, stats: ProfileStatistics, h
     RankJourney(achievements?.rank ?: RankProgress.from(overview.totalScore),
         overview.totalCompleted + stats.mini.completed + stats.hex.completed,
         overview.highestSingleScore.takeIf { overview.totalCompleted > 0 })
-    Segments(listOf("Activity", "Games", "Awards"), section) { section = it }
+    val updates = LocalUpdates.current
+    Segments(listOf("Activity", "Games", "Awards"), section, buildSet {
+        if (updates.unread("daily")) add(0)
+        if (updates.any("game:")) add(1)
+        if (updates.any("award:") || updates.unread("medal")) add(2)
+    }) { section = it }
     val medals = rememberMedals(owner, section == 2)
     val state = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     Crossfade(section, animationSpec = tween(180), label = "Profile section") { page ->

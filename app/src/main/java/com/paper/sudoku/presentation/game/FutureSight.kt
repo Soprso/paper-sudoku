@@ -34,6 +34,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.paper.sudoku.data.repository.SightReveal
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.presentation.theme.PaperTypography
@@ -63,7 +64,9 @@ internal fun sightAction(vm: GameViewModel, state: GameUiState, uid: String?, on
     var confirm by remember(uid, state.boardLoadId) { mutableStateOf(false) }
     var reveal by remember(host, uid, state.boardLoadId) { mutableStateOf<SightReveal?>(null) }
     var failed by remember(uid) { mutableStateOf(false) }
-    val balance = remember(uid, reveal, confirm) { uid?.let(vm::sightBalance) }
+    val wallet by vm.sightBalances.collectAsStateWithLifecycle()
+    val current = wallet?.takeIf { it.uid == uid }
+    val balance = current?.count
     DisposableEffect(host, lifecycle, uid, state.boardLoadId) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
@@ -80,12 +83,16 @@ internal fun sightAction(vm: GameViewModel, state: GameUiState, uid: String?, on
         fun close() { confirm = false; failed = false }
         AlertDialog(shape = PaperDialogShape, onDismissRequest = ::close, title = { Text("Future Sight") },
             text = { Text(when {
-                failed -> "Unable to start. Check your account and try again."
-                !canSpend -> "No Future Sight uses available."
+                failed -> "The reveal was interrupted. Check your balance before trying again. An authorized use may already have been counted."
+                current == null -> "Checking your Future Sight balance…"
+                balance == null -> "Your balance is unavailable. Check your connection and retry."
+                !canSpend -> "You’ve used all your Future Sight credits. You can keep solving as usual."
                 else -> "Reveal the entire solution for 3 seconds? This uses 1 of $balance credits and counts as assistance. The timer keeps running."
             }) },
             confirmButton = {
-                if (canSpend) TextButton(shape = SmallActionShape, onClick = {
+                if (current != null && balance == null && uid != null) {
+                    TextButton(shape = SmallActionShape, onClick = { vm.refreshSight(uid); close() }) { Text("Retry") }
+                } else if (canSpend) TextButton(shape = SmallActionShape, onClick = {
                     if (confirm && reveal == null && uid != null && lifecycle.currentState == Lifecycle.State.RESUMED) {
                         confirm = false
                         reveal = if (host != null) vm.prepareSight(uid) else null
@@ -102,8 +109,9 @@ internal fun sightAction(vm: GameViewModel, state: GameUiState, uid: String?, on
             failed = error
         }
     }
-    return SightAction(balance?.toString() ?: "🔒") {
-        if (uid == null) login() else if (reveal == null && !failed) confirm = true
+    val viewed = com.paper.sudoku.presentation.components.LocalViewed.current
+    return SightAction(if (uid == null) "🔒" else balance?.toString() ?: if (current == null) "…" else "—") {
+        if (uid == null) login() else if (reveal == null && !failed) { confirm = true; viewed("eye") }
     }
 }
 
@@ -139,10 +147,14 @@ internal fun SightDialog(host: Window, active: SightReveal, state: GameUiState, 
         val motion = remember { ValueAnimator.areAnimatorsEnabled() }
         val scan = remember(active) { Animatable(if (motion) 0f else 1f) }
         var started by remember(active) { mutableStateOf(false) }
+        var authorized by remember(active) { mutableStateOf(false) }
         LaunchedEffect(focused, active) {
             if (focused) {
                 started = true
                 if (motion) scan.animateTo(1f, tween(330))
+                if (!protection.isProtected() || lifecycle.currentState != Lifecycle.State.RESUMED ||
+                    !active.authorize()) return@LaunchedEffect done(true)
+                authorized = true
             } else if (started) {
                 active.finish()
                 done(false)
@@ -163,7 +175,7 @@ internal fun SightDialog(host: Window, active: SightReveal, state: GameUiState, 
             contentAlignment = Alignment.Center) {
             val side = minOf(maxWidth - 12.dp, maxHeight - 84.dp).coerceAtLeast(1.dp)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Future Sight  ·  ${((remaining.takeIf { it >= 0 } ?: 3000L) + 999) / 1000}s",
+                Text(if (!authorized) "Checking Future Sight…" else "Future Sight  ·  ${((remaining.takeIf { it >= 0 } ?: 3000L) + 999) / 1000}s",
                     style = PaperTypography.titleMedium, color = accent)
                 Spacer(Modifier.height(10.dp))
                 val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER } }
@@ -183,9 +195,8 @@ internal fun SightDialog(host: Window, active: SightReveal, state: GameUiState, 
                         drawLine(colors.lineThick, Offset(pos, 0f), Offset(pos, size.height), weight(g.boxWidth))
                         drawLine(colors.lineThick, Offset(0f, pos), Offset(size.width, pos), weight(g.boxHeight))
                     }
-                    // Scan only the player's own board. The first fully solved frame
-                    // below is the sole debit and starts the monotonic 3s deadline.
-                    if (scan.value < 1f) {
+                    // No solution pixels before the authenticated receipt.
+                    if (!authorized) {
                         for (i in g.indices) {
                             val value = state.cells[i].value
                             if (value == 0) continue

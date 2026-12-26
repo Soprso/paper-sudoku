@@ -430,6 +430,26 @@ class SettingsRepository(
         prefs[Keys.unlockedAchievements(owner)] ?: emptySet()
     }
 
+    internal val updates = partitioned { prefs, owner -> Updates(owner, prefs[updatesKey(owner)].orEmpty()) }
+        .distinctUntilChanged()
+
+    internal suspend fun updateLocal(owner: String, block: Updates.() -> Updates) {
+        dataStore.edit { prefs ->
+            if (!partitionState.retired(owner)) prefs.changeUpdates(owner, block)
+        }
+    }
+
+    internal suspend fun sightRequest(owner: String): String {
+        val key = updatesKey(owner)
+        val saved = dataStore.edit { prefs ->
+            check(!partitionState.retired(owner))
+            prefs.changeUpdates(owner) {
+                if (value("request") == null) put("request", java.util.UUID.randomUUID().toString(), false) else this
+            }
+        }
+        return checkNotNull(Updates(owner, saved[key].orEmpty()).value("request"))
+    }
+
     /** Unlock badges waiting to be shown once in the Profile notification. */
     val pendingAchievementNotifications: Flow<Set<String>> = partitioned { prefs, owner ->
         prefs[Keys.pendingAchievementNotifications(owner)] ?: emptySet()
@@ -672,7 +692,7 @@ class SettingsRepository(
 
     /** Compare and enqueue in one owner-bound transaction, including when a
      * remote unlock arrives while a local evaluation is running. */
-    internal suspend fun recordAchievements(owner: String, earned: Set<String>, notify: Boolean):
+    internal suspend fun recordAchievements(owner: String, earned: Set<String>, notify: Boolean, rank: Int? = null, before: Int? = null):
         Pair<Set<String>, Set<String>> {
         val saved = dataStore.edit { prefs ->
             if (partitionState.retired(owner)) return@edit
@@ -682,6 +702,14 @@ class SettingsRepository(
             if (notify && new.isNotEmpty() && prefs[Keys.achievementsInitialized(owner)] == true) {
                 val pending = Keys.pendingAchievementNotifications(owner)
                 prefs[pending] = prefs[pending].orEmpty() + new
+                prefs.changeUpdates(owner) {
+                    com.paper.sudoku.domain.achievements.AchievementCatalog.all.filter { it.id in new }
+                        .fold(this) { events, badge -> events.put("award:${badge.category.name}", badge.id) }
+                }
+            }
+            if (rank != null) prefs.changeUpdates(owner) {
+                val last = value("rank")?.toIntOrNull()
+                if (last == null || rank > last) put("rank", rank.toString(), notify && rank > (last ?: before ?: rank)) else this
             }
             prefs[Keys.achievementsInitialized(owner)] = true
         }
@@ -1179,7 +1207,7 @@ class SettingsRepository(
 
     private object Keys {
         fun accountKeys(u: String): List<Preferences.Key<*>> = listOf(
-            boardSkin(u), boardShape(u), boardWallpaper(u), boardSkinUnlocks(u), boardWallpaperUnlocks(u), cosmeticPending(u),
+            updatesKey(u), boardSkin(u), boardShape(u), boardWallpaper(u), boardSkinUnlocks(u), boardWallpaperUnlocks(u), cosmeticPending(u),
             sound(u), haptics(u), highlightMatching(u), highlightMistakes(u), conflictWarnings(u),
             autoRemoveNotes(u), mistakeLimit(u), themeMode(u), dailyPromptDate(u), interruptedSessions(u),
             playerName(u), playerAvatar(u), unlockedAchievements(u), challengeVaultPurchased(u),
@@ -1343,6 +1371,7 @@ class SettingsRepository(
          * - achievements are re-seeded from the imported completions.
          */
         val IMPORT_EXCLUDED_KEYS = setOf(
+            "local_updates",
             "board_skin", "board_shape", "board_wallpaper", "board_skin_unlocks", "board_wallpaper_unlocks", "cosmetic_pending",
             "google_uid",
             "google_display_name",

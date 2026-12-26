@@ -31,7 +31,7 @@ class FutureSightTest {
         assertEquals(StartupPopup.NONE, startupPopup(true, false, false, false))
     }
 
-    @Test fun oneFrameDeliveryAndInterruptions() {
+    @Test fun oneFrameDeliveryAndInterruptions() = kotlinx.coroutines.runBlocking {
         for (g in BoardGeometry.entries) {
             val digits = g.indices.map { (g.row(it) * g.boxWidth + g.row(it) / g.boxHeight + g.col(it)) % g.size + 1 }
             var count = 0
@@ -43,6 +43,9 @@ class FutureSightTest {
             val reveal = start()
             now += 5000
             assertEquals(0, count)
+            assertFalse(cancelled.authorize())
+            assertTrue(reveal.authorize())
+            assertFalse(reveal.authorize())
             repeat(10) { assertEquals(3000L, reveal.remaining { now }) }
             now += 2999
             assertEquals(1L, reveal.remaining { now })
@@ -50,6 +53,7 @@ class FutureSightTest {
             assertEquals(0L, reveal.remaining { now })
             assertEquals(1, count)
             val interrupted = start()
+            assertTrue(interrupted.authorize())
             interrupted.remaining { now }
             interrupted.finish()
             assertEquals(0L, interrupted.remaining { now })
@@ -58,28 +62,7 @@ class FutureSightTest {
         }
     }
 
-    @Test fun uidIsolationDurabilityAndReplay() {
-        var uid: String? = null
-        fun wallet() = SightFixture(files.root) { uid }
-        val id = UUID.randomUUID()
-        val a = wallet()
-        assertFalse(a.consume("one", "puzzle", id))
-        uid = "one"
-        val initial = a.balance("one")
-        assertTrue(a.consume("one", "puzzle", id))
-        val restored = wallet()
-        assertFalse(restored.consume("one", "puzzle", id))
-        assertEquals(initial - 1, restored.balance("one"))
-        assertTrue(restored.assisted("one", "puzzle"))
-        assertFalse(restored.assisted("one", "other"))
-        uid = "two"
-        assertEquals(initial, restored.balance("two"))
-        assertFalse(restored.consume("one", "puzzle", UUID.randomUUID()))
-        repeat(initial) { assertTrue(restored.consume("two", "puzzle", UUID.randomUUID())) }
-        assertFalse(restored.consume("two", "puzzle", UUID.randomUUID()))
-    }
-
-    @Test fun liveSessionRemainsEditableWithNotesMistakesAndUndo() {
+    @Test fun liveSessionRemainsEditableWithNotesMistakesAndUndo() = kotlinx.coroutines.runBlocking {
         for (g in BoardGeometry.entries) {
             val solution = if (g == BoardGeometry.CLASSIC) TestPuzzles.easyPuzzle.solution.values else
                 g.indices.map { (g.row(it) * g.boxWidth + g.row(it) / g.boxHeight + g.col(it)) % g.size + 1 }
@@ -93,6 +76,7 @@ class FutureSightTest {
             val before = game.snapshot()
             val reveal = checkNotNull(game.prepareReveal { true })
             assertEquals(solution, reveal.digits)
+            assertTrue(reveal.authorize())
             reveal.remaining { 0L }
             reveal.remaining { 3000L }
             assertEquals(before, game.snapshot())

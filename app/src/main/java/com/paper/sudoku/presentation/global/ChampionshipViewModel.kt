@@ -1,6 +1,9 @@
 package com.paper.sudoku.presentation.global
 
 import android.app.Application
+import com.paper.sudoku.data.retention.observeContest
+import com.paper.sudoku.data.retention.contestFailure
+import com.paper.sudoku.data.retention.observeAwards
 import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -150,7 +153,10 @@ internal class ChampionshipViewModel(app: Application) : AndroidViewModel(app) {
         task = viewModelScope.launch {
             try { action() }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { if (isActive) error = contestMessage(failure) }
+            catch (failure: Exception) {
+                getApplication<SudokuApplication>().contestFailure(failure)
+                if (isActive) error = contestMessage(failure)
+            }
             finally { if (isActive) busy = false }
         }
     }
@@ -188,6 +194,7 @@ internal class ChampionshipViewModel(app: Application) : AndroidViewModel(app) {
             alias = null
         }
         event = next
+        if (who != null) getApplication<SudokuApplication>().observeContest(who, next)
         if (next.phase == Phase.VOID) {
             boards.clear()
             entry = null
@@ -386,6 +393,8 @@ internal class ChampionshipViewModel(app: Application) : AndroidViewModel(app) {
         history = repo.history(uid)
         credits = repo.credits(uid)
         medals = repo.medals(uid)
+        getApplication<SudokuApplication>().observeAwards(uid, medals.maxOfOrNull { it.week.id },
+            credits?.rows?.filter { it.points > 0 }?.maxOfOrNull { it.event })
     }
     fun olderEvents() = work { history = (history + repo.history(uid, history.last())).distinct() }
     fun olderCredits() = work {

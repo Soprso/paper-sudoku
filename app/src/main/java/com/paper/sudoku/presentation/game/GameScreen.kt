@@ -32,6 +32,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -991,7 +993,7 @@ private fun GameplayLayout(
                     modifier = Modifier
                         .width(controlsWidth)
                         .fillMaxHeight()
-                        .then(if (state.geometry == BoardGeometry.HEX && hintDialog == null)
+                        .then(if (hintDialog == null)
                             Modifier.verticalScroll(rememberScrollState()) else Modifier),
                     verticalArrangement = Arrangement.Center
                 ) {
@@ -1797,80 +1799,86 @@ internal fun ToolsRow(
     val selected = state.selectedIndex?.let { state.cells.getOrNull(it) }
     val canEdit = state.status == GameStatus.IN_PROGRESS &&
         !state.paused && selected != null && selected.isEditable
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(if (sight == null) sizing.toolsSpacing else 3.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        ToolButton(
-            icon = Icons.Outlined.Undo,
-            label = "Undo",
-            enabled = state.canUndo && state.status == GameStatus.IN_PROGRESS && !state.paused,
-            tint = colors.ink,
-            onClick = onUndo,
-            modifier = Modifier.weight(1f),
-            buttonHeight = sizing.toolsHeight,
-            iconSize = sizing.toolsIconSize
-        )
-        ToolButton(
-            icon = Icons.Outlined.Backspace,
-            label = "Erase",
-            enabled = canEdit,
-            tint = colors.error,
-            onClick = onErase,
-            modifier = Modifier.weight(1f),
-            buttonHeight = sizing.toolsHeight,
-            iconSize = sizing.toolsIconSize
-        )
-        ToolButton(
-            icon = Icons.Outlined.Edit,
-            label = "Notes",
-            enabled = state.status == GameStatus.IN_PROGRESS && !state.paused,
-            active = state.pencilMode,
-            activeColor = colors.correct,
-            tint = colors.correct,
-            onClick = onNotes,
-            modifier = Modifier.weight(1f),
-            buttonHeight = sizing.toolsHeight,
-            iconSize = sizing.toolsIconSize
-        )
-        if (onFastPencil != null) {
+    // Icon slots start on one baseline. The tallest label determines a shared
+    // tap area, never the vertical position of an individual control.
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val count = 4 + (if (sight != null) 1 else 0) + (if (onFastPencil != null) 1 else 0)
+        val gap = if (sight == null) sizing.toolsSpacing else 3.dp
+        val scale = LocalDensity.current.fontScale
+        val minimum = maxOf(48.dp, 39.dp * scale) * count + gap * (count - 1)
+        val width = maxOf(maxWidth, minimum)
+        Row(Modifier.horizontalScroll(rememberScrollState()).width(width).height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.Top) {
             ToolButton(
-                icon = Icons.Outlined.AutoFixHigh,
-                label = "Fast Pencil",
-                badge = state.pencilBadge,
-                enabled = !state.pencilBusy && !state.paused && !state.rewardedAdInProgress && !state.isFinishing,
-                tint = colors.correct,
-                onClick = onFastPencil,
-                modifier = Modifier.weight(if (sight == null || !sizing.compact) 1.15f else 1f),
+                icon = Icons.Outlined.Undo,
+                label = "Undo",
+                enabled = state.canUndo && state.status == GameStatus.IN_PROGRESS && !state.paused,
+                tint = colors.ink,
+                onClick = onUndo,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
                 buttonHeight = sizing.toolsHeight,
                 iconSize = sizing.toolsIconSize
             )
-        }
-        if (sight != null) {
             ToolButton(
-                icon = sightEye, label = "Future Sight", badge = sight.badge,
-                enabled = !state.pencilBusy && !state.paused && !state.rewardedAdInProgress && !state.isFinishing,
-                tint = violet(colors.isDark), onClick = sight.open,
-                modifier = Modifier.weight(if (sizing.compact) 1f else 1.2f), buttonHeight = sizing.toolsHeight, iconSize = sizing.toolsIconSize
+                icon = Icons.Outlined.Backspace,
+                label = "Erase",
+                enabled = canEdit,
+                tint = colors.error,
+                onClick = onErase,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                buttonHeight = sizing.toolsHeight,
+                iconSize = sizing.toolsIconSize
             )
-        }
-        if (onHint == null) {
-            // Preserve Classic tool widths and placement without exposing a hint action.
-            Spacer(Modifier.weight(1f))
-        } else {
             ToolButton(
-                icon = Icons.Outlined.Lightbulb,
-                label = "Hint",
-                badge = state.freeHintBadge,
-                badgeDescription = state.freeHintBadge?.let { "Free hints remaining: $it" },
+                icon = Icons.Outlined.Edit,
+                label = "Notes",
                 enabled = state.status == GameStatus.IN_PROGRESS && !state.paused,
-                tint = colors.hint,
-                onClick = onHint,
-                modifier = Modifier.weight(1f),
+                active = state.pencilMode,
+                activeColor = colors.correct,
+                tint = colors.correct,
+                onClick = onNotes,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
                 buttonHeight = sizing.toolsHeight,
                 iconSize = sizing.toolsIconSize
             )
+            if (onFastPencil != null) {
+                ToolButton(
+                    icon = Icons.Outlined.AutoFixHigh,
+                    label = "Fast Pencil",
+                    badge = state.pencilBadge,
+                    enabled = !state.pencilBusy && !state.paused && !state.rewardedAdInProgress && !state.isFinishing,
+                    tint = colors.correct,
+                    onClick = onFastPencil,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    buttonHeight = sizing.toolsHeight,
+                    iconSize = sizing.toolsIconSize
+                )
+            }
+            if (sight != null) {
+                ToolButton(
+                    icon = sightEye, label = "Future Sight", badge = sight.badge,
+                    enabled = !state.pencilBusy && !state.paused && !state.rewardedAdInProgress && !state.isFinishing,
+                    tint = violet(colors.isDark), onClick = sight.open,
+                    modifier = Modifier.weight(1f).fillMaxHeight(), buttonHeight = sizing.toolsHeight, iconSize = sizing.toolsIconSize
+                )
+            }
+            if (onHint == null) {
+                // Preserve Classic tool widths and placement without exposing a hint action.
+                Spacer(Modifier.weight(1f))
+            } else {
+                ToolButton(
+                    icon = Icons.Outlined.Lightbulb,
+                    label = "Hint",
+                    badge = state.freeHintBadge,
+                    badgeDescription = state.freeHintBadge?.let { "Free hints remaining: $it" },
+                    enabled = state.status == GameStatus.IN_PROGRESS && !state.paused,
+                    tint = colors.hint,
+                    onClick = onHint,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    buttonHeight = sizing.toolsHeight,
+                    iconSize = sizing.toolsIconSize
+                )
+            }
         }
     }
 }
@@ -1923,7 +1931,7 @@ internal fun ToolButton(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(buttonHeight)
+                .height(maxOf(buttonHeight, 48.dp))
                 .paperPress(pressed)
                 .shadow(
                     elevation = if (enabled) 1.5.dp else 0.dp,
@@ -1940,21 +1948,26 @@ internal fun ToolButton(
                 imageVector = icon,
                 contentDescription = label,
                 tint = content,
-                modifier = Modifier.size(iconSize).graphicsLayer { rotationZ = rotation.value }
+                modifier = Modifier.offset(y = 6.dp).size(iconSize).graphicsLayer { rotationZ = rotation.value }
             )
+            if (icon == sightEye) com.paper.sudoku.presentation.components.UpdateDot(
+                badge != LOCK_BADGE && com.paper.sudoku.presentation.components.LocalUpdates.current.unread("eye"),
+                "Future Sight gift", Modifier.align(Alignment.TopStart).padding(3.dp))
             if (badge != null) {
                 Text(
-                    text = badge,
-                    style = PaperTypography.labelSmall.copy(fontFamily = HandwrittenFamily, fontSize = 15.sp),
+                    text = if ((badge.toLongOrNull() ?: 0L) > 999) "999+" else badge,
+                    style = PaperTypography.labelSmall.copy(fontFamily = HandwrittenFamily,
+                        fontSize = with(LocalDensity.current) { 12.dp.toSp() },
+                        lineHeight = with(LocalDensity.current) { 15.dp.toSp() }, letterSpacing = 0.sp),
+                    maxLines = 1,
                     color = when {
                         palette == null -> colors.ink
                         badge == LOCK_BADGE -> violet(colors.isDark)
                         else -> tint
                     },
-                    modifier = Modifier.align(Alignment.TopEnd)
-                        .then(if (badgeDescription == null) Modifier else Modifier.clearAndSetSemantics {
-                            contentDescription = badgeDescription
-                        })
+                    modifier = Modifier.align(Alignment.TopEnd).clearAndSetSemantics {
+                            contentDescription = badgeDescription ?: if (badge == LOCK_BADGE) "Sign in required" else "$label: $badge"
+                        }
                         .background(
                             if (palette == null) colors.paperElevated
                             else if (badgeDescription != null) palette.hintBadge else palette.pencilBadge,

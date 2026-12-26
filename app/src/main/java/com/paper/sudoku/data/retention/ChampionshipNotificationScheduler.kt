@@ -37,7 +37,8 @@ internal class ChampionshipNotificationScheduler(
         val uid = app.authRepository.currentAccount.value?.uid ?: return
         val origin = BuildConfig.CHAMPIONSHIP_ORIGIN.takeIf { it.isNotEmpty() } ?: return
         val repo = repository(origin)
-        val event = runCatching { repo.event() }.getOrNull() ?: return
+        val event = runCatching { repo.event() }.onFailure(app::contestFailure).getOrNull() ?: return
+        app.observeContest(uid, event)
         val now = Instant.ofEpochMilli(state.now)
         val jobs = listOf(
             ReminderMessages.ChampionshipKind.REGISTRATION to event.registrationOpens,
@@ -105,7 +106,8 @@ internal class ChampionshipNotificationWorker(
             ChampionshipApiClient(origin, FirebaseContestIdentity(app.authRepository)),
             SubmissionJournal.android(app, origin)
         )
-        val event = runCatching { repo.event(eventId) }.getOrNull() ?: return Result.success()
+        val event = runCatching { repo.event(eventId) }.onFailure(app::contestFailure).getOrNull() ?: return Result.success()
+        app.observeContest(uid, event)
         val now = Instant.ofEpochMilli(state.now)
         if (isStale(kind, event, now)) return Result.success()
         val coordinator = app.engagementCoordinator

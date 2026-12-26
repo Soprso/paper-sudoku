@@ -444,6 +444,7 @@ class GameRepository(
             CompletionResult(
                 completedAt = completedAt,
                 durationMillis = elapsedMillis.coerceAtLeast(0),
+                recordedScore = adjustedScore,
                 isPersonalBest = previousBest == null || elapsedMillis < previousBest,
                 previousBestMillis = previousBest
             )

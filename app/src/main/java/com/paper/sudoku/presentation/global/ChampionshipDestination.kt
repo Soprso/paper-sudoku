@@ -1,5 +1,8 @@
 package com.paper.sudoku.presentation.global
 
+import com.paper.sudoku.presentation.components.readOnView
+import com.paper.sudoku.presentation.components.LocalUpdates
+import com.paper.sudoku.presentation.components.UpdateDot
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
@@ -169,6 +172,9 @@ private fun EventHeader(vm: ChampionshipViewModel) {
         return
     }
     run {
+        val updates = LocalUpdates.current
+        val matching = updates.value("contest") == "${event.id}:${event.phase.name}"
+        Column(if (matching) Modifier.readOnView("contest") else Modifier) {
         ChampionshipStatusCard(
             when (event.phase) {
                 Phase.UPCOMING -> "The next field is taking shape"
@@ -189,6 +195,7 @@ private fun EventHeader(vm: ChampionshipViewModel) {
                 Phase.VOID -> "This event was cancelled and cannot be entered."
             }
         )
+        }
         if ((event.phase == Phase.REGISTRATION || event.phase == Phase.PLAYING) &&
             vm.entry == null && vm.owner == null
         ) {
@@ -230,6 +237,7 @@ private fun EventHeader(vm: ChampionshipViewModel) {
             QuietActionButton("Check submission · ${saved.id.event} · ${saved.id.round.label}",
                 { vm.checkSubmission(saved.id) }, enabled = !vm.busy)
         }
+        UpdateDot(LocalUpdates.current.unread("reward"), "Official awards")
         QuietActionButton("Official history & awards", vm::loadHistory, enabled = !vm.busy)
     }
 }
@@ -401,6 +409,7 @@ private fun ResultCard(result: Receipt) {
 
 @Composable
 private fun History(vm: ChampionshipViewModel) {
+    val latest = LocalUpdates.current.value("reward")
     Text("Official history", style = PaperTypography.titleLarge)
     QuietActionButton("Refresh history", vm::loadHistory, enabled = !vm.busy)
     if (vm.history.isEmpty() && !vm.busy && vm.error.isEmpty()) Text("No published weeks yet.")
@@ -408,11 +417,16 @@ private fun History(vm: ChampionshipViewModel) {
     if (vm.history.size >= 10) QuietActionButton("Earlier events", vm::olderEvents, enabled = !vm.busy)
     vm.credits?.let { credits ->
         Text("${credits.total} confirmed lifetime credits", style = PaperTypography.titleMedium)
-        credits.rows.forEach { Text("${it.event} · #${it.position} · +${it.points}") }
+        credits.rows.forEach {
+            Text("${it.event} · #${it.position} · +${it.points}",
+                if (it.event == latest) Modifier.readOnView("reward") else Modifier)
+        }
         if (credits.rows.size >= 10) QuietActionButton("Earlier credits", vm::olderCredits, enabled = !vm.busy)
     }
     vm.medals.groupBy { it.medal }.forEach { (medal, awards) ->
-        MedalCard(medal, awards.map { "${it.week.id} · Awarded ${date(it.awardedAt)}" })
+        Column(if (awards.any { it.week.id == latest }) Modifier.readOnView("reward") else Modifier) {
+            MedalCard(medal, awards.map { "${it.week.id} · Awarded ${date(it.awardedAt)}" })
+        }
     }
     if (vm.medals.size >= 10) QuietActionButton("Earlier medals", vm::olderMedals, enabled = !vm.busy)
 }

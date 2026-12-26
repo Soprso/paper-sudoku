@@ -104,6 +104,12 @@ import com.paper.sudoku.presentation.home.HomeScreen
 import com.paper.sudoku.presentation.home.HomeViewModel
 import com.paper.sudoku.presentation.home.HomeLoadStage
 import com.paper.sudoku.presentation.navigation.Routes
+import com.paper.sudoku.presentation.components.LocalUpdates
+import com.paper.sudoku.presentation.components.LocalViewed
+import com.paper.sudoku.presentation.components.UpdateDot
+import com.paper.sudoku.presentation.components.WelcomeGift
+import com.paper.sudoku.data.preferences.Updates
+import com.paper.sudoku.data.partition.PartitionIds
 import com.paper.sudoku.presentation.profile.ProfileScreen
 import com.paper.sudoku.presentation.profile.ProfileViewModel
 import com.paper.sudoku.presentation.settings.HowToPlayScreen
@@ -253,6 +259,17 @@ fun SudokuApp(
         }
     }
 
+    val owner = PartitionIds.normalize(account?.uid)
+    val pending by app.settingsRepository.updates.collectAsStateWithLifecycle(Updates(""))
+    val saturday = app.sight?.championship?.collectAsStateWithLifecycle()?.value == true
+    val updates = if (owner == pending.owner) pending.visible(saturday && account != null) else Updates(owner)
+    androidx.compose.runtime.CompositionLocalProvider(LocalUpdates provides updates, LocalViewed provides { topic ->
+        val id = updates.value(topic)
+        app.applicationScope.launch {
+            app.settingsRepository.updateLocal(owner) { viewed(topic, id) }
+        }
+        Unit
+    }) {
     Box(
         modifier = Modifier.fillMaxSize()
     ) {
@@ -357,6 +374,7 @@ fun SudokuApp(
                             }
                         )
                     }
+                    Box(Modifier.fillMaxSize()) {
                     HomeScreen(
                         onPractice = { navController.navigate(Routes.PRACTICE) { launchSingleTop = true } },
                         hexHistory = hexHistory,
@@ -444,6 +462,10 @@ fun SudokuApp(
                             }
                         }
                     )
+                    WelcomeGift(ready && interactive && popup == StartupPopup.NONE && !permissionRequestStarted &&
+                        !state.showInterruptionNotice && !showGlobalSignInPrompt && !resumingInterrupted,
+                        Modifier.align(Alignment.BottomCenter).padding(innerPadding).padding(16.dp))
+                    }
                 }
 
                 composable(Routes.PROFILE) {
@@ -759,6 +781,7 @@ fun SudokuApp(
             }
         }
 
+    }
         if (!launchExited && (skipLaunch || (homeStage == HomeLoadStage.READY && loadedSettings != null))) {
             LaunchedEffect(Unit) { onLaunchReady() }
         }
@@ -999,6 +1022,9 @@ private fun BottomBarItem(
                 tint = if (selected) colors.accent else colors.inkSecondary,
                 modifier = Modifier.size(20.dp)
             )
+            val updates = LocalUpdates.current
+            UpdateDot(when (label) { "Profile" -> updates.profile; "Global" -> updates.global; else -> false },
+                "$label updates", Modifier.align(Alignment.TopEnd))
         }
         Spacer(Modifier.height(3.dp))
         Text(

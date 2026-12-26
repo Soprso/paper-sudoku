@@ -1,5 +1,8 @@
 package com.paper.sudoku.presentation.profile
 
+import com.paper.sudoku.presentation.components.LocalUpdates
+import com.paper.sudoku.presentation.components.readOnView
+import com.paper.sudoku.presentation.components.UpdateDot
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
@@ -33,9 +36,12 @@ internal fun GamePanel(stats: ProfileStatistics, history: ProfileHistory?, mode:
                        badges: (AchievementCategory) -> Unit) {
     Panel {
         Heading("Game performance")
-        Selector(ProfileMode.entries.map { it.title }, mode.ordinal) { select(ProfileMode.entries[it]) }
+        val updates = LocalUpdates.current
+        Selector(ProfileMode.entries.map { it.title }, mode.ordinal, ProfileMode.entries.filter {
+            updates.unread("game:${it.name}")
+        }.map { it.ordinal }.toSet()) { select(ProfileMode.entries[it]) }
         Crossfade(mode, animationSpec = tween(200), label = "Game mode") { page ->
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.readOnView("game:${page.name}"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 when (page) {
                     ProfileMode.MINI -> BoardMetrics(stats.mini) { badges(AchievementCategory.MINI) }
                     ProfileMode.HEX -> BoardMetrics(stats.hex) { badges(AchievementCategory.HEX) }

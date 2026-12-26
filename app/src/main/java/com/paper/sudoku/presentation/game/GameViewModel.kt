@@ -894,7 +894,9 @@ class GameViewModel(
         supportsSight(routeMode) && supportsSight(state.mode) && !state.isDaily && state.shopTitle == null &&
         boardAttempt?.replay != true
 
-    internal fun sightBalance(uid: String): Int = runCatching { sight?.balance(uid) ?: 0 }.getOrDefault(0)
+    internal val sightBalances = sight?.balances ?: kotlinx.coroutines.flow.MutableStateFlow(null)
+    internal fun sightBalance(uid: String) = sightBalances.value?.takeIf { it.uid == uid }?.count ?: 0
+    internal fun refreshSight(uid: String) { viewModelScope.launch { sight?.refresh(uid) } }
 
     private fun sightAttempt() = boardAttempt?.persistentId ?: storedGame?.entity?.let(PencilOperation::classicIdentity)
 
@@ -918,7 +920,7 @@ class GameViewModel(
         }
         if (!eligible() || sightBalance(uid) <= 0) return null
         return game.prepareReveal { operation ->
-            eligible() && wallet.consume(uid, attempt, operation)
+            eligible() && wallet.consume(uid, attempt, operation) && eligible()
         }
     }
 
@@ -1631,8 +1633,13 @@ class GameViewModel(
                 if (repository.active.value != attempt.owner) return@launch
                 val completed = snapshot.status == GameStatus.COMPLETED
                 if (completed) {
+                    val mode = if (geometry == BoardGeometry.HEX) "HEX" else "MINI"
+                    runCatching { settingsRepository.updateLocal(attempt.owner) {
+                        put("game:$mode", attempt.id)
+                    } }
                     val pending = runCatching {
-                        achievementsRepository.evaluate(expectedOwner = attempt.owner).pendingNotifications
+                        achievementsRepository.evaluate(expectedOwner = attempt.owner, refreshCredits = true,
+                            scoreAdded = snapshot.score).pendingNotifications
                     }.getOrDefault(emptyList())
                     val category = if (geometry == BoardGeometry.HEX) AchievementCategory.HEX else AchievementCategory.MINI
                     val badge = pending.firstOrNull { it.definition.category == category }
@@ -1708,6 +1715,19 @@ class GameViewModel(
             try {
                 val assisted = sightAssisted()
                 val result = games.completeSession(stored, snapshot, duration, adjustedScore, futureSight = assisted)
+                if (result.recordedScore != null) {
+                    val owner = stored.entity.ownerUid
+                    val mode = when {
+                        stored.puzzle.dailyDate != null -> "DAILY"
+                        GameRepository.isShopSession(stored.entity.sessionKey) -> "VAULT"
+                        else -> "CLASSIC"
+                    }
+                    val id = "${result.completedAt}:${stored.entity.sessionKey}"
+                    runCatching { settingsRepository.updateLocal(owner) {
+                        val updated = put("game:$mode", id)
+                        if (mode == "DAILY") updated.put("daily", id) else updated
+                    } }
+                }
                 pendingPuzzleScoreEvent?.let(_scorePopupEvents::tryEmit)
                 pendingPuzzleScoreEvent = null
                 val best = when {
@@ -1760,7 +1780,8 @@ class GameViewModel(
                 // Persist any newly earned badges. This never awards score and
                 // never touches the completion record itself; failures here must
                 // not break the completed-game flow.
-                val unlocked = runCatching { achievementsRepository.evaluate() }
+                val unlocked = runCatching { achievementsRepository.evaluate(expectedOwner = stored.entity.ownerUid,
+                    refreshCredits = false, scoreAdded = result.recordedScore ?: 0) }
                     .getOrNull()
                     ?.pendingNotifications
                     ?.firstOrNull()

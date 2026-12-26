@@ -34,8 +34,9 @@ private object HttpTransport : ContestTransport {
             connection.apply {
                 instanceFollowRedirects = false
                 useCaches = false
-                connectTimeout = 15_000
-                readTimeout = 70_000
+                val activation = request.url.endsWith("/v1/sight/use")
+                connectTimeout = if (activation) 4_000 else 15_000
+                readTimeout = if (activation) 7_000 else 70_000
                 requestMethod = request.method
                 request.headers.forEach { (key, value) -> setRequestProperty(key, value) }
                 request.body?.toByteArray()?.let { bytes ->

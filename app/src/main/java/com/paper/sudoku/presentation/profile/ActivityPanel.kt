@@ -1,5 +1,8 @@
 package com.paper.sudoku.presentation.profile
 
+import com.paper.sudoku.presentation.components.LocalUpdates
+import com.paper.sudoku.presentation.components.readOnView
+import com.paper.sudoku.presentation.components.UpdateDot
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -41,7 +44,7 @@ internal fun ActivityPanel(overview: StatisticsOverview, history: ProfileHistory
     var offset by rememberSaveable { mutableIntStateOf(0) }
     val month = YearMonth.from(today).plusMonths(offset.toLong())
     Panel {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.readOnView("daily"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Outlined.LocalFireDepartment, null, tint = c.hint)
             Heading("Daily Challenge")
         }

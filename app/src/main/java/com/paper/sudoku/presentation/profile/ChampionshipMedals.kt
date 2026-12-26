@@ -1,5 +1,11 @@
 package com.paper.sudoku.presentation.profile
 
+import com.paper.sudoku.data.retention.observeAwards
+import com.paper.sudoku.SudokuApplication
+import androidx.compose.ui.platform.LocalContext
+import com.paper.sudoku.presentation.components.LocalUpdates
+import com.paper.sudoku.presentation.components.readOnView
+import com.paper.sudoku.presentation.components.UpdateDot
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -81,13 +87,16 @@ internal data class MedalShelf(val awards: List<MedalRecord> = emptyList(), val 
 /** One request on first opening Awards. Switching categories or sections reuses the result. */
 @Composable
 internal fun rememberMedals(owner: String?, visible: Boolean): MedalShelf = key(owner) {
+    val app = LocalContext.current.applicationContext as? SudokuApplication
     var requested by remember { mutableStateOf(false) }
     var shelf by remember { mutableStateOf(MedalShelf(notice = if (owner == null)
         "Sign in to see your official awards." else "Loading awards…")) }
     if (visible) SideEffect { requested = true }
     LaunchedEffect(requested) {
         if (requested && owner != null) shelf = try {
-            MedalShelf(readChampionshipMedals(owner, public = false))
+            val awards = readChampionshipMedals(owner, public = false)
+            app?.observeAwards(owner, awards.maxOfOrNull { it.week.id }, null)
+            MedalShelf(awards)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -102,9 +111,15 @@ internal fun MedalCollection(shelf: MedalShelf) {
     val gallery = remember(shelf) { medalGallery(shelf.awards, public = false) }
     var detail by remember { mutableStateOf<ChampionshipMedal?>(null) }
     Panel {
-        Heading("Championship medals")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Heading("Championship medals")
+            UpdateDot(LocalUpdates.current.unread("medal"), "New medal")
+        }
         shelf.notice?.let { Caption(it) }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        val latest = LocalUpdates.current.value("medal")
+        val loaded = shelf.awards.any { it.week.id == latest }
+        FlowRow(if (loaded) Modifier.fillMaxWidth().readOnView("medal") else Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly) {
             gallery.forEach { (medal, wins) ->
                 Column(Modifier.width(86.dp * LocalDensity.current.fontScale.coerceAtLeast(1f))
                     .clickable { detail = medal }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {

@@ -55,6 +55,55 @@ class SettingsPartitionIsolationTest {
         repository = SettingsRepository(dataStore, partitionState = state)
     }
 
+    @Test fun ambiguousDebitRetriesSameOperationAndCannotCrossAccounts() = runBlocking {
+        val owner = kotlinx.coroutines.flow.MutableStateFlow<String?>("alice")
+        state.activate("alice")
+        val uses = mutableListOf<String>()
+        val wallet = com.paper.sudoku.data.repository.SightWallet(file.resolveSibling("${file.name}-marks"),
+            repository, owner, scope) { uid, path, body ->
+            if (path == "/sight/balance") org.json.JSONObject().put("uid", uid).put("balance", 3)
+                .put("revision", 1).put("welcome", true).put("saturday", false)
+            else {
+                uses.add(body.getString("use"))
+                if (uses.size == 1) throw com.paper.sudoku.data.championship.ContestError("TIMEOUT")
+                org.json.JSONObject(body.toString()).put("uid", uid).put("balance", 2).put("revision", 2)
+            }
+        }
+        wallet.refresh("alice")
+        val nonce = repository.sightRequest("alice")
+        repository.updateLocal("alice") { viewed("gift", nonce) }
+        wallet.refresh("alice")
+        assertFalse(repository.updates.first().unread("gift"))
+        assertTrue(repository.updates.first().unread("eye"))
+        val operation = UUID.randomUUID()
+        assertTrue(wallet.consume("alice", "attempt", operation))
+        assertEquals(listOf(operation.toString(), operation.toString()), uses)
+        assertTrue(wallet.assisted("alice", "attempt"))
+        owner.value = "bob"
+        assertFalse(wallet.assisted("bob", "attempt"))
+        assertFalse(wallet.consume("alice", "attempt", UUID.randomUUID()))
+        assertFalse(wallet.consume("bob", "attempt", UUID.randomUUID()))
+        wallet.eraseAccount("alice")
+        assertFalse(wallet.assisted("alice", "attempt"))
+    }
+
+    @Test fun durableUnreadChildrenAndAccountIsolation() = runBlocking {
+        state.activate("alice")
+        repository.updateLocal("alice") { put("game:MINI", "a").put("award:HEX", "one").put("contest", "week") }
+        val reopened = SettingsRepository(dataStore, partitionState = state)
+        assertTrue(reopened.updates.first().profile)
+        assertFalse(reopened.updates.first().visible(false).global)
+        repository.updateLocal("alice") { viewed("game:MINI", "a").put("game:MINI", "a") }
+        assertFalse(reopened.updates.first().any("game:"))
+        assertTrue(reopened.updates.first().profile)
+        state.activate("bob")
+        assertFalse(reopened.updates.first().profile)
+        state.activate(PartitionIds.GUEST)
+        assertFalse(reopened.updates.first().global)
+        state.activate("alice")
+        assertTrue(reopened.updates.first().global)
+    }
+
     @After
     fun tearDown() {
         scope.cancel()

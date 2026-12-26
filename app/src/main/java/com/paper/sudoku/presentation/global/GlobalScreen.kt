@@ -1,5 +1,8 @@
 package com.paper.sudoku.presentation.global
 
+import com.paper.sudoku.presentation.components.LocalUpdates
+import com.paper.sudoku.presentation.components.readOnView
+import com.paper.sudoku.presentation.components.UpdateDot
 import com.paper.sudoku.presentation.components.paperEntrance
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -106,6 +109,7 @@ internal fun GlobalScreen(
                         Text(card.title, style = PaperTypography.titleLarge, color = colors.ink)
                         Text(card.description, style = PaperTypography.bodySmall, color = colors.inkSecondary)
                     }
+                    UpdateDot(card.route == Routes.WEEKLY_CONTEST && LocalUpdates.current.global, "Weekly Contest")
                     Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = colors.inkSecondary)
                 }
             }

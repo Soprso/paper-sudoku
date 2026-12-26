@@ -67,5 +67,6 @@ data class CompletionResult(
     val completedAt: Long,
     val durationMillis: Long,
     val isPersonalBest: Boolean,
-    val previousBestMillis: Long?
+    val previousBestMillis: Long?,
+    val recordedScore: Int? = null
 )

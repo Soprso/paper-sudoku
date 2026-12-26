@@ -123,6 +123,7 @@ class SudokuApplication : Application() {
             if (!Build.FINGERPRINT.contains("robolectric")) {
                 deletion.resume()
                 pencils.start(connectivityMonitor)
+                sight?.start()
                 billing.start(connectivityMonitor)
                 cloudSync.start()
                 cosmetics.start(connectivityMonitor)
@@ -217,7 +218,19 @@ class SudokuApplication : Application() {
             .map { it?.uid }
             .stateIn(applicationScope, SharingStarted.Eagerly, authRepository.currentAccount.value?.uid)
     }
-    internal val sight by lazy { com.paper.sudoku.data.repository.sightInventory(this) }
+    internal val sight by lazy {
+        val origin = BuildConfig.PENCIL_ORIGIN.ifEmpty {
+            if (BuildConfig.DEBUG && BuildConfig.APPLICATION_ID == "com.paper.sudoku.staging")
+                BuildConfig.CHAMPIONSHIP_ORIGIN else ""
+        }
+        origin.takeIf { it.isNotEmpty() }?.let {
+            val client = ChampionshipApiClient(it, FirebaseContestIdentity(authRepository))
+            com.paper.sudoku.data.repository.SightWallet(java.io.File(noBackupFilesDir, "sight_assistance"),
+                settingsRepository, pencils.owner, applicationScope) { uid, path, body ->
+                client.request(path, uid, "POST", body).json
+            }
+        }
+    }
     val pencils by lazy {
         val account = authRepository.currentAccount
         val owner = account.map { it?.uid }.stateIn(applicationScope, SharingStarted.Eagerly, account.value?.uid)
