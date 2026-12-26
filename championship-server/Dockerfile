@@ -5,7 +5,7 @@ COPY --chown=gradle:gradle championship-server/ championship-server/
 COPY --chown=gradle:gradle championship/ championship/
 COPY --chown=gradle:gradle app/src/main/java/ app/src/main/java/
 USER gradle
-RUN gradle -p championship-server --no-daemon --max-workers=2 test :championship:test installDist
+RUN gradle -p championship-server --no-daemon --max-workers=2 --info test :championship:test installDist
 
 FROM eclipse-temurin:21-jre
 WORKDIR /srv
