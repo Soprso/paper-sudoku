@@ -27,6 +27,28 @@ class ApiTest {
         assertTrue(response.bodyAsText().contains("CHAMPIONSHIP_DISABLED"))
     }
 
+    @Test fun sightIsAuthenticatedAndIndependentOfSaturday() = testApplication {
+        val identity = object : Identity {
+            override fun verify(token: String) = auth.verify(token)
+            override fun principal(token: String) = Principal(verify(token), "google-a", 0)
+        }
+        application { api(Fixture().events, identity, saturdayChampionshipEnabled = false,
+            identities = PurchaseIdentity(ByteArray(32) { 7 })) }
+        suspend fun post(action: String, body: String) = client.post("/v1/sight/$action") {
+            bearerAuth("token-a")
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }
+        assertEquals(401, client.post("/v1/sight/use").status.value)
+        val id = java.util.UUID.randomUUID()
+        assertEquals(400, post("balance", """{"request":"$id","balance":99}""").status.value)
+        val gift = Json.parseToJsonElement(post("balance", """{"request":"$id"}""").bodyAsText()).jsonObject
+        assertEquals("3", gift.getValue("balance").jsonPrimitive.content)
+        assertFalse(gift.getValue("saturday").jsonPrimitive.boolean)
+        val body = """{"use":"$id","revision":1,"attempt":"${"a".repeat(64)}"}"""
+        repeat(2) { assertTrue(post("use", body).bodyAsText().contains("\"balance\":2")) }
+    }
+
     @Test fun inventoryUsesVerifiedOwnerAndNeverAcceptsClientBalances() = testApplication {
         val f = Fixture()
         application { api(f.events, auth) }

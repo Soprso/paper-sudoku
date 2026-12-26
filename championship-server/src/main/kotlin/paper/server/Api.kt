@@ -91,6 +91,7 @@ internal fun Application.api(
 ) {
     val authClock = Clock.systemUTC()
     val pencils = Pencils(events.db, events.clock, play, identities, authClock)
+    val sight = FutureSight(events.db, authClock, identities)
     val challengeVault = ChallengeVault(events.db, events.clock, play, identities, authClock)
     install(RequestBodyLimit) { bodyLimit { 4096L } }
     install(StatusPages) {
@@ -180,7 +181,7 @@ internal fun Application.api(
                                     limits.take("uid:${it.uid}", 40)
                                     if (path.endsWith("results")) limits.take("pages:${it.uid}", 6)
                                 }
-                                if (!path.startsWith("pencils")) wake()
+                                if (!path.startsWith("pencils") && !path.startsWith("sight/")) wake()
                                 Request(call, body, actor, arrival, events).operation()
                             }
                             call.reply(output + ("serverNow" to events.clock.millis()))
@@ -188,6 +189,13 @@ internal fun Application.api(
                         } finally { capacity.release() }
                     }
                 }
+            }
+            endpoint("sight/balance", HttpMethod.Post, "request") {
+                sight.balance(actor, field("request")) + ("saturday" to saturdayChampionshipEnabled)
+            }
+            endpoint("sight/use", HttpMethod.Post, "use", "revision", "attempt") {
+                sight.use(actor, field("use"), field("revision").toLongOrNull()
+                    ?: throw Rejected(400, "INVALID_USE"), field("attempt"))
             }
             endpoint("pencils", HttpMethod.Post) {
                 if (deletion != null && identities != null && !actor.googleSubject.isNullOrBlank() &&

@@ -21,6 +21,7 @@ internal class PurchaseIdentity(private val key: ByteArray) {
     }
     fun pencil(actor: Principal): String? =
         actor.googleSubject?.takeIf { it.isNotBlank() }?.let { fingerprint("pencil-google-v1", it) }
+    fun sight(subject: String) = fingerprint("future-sight-welcome-v1", subject)
 
     private fun fingerprint(domain: String, subject: String): String {
         require(subject.isNotBlank())
@@ -204,6 +205,7 @@ internal class AccountDeletion(
             }
             if ((db.read(job(uid))?.data?.get("cleanup") as? String) == "VAULT") {
                 db.eraseTree("pencilWallets/$uid")
+                db.eraseTree("sightWallets/$uid")
                 CosmeticEntitlements.clear(db, uid)
                 db.eraseTree(user(uid))
                 checkpoint(uid, "ACCOUNT")
