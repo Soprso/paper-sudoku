@@ -22,23 +22,32 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class MiniCardLayoutTest {
-    @Test fun `vertical Mini labels stay complete at Classic column widths for every font`() {
+    @Test fun `journal labels stay complete at adaptive column widths for every font`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         for (font in AppFont.entries) for (scale in listOf(1f, 1.3f, 2f)) {
             val typography = paperTypography(font)
             val measurer = TextMeasurer(createFontFamilyResolver(context), Density(1f, scale), LayoutDirection.Ltr)
             for (screenWidth in listOf(320, 360, 411, 600)) {
-                // Home padding 20 each side, same 12dp gutter and 14dp card padding.
-                val contentWidth = (screenWidth - 40 - 12) / 2 - 28
+                val available = screenWidth - 32
+                val columns = journalColumns(available.toFloat(), scale)
+                val contentWidth = (available - 10 * (columns - 1)) / columns - 24
                 val labels = listOf(
-                    "Mini Sudoku" to typography.titleMedium,
+                    "Mini Sudoku" to typography.titleSmall,
+                    "16×16 Sudoku" to typography.titleSmall,
+                    "Diabolical" to typography.titleMedium,
                     "6 × 6 · Digits 1–6" to typography.bodySmall,
+                    "New · 4 × 4 boxes · 1–9, A–G" to typography.bodySmall,
                     "12,345 completed" to typography.bodySmall,
                     "Chapter 123 · 100%" to typography.labelSmall,
                     "Resume\nBoard 12345" to typography.labelMedium
                 )
                 for ((label, style) in labels) {
-                    val width = if (label.startsWith("Resume")) contentWidth - 48 else contentWidth
+                    val width = when {
+                        label.startsWith("Resume") -> contentWidth - 48 - 6 - 8 - 18
+                        label.endsWith("Sudoku") || label == "Diabolical" || label.endsWith("completed") ->
+                            contentWidth - 36 - 8
+                        else -> contentWidth
+                    }
                     val measured = measurer.measure(label, style, constraints = Constraints(maxWidth = width))
                     assertFalse("$font / $scale / $screenWidth: $label", measured.hasVisualOverflow)
                     assertEquals(label.length, measured.getLineEnd(measured.lineCount - 1))

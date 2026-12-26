@@ -1,6 +1,13 @@
 package com.paper.sudoku.presentation.profile
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.window.Dialog
+import com.paper.sudoku.presentation.components.PaperDialogCard
+import com.paper.sudoku.presentation.components.QuietActionButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -11,6 +18,7 @@ import com.paper.sudoku.domain.championship.ChampionshipMedal
 import com.paper.sudoku.domain.championship.MedalRecord
 import com.paper.sudoku.domain.championship.medalGallery
 import com.paper.sudoku.presentation.components.PaperCard
+import com.paper.sudoku.presentation.components.paperEntrance
 import com.paper.sudoku.presentation.components.SectionLabel
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.presentation.theme.PaperTypography
@@ -51,7 +59,7 @@ internal fun ChampionshipMedals(id: String?, public: Boolean) = key(id, public) 
 internal fun MedalCard(medal: ChampionshipMedal, history: List<String>) {
     val colors = LocalSudokuColors.current
     val earned = history.isNotEmpty()
-    PaperCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+    PaperCard(Modifier.fillMaxWidth().paperEntrance(), cornerRadius = 10.dp, contentPadding = PaddingValues(14.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ChampionshipMedalArtwork(medal, earned)
@@ -64,6 +72,65 @@ internal fun MedalCard(medal: ChampionshipMedal, history: List<String>) {
                 }
             }
             history.forEach { Text(it, style = PaperTypography.bodySmall, color = colors.inkSecondary) }
+        }
+    }
+}
+
+internal data class MedalShelf(val awards: List<MedalRecord> = emptyList(), val notice: String? = null)
+
+/** One request on first opening Awards. Switching categories or sections reuses the result. */
+@Composable
+internal fun rememberMedals(owner: String?, visible: Boolean): MedalShelf = key(owner) {
+    var requested by remember { mutableStateOf(false) }
+    var shelf by remember { mutableStateOf(MedalShelf(notice = if (owner == null)
+        "Sign in to see your official awards." else "Loading awards…")) }
+    if (visible) SideEffect { requested = true }
+    LaunchedEffect(requested) {
+        if (requested && owner != null) shelf = try {
+            MedalShelf(readChampionshipMedals(owner, public = false))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            MedalShelf(notice = "Award history unavailable.")
+        }
+    }
+    shelf
+}
+
+@Composable
+internal fun MedalCollection(shelf: MedalShelf) {
+    val gallery = remember(shelf) { medalGallery(shelf.awards, public = false) }
+    var detail by remember { mutableStateOf<ChampionshipMedal?>(null) }
+    Panel {
+        Heading("Championship medals")
+        shelf.notice?.let { Caption(it) }
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            gallery.forEach { (medal, wins) ->
+                Column(Modifier.width(86.dp * LocalDensity.current.fontScale.coerceAtLeast(1f))
+                    .clickable { detail = medal }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    ChampionshipMedalArtwork(medal, wins.isNotEmpty(), showLock = shelf.notice == null && wins.isEmpty())
+                    Text(medal.placement, style = PaperTypography.titleMedium)
+                    Caption(when { shelf.notice != null -> "—"; wins.isEmpty() -> "Locked"; else -> "× ${wins.size}" })
+                }
+            }
+        }
+    }
+    detail?.let { medal ->
+        val close = { detail = null }
+        Dialog(onDismissRequest = close) {
+            PaperDialogCard {
+                Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val wins = gallery[medal].orEmpty()
+                    ChampionshipMedalArtwork(medal, wins.isNotEmpty(), Modifier.size(108.dp), shelf.notice == null && wins.isEmpty())
+                    Heading(medal.title)
+                    Caption("Finish ${medal.placement} in an official Saturday Championship.")
+                    shelf.notice?.let { Caption(it) }
+                    val stamp = DateTimeFormatter.ofPattern("MMM d, yyyy HH:mm z").withZone(ZoneId.systemDefault())
+                    wins.forEach { Caption("${it.week.saturday} · Awarded ${stamp.format(it.awardedAt)}") }
+                    QuietActionButton("Close", close)
+                }
+            }
         }
     }
 }

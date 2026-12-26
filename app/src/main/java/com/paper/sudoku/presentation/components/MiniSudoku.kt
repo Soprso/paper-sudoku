@@ -1,21 +1,16 @@
 package com.paper.sudoku.presentation.components
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateTo
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,7 +27,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import com.paper.sudoku.domain.model.Difficulty
@@ -144,8 +138,8 @@ private fun DrawScope.wobblyLine(
  * accent.
  *
  * When [animate] is true the sketch plays a one-shot entrance (the pencil "draws"
- * the grid lines, the digits fade and scale in, and the highlighted cell pulses
- * gently). When false it renders a static sketch for card thumbnails.
+ * the grid lines, the digits fade and scale in, and the highlight settles).
+ * When false it renders a static sketch for card thumbnails.
  */
 @Composable
 fun MiniSudokuIllustration(
@@ -163,33 +157,9 @@ fun MiniSudokuIllustration(
     // centred in its cell for every font.
     val digitSize = opticalSp(9f, OpticalTier.Display)
 
-    // One-shot reveal progress for the entrance: 0 -> 1 over about 700 ms.
-    val reveal = remember { mutableFloatStateOf(if (animate) 0f else 1f) }
-    val anim = remember { Animatable(0f) }
+    val reveal = remember(animate) { Animatable(if (animate) 0f else 1f) }
     LaunchedEffect(animate) {
-        if (animate) {
-            anim.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing)
-            )
-            reveal.floatValue = 1f
-        }
-    }
-
-    // Gentle continuous pulse for the highlighted cell. Only observed while
-    // animating, so static thumbnails stay free of per-frame work.
-    val pulse: Float = if (animate) {
-        val infiniteTransition = rememberInfiniteTransition(label = "mini-cell-pulse")
-        animateFloatAsState(
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "mini-cell-pulse-value"
-        ).value
-    } else {
-        0.5f
+        if (animate) reveal.animateTo(1f, tween(430, easing = FastOutSlowInEasing))
     }
 
     Box(
@@ -214,20 +184,18 @@ fun MiniSudokuIllustration(
                 wobblyLine(
                     pos, 0f, pos, cell * 3f,
                     lineColor, lineWidth, random,
-                    reveal = lineReveal(reveal.floatValue, lineIndex++)
+                    reveal = lineReveal(reveal.value, lineIndex++)
                 )
                 wobblyLine(
                     0f, pos, cell * 3f, pos,
                     lineColor, lineWidth, random,
-                    reveal = lineReveal(reveal.floatValue, lineIndex++)
+                    reveal = lineReveal(reveal.value, lineIndex++)
                 )
             }
 
-            // Subtly highlighted cell, in the difficulty accent color. It fades
-            // in with the lines, then pulses softly.
+            // A finite wash settles with the last pencil stroke.
             val inset = 2.dp.toPx()
-            val pulseAlpha = 0.10f + 0.08f * pulse
-            val highlightAlpha = if (animate) pulseAlpha * reveal.floatValue.coerceIn(0f, 1f) else pulseAlpha
+            val highlightAlpha = .14f * reveal.value
             drawRect(
                 color = difficultyTint.copy(alpha = highlightAlpha),
                 topLeft = Offset(spec.highlightCol * cell + inset, spec.highlightRow * cell + inset),
@@ -237,7 +205,7 @@ fun MiniSudokuIllustration(
             // A few handwritten digits, each with a small hand-drawn rotation.
             // They fade in and settle from a slight scale-up after the lines land.
             spec.cells.forEachIndexed { index, sketchCell ->
-                val pop = digitPop(reveal.floatValue, index)
+                val pop = digitPop(reveal.value, index)
                 if (pop <= 0f) return@forEachIndexed
                 val cx = sketchCell.col * cell + cell * 0.5f
                 val cy = sketchCell.row * cell + cell * 0.5f

@@ -143,7 +143,7 @@ internal fun GlobalDestination(
             return@LazyColumn
         }
         item {
-            PaperCard(Modifier.fillMaxWidth(), containerColor = colors.sageAccentSoft,
+            PaperCard(Modifier.fillMaxWidth().paperEntrance(), cornerRadius = 6.dp, containerColor = colors.sageAccentSoft,
                 contentPadding = PaddingValues(14.dp)) {
                 Column {
                     if (standing != null) {

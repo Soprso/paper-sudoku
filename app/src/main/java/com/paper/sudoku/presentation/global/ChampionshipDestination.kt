@@ -99,7 +99,7 @@ internal fun ChampionshipDestination(modifier: Modifier, onBack: () -> Unit, ext
                 }
             }
             if (vm.confirmLeaveRound) Dialog(onDismissRequest = { vm.confirmLeaveRound = false }) {
-                PaperCard(Modifier.fillMaxWidth(), borderColor = ChampionshipPalette.antiqueGold) {
+                PaperDialogCard(Modifier.fillMaxWidth(), borderColor = ChampionshipPalette.antiqueGold) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Leave this round?", style = PaperTypography.titleLarge)
                         Text("Your round timer will keep running. Your saved checkpoint can be resumed from the question paper.",
@@ -154,7 +154,7 @@ private fun EventHeader(vm: ChampionshipViewModel) {
             Text("Confirming the official weekly event…", style = PaperTypography.bodyMedium,
                 color = colors.inkSecondary)
         } else {
-            PaperCard(Modifier.fillMaxWidth(), containerColor = colors.paperElevated,
+            PaperCard(Modifier.fillMaxWidth().paperEntrance(), cornerRadius = 10.dp, containerColor = colors.paperElevated,
                 borderColor = ChampionshipPalette.antiqueGold,
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -317,7 +317,7 @@ private fun QuestionPaper(vm: ChampionshipViewModel) {
         }
     }
     if (confirmed == Round.entries.size) {
-        PaperCard(Modifier.fillMaxWidth(), containerColor = ChampionshipPalette.midnight,
+        PaperCard(Modifier.fillMaxWidth().paperEntrance(), cornerRadius = 10.dp, containerColor = ChampionshipPalette.midnight,
             borderColor = ChampionshipPalette.gold, contentPadding = PaddingValues(14.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("All four submissions are confirmed.", color = Color.White,
@@ -337,7 +337,7 @@ private fun QuestionPaper(vm: ChampionshipViewModel) {
         QuietActionButton("Withdraw from this event", { confirm = true }, enabled = !vm.busy &&
             vm.journal.none { it.id.event == event.id && it.grid != null })
         if (confirm) Dialog(onDismissRequest = { confirm = false }) {
-            PaperCard(Modifier.fillMaxWidth()) {
+            PaperDialogCard(Modifier.fillMaxWidth()) {
                 Column {
                     Text("Withdraw permanently?", style = PaperTypography.titleLarge)
                     Text("You’ll forfeit this week’s entry and cannot register again.")
@@ -353,7 +353,7 @@ private fun QuestionPaper(vm: ChampionshipViewModel) {
 private fun CompletionScreen(vm: ChampionshipViewModel) {
     val event = vm.event ?: return
     val colors = LocalSudokuColors.current
-    PaperCard(Modifier.fillMaxWidth(), containerColor = ChampionshipPalette.midnight,
+    PaperCard(Modifier.fillMaxWidth().paperEntrance(), cornerRadius = 10.dp, containerColor = ChampionshipPalette.midnight,
         borderColor = ChampionshipPalette.gold, contentPadding = PaddingValues(20.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             ChampionshipTrophyArtwork(Modifier.fillMaxWidth().height(136.dp))
@@ -385,7 +385,7 @@ private fun PendingResult(vm: ChampionshipViewModel) {
 @Composable
 private fun ResultCard(result: Receipt) {
     val colors = LocalSudokuColors.current
-    PaperCard(Modifier.fillMaxWidth()) {
+    PaperCard(Modifier.fillMaxWidth(), cornerRadius = 10.dp) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(if (result.correct) "Puzzle Solved! 🎉" else "Submission Incorrect",
                 style = PaperTypography.headlineMedium, color = if (result.correct) colors.ink else colors.error)
@@ -424,7 +424,7 @@ private fun PublishedResults(vm: ChampionshipViewModel) {
         "This ranking is official. Scores and rewards are not calculated on the device.")
     val mine = vm.personal
     if (mine != null) {
-        PaperCard(Modifier.fillMaxWidth(), containerColor = ChampionshipPalette.midnight,
+        PaperCard(Modifier.fillMaxWidth().paperEntrance(), cornerRadius = 10.dp, containerColor = ChampionshipPalette.midnight,
             contentPadding = PaddingValues(14.dp)) {
             Text("YOUR OFFICIAL RESULT", style = PaperTypography.labelLarge,
                 color = ChampionshipPalette.champagne)
@@ -460,7 +460,7 @@ internal fun ChampionshipPodium(rows: List<Position>) {
                     3 -> ChampionshipMedal.BRONZE
                     else -> null
                 }
-                PaperCard(Modifier.weight(1f), contentPadding = PaddingValues(8.dp),
+                PaperCard(Modifier.weight(1f), cornerRadius = 6.dp, contentPadding = PaddingValues(8.dp),
                     borderColor = if (row.rank == 1) ChampionshipPalette.gold
                     else LocalSudokuColors.current.border) {
                     if (medal != null) ChampionshipMedalArtwork(medal, true, Modifier.size(42.dp))

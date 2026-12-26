@@ -1,5 +1,7 @@
 package com.paper.sudoku.presentation.global
 
+import com.paper.sudoku.presentation.components.SmallActionShape
+import com.paper.sudoku.presentation.components.paperEntrance
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
@@ -105,7 +107,7 @@ internal fun ChampionshipSeatProgress(event: Event, onDark: Boolean = false) {
 
 @Composable
 internal fun ChampionshipStatusCard(title: String, body: String, modifier: Modifier = Modifier) {
-    PaperCard(modifier.fillMaxWidth(), containerColor = LocalSudokuColors.current.paperElevated,
+    PaperCard(modifier.fillMaxWidth(), cornerRadius = 10.dp, containerColor = LocalSudokuColors.current.paperElevated,
         borderColor = ChampionshipPalette.antiqueGold, contentPadding = PaddingValues(14.dp)) {
         Text(title, style = PaperTypography.titleMedium, color = ChampionshipPalette.antiqueGold)
         Spacer(Modifier.height(4.dp))
@@ -120,7 +122,7 @@ internal fun ChampionshipRegistrationCard(
     alias: String? = null,
     onRegister: @Composable () -> Unit
 ) {
-    PaperCard(Modifier.fillMaxWidth(), containerColor = ChampionshipPalette.midnight,
+    PaperCard(Modifier.fillMaxWidth().paperEntrance(), cornerRadius = 10.dp, containerColor = ChampionshipPalette.midnight,
         borderColor = ChampionshipPalette.antiqueGold, contentPadding = PaddingValues(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (registered) {
@@ -161,7 +163,7 @@ internal fun ChampionshipActionButton(
         onClick = onClick,
         modifier = modifier.heightIn(min = 52.dp),
         enabled = enabled,
-        shape = RoundedCornerShape(16.dp),
+        shape = SmallActionShape,
         colors = ButtonDefaults.buttonColors(
             containerColor = ChampionshipPalette.gold,
             contentColor = ChampionshipPalette.midnight,
@@ -184,7 +186,7 @@ internal fun ChampionshipRoundCard(
     prominent: Boolean = false
 ) {
     val colors = LocalSudokuColors.current
-    PaperCard(Modifier.fillMaxWidth(), borderColor = if (prominent)
+    PaperCard(Modifier.fillMaxWidth().paperEntrance(), cornerRadius = 10.dp, borderColor = if (prominent)
         ChampionshipPalette.antiqueGold else colors.border,
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -219,7 +221,7 @@ internal fun ChampionshipPaperHeader(
     confirmed: Int,
     localPreview: Boolean = false
 ) {
-    PaperCard(Modifier.fillMaxWidth(), containerColor = ChampionshipPalette.midnight,
+    PaperCard(Modifier.fillMaxWidth().paperEntrance(), cornerRadius = 10.dp, containerColor = ChampionshipPalette.midnight,
         borderColor = ChampionshipPalette.antiqueGold, contentPadding = PaddingValues(16.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Text(if (localPreview) "LOCAL SIMULATION · NOT OFFICIAL" else "SATURDAY CHAMPIONSHIP",

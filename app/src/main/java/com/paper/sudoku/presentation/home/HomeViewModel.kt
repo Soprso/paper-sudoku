@@ -149,6 +149,8 @@ sealed interface DbError {
     }
 }
 
+enum class HomeLoadStage { START, DAILY, LEVELS, SAVES, READY }
+
 data class HomeUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
@@ -163,7 +165,8 @@ data class HomeUiState(
     val currentStreak: Int = 0,
     val longestStreak: Int = 0,
     val showDailyPrompt: Boolean = false,
-    val showInterruptionNotice: Boolean = false
+    val showInterruptionNotice: Boolean = false,
+    val loadStage: HomeLoadStage = HomeLoadStage.START
 )
 
 class HomeViewModel(
@@ -241,14 +244,17 @@ class HomeViewModel(
                     sessionKey = dailyKey,
                     completion = dailyCompletion
                 )
+                reportInitialLoad(HomeLoadStage.DAILY)
 
                 val levels = Difficulty.entries.associateWith { difficulty ->
                     LevelUi(statisticsRepository.levelProgress(difficulty))
                 }
+                reportInitialLoad(HomeLoadStage.LEVELS)
 
                 val activeGames = Difficulty.entries.associateWith { difficulty ->
                     gameRepository.getActiveSessionByDifficulty(difficulty)?.toContinueInfo()
                 }.filter { it.value != null }.mapValues { it.value!! }
+                reportInitialLoad(HomeLoadStage.SAVES)
                 val streak = statisticsRepository.currentStreak(today)
                 val longest = statisticsRepository.overview(today).longestStreak
                 if (daily.completed) {
@@ -256,6 +262,7 @@ class HomeViewModel(
                 }
                 val interruptedGame = interruptedGame(activeGames)
                 _state.value = HomeUiState(
+                    loadStage = HomeLoadStage.READY,
                     isLoading = false,
                     isRefreshing = false,
                     error = null,
@@ -282,6 +289,10 @@ class HomeViewModel(
                 }
             }
         }
+    }
+
+    private fun reportInitialLoad(stage: HomeLoadStage) {
+        _state.update { if (it.isLoading && stage > it.loadStage) it.copy(loadStage = stage) else it }
     }
 
     /**

@@ -1,6 +1,20 @@
 package com.paper.sudoku.presentation.game
 
+import com.paper.sudoku.presentation.components.PaperDialogCard
+import com.paper.sudoku.presentation.components.SmallActionShape
+import com.paper.sudoku.presentation.components.PaperDialogShape
+import com.paper.sudoku.presentation.components.paperEntrance
 import android.os.SystemClock
+import android.animation.ValueAnimator
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.material.icons.outlined.EmojiEvents
+import com.paper.sudoku.presentation.components.paperEntrance
+import com.paper.sudoku.presentation.components.paperPress
+import com.paper.sudoku.R as PaperRes
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
@@ -74,7 +88,8 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.animation.core.LinearEasing
+import com.paper.sudoku.presentation.components.BoardOpening
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -147,9 +162,13 @@ import kotlin.math.PI
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+internal fun GameUiState.openingFor(lastOpening: Int): BoardOpening? =
+    if (boardLoadId > 0 && boardLoadId != lastOpening && status == GameStatus.IN_PROGRESS &&
+        !isLoading && !paused && !isReview && !isFinishing && cells.isNotEmpty()) BoardOpening(cells) else null
 
 @Composable
 fun GameScreen(
@@ -181,7 +200,7 @@ fun GameScreen(
     var showFastPencilNotice by remember { mutableStateOf(false) }
     if (receipt != null && showReceipt) {
         val rows = remember(receipt) { receipt.rows() }
-        androidx.compose.material3.AlertDialog(
+        androidx.compose.material3.AlertDialog(shape = PaperDialogShape,
             onDismissRequest = { showReceipt = false },
             title = { Text("Saved Fast Pencil result") },
             text = {
@@ -191,23 +210,23 @@ fun GameScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { viewModel.acceptReceipt(receipt); showReceipt = false }) { Text("Mark viewed") }
+                TextButton(shape = SmallActionShape, onClick = { viewModel.acceptReceipt(receipt); showReceipt = false }) { Text("Mark viewed") }
             },
-            dismissButton = { TextButton(onClick = { showReceipt = false }) { Text("Close") } }
+            dismissButton = { TextButton(shape = SmallActionShape, onClick = { showReceipt = false }) { Text("Close") } }
         )
     }
     var login by remember { mutableStateOf(false) }
     var sightLogin by remember { mutableStateOf(false) }
     if (login || sightLogin) {
-        androidx.compose.material3.AlertDialog(
+        androidx.compose.material3.AlertDialog(shape = PaperDialogShape,
             onDismissRequest = { login = false; sightLogin = false },
             title = { Text(if (sightLogin) "Future Sight requires an account" else "Fast Pencil requires an account") },
             text = { Text(if (sightLogin) "Sign in to use your own Future Sight credits. This puzzle stays in guest progress." else "Sign in to receive 5 free Fast Pencils and keep your inventory synchronized. This puzzle will stay in your guest progress.") },
-            confirmButton = { androidx.compose.material3.TextButton(onClick = {
+            confirmButton = { androidx.compose.material3.TextButton(shape = SmallActionShape, onClick = {
                 login = false; sightLogin = false
                 viewModel.signInFromGame(signIn)
             }) { Text("Sign In") } },
-            dismissButton = { androidx.compose.material3.TextButton(onClick = { login = false; sightLogin = false }) { Text("Cancel") } }
+            dismissButton = { androidx.compose.material3.TextButton(shape = SmallActionShape, onClick = { login = false; sightLogin = false }) { Text("Cancel") } }
         )
     }
     val elapsed by viewModel.elapsedMillis.collectAsStateWithLifecycle()
@@ -268,35 +287,68 @@ fun GameScreen(
     // wave. They never feed back into the puzzle or scoring state.
     val lineGlow = remember { mutableStateMapOf<Int, Float>() }
     val lineScale = remember { mutableStateMapOf<Int, Float>() }
-    val seenLineWaves = remember { mutableSetOf<String>() }
+    val seenLineWaves = remember(state.boardLoadId) { mutableSetOf<String>() }
+    var flourish by remember(state.boardLoadId) { mutableStateOf<Flourish?>(null) }
+    var lastFlourish by remember { mutableStateOf<String?>(null) }
+    val studioOpen by viewModel.boardStudioOpen.collectAsStateWithLifecycle()
+    val canPlay = foregroundState.value && settings.soundEnabled && !state.paused && !studioOpen
+    val audible by rememberUpdatedState(canPlay)
+    LaunchedEffect(canPlay) {
+        if (canPlay) feedback.prepareAccents() else feedback.silenceAccent()
+    }
+    LaunchedEffect(flourish) {
+        if (flourish != null) {
+            delay(1250)
+            flourish = null
+        }
+    }
     val scorePopups = remember { mutableStateListOf<ScoreEvent>() }
     val seenScorePopupIds = remember { mutableSetOf<String>() }
 
-    LaunchedEffect(viewModel) {
+    LaunchedEffect(viewModel, state.boardLoadId, foregroundState.value, state.paused, studioOpen) {
+        if (!foregroundState.value || state.paused || studioOpen) {
+            flourish = null
+            return@LaunchedEffect
+        }
         viewModel.lineCompletionEvents.collect { event ->
-                event.takeUnseen(seenLineWaves)?.let { accepted ->
-                    // The triggering correct-entry pop already played at input
-                    // time. Skip only that cell's wave pop to avoid an
-                    // unnecessarily loud double-pop; all other cells play at
-                    // their exact scale-up start frame.
-                    val triggeringCell = accepted.scoreEvents
-                        .firstOrNull { it.type == ScoreEventType.CORRECT_ENTRY }
-                        ?.sourceCell
-                    playCompletionWave(
-                        event = accepted,
-                        glow = lineGlow,
-                        scale = lineScale,
-                        onScorePopup = { popup ->
-                        if (seenScorePopupIds.add(popup.id)) scorePopups.add(popup)
-                        },
-                        onCellStart = { cell ->
-                            if (cell != triggeringCell) {
-                                feedback.correctEntry(latestSettings.soundEnabled)
-                            }
-                        }
-                    )
-                    if (accepted.celebrateBoard) viewModel.finishBoardAnimation(accepted.puzzleKey)
+            event.takeUnseen(seenLineWaves)?.let { accepted ->
+                if (ValueAnimator.areAnimatorsEnabled()) {
+                    flourish = Flourish(accepted, lastFlourish).also { lastFlourish = it.text }
+                } else {
+                    accepted.scoreEvents.forEach { if (seenScorePopupIds.add(it.id)) scorePopups.add(it) }
+                    if (accepted.celebrateBoard) {
+                        // With no wave delay, the Classic result may still be saving.
+                        viewModel.state.first { it.completion != null || !it.isFinishing }
+                        viewModel.finishBoardAnimation(accepted.puzzleKey)
+                    }
+                    return@collect
                 }
+                // The triggering correct-entry pop already played at input
+                // time. Skip only that cell's wave pop to avoid an
+                // unnecessarily loud double-pop; all other cells play at
+                // their exact scale-up start frame.
+                val triggeringCell = accepted.sourceCell ?: accepted.scoreEvents
+                    .firstOrNull { it.type == ScoreEventType.CORRECT_ENTRY }
+                    ?.sourceCell
+                playCompletionWave(
+                    event = accepted,
+                    glow = lineGlow,
+                    scale = lineScale,
+                    onScorePopup = { popup ->
+                        if (seenScorePopupIds.add(popup.id)) scorePopups.add(popup)
+                    },
+                    onCellStart = { cell ->
+                        if (cell != triggeringCell) {
+                            feedback.correctEntry(audible)
+                        }
+                    }
+                )
+                if (accepted.units > 1 || accepted.celebrateBoard) {
+                    feedback.accent(if (accepted.celebrateBoard || accepted.units == 3)
+                        PaperRes.raw.paper_trio else PaperRes.raw.paper_pair, audible)
+                }
+                if (accepted.celebrateBoard) viewModel.finishBoardAnimation(accepted.puzzleKey)
+            }
         }
     }
 
@@ -327,30 +379,11 @@ fun GameScreen(
         }
     }
 
-    // --- One-time new-board clue-reveal sound --------------------------------------
-    // The board is the single timing authority: it invokes [onRevealStart] on
-    // the exact frame the first number begins its reveal animation,
-    // so the audio and the animation start together and can never desync.
-    // It fires at most once per board load (keyed to [boardLoadId]) and never
-    // on resume, Settings return, recomposition, or mid-session review entry.
-    val revealScope = rememberCoroutineScope()
-    val onRevealStart: () -> Unit = onRevealStart@{
-        if (!latestSettings.soundEnabled) return@onRevealStart
-        if (feedback.isRevealReady()) {
-            feedback.reveal(true)
-        } else {
-            // Rare cold start: the sample is still decoding. Begin as soon as
-            // it is ready, with a bounded wait so a stuck load can never
-            // leave an orphaned or overlapping stream.
-            revealScope.launch {
-                var tries = 0
-                while (!feedback.isRevealReady() && tries < 20) {
-                    delay(25)
-                    tries++
-                }
-                feedback.reveal(latestSettings.soundEnabled)
-            }
-        }
+    // Explicit Resume re-arms this guard. A layout change, modal or recomposition
+    // does not count as entering a puzzle.
+    var lastOpening by rememberSaveable { mutableStateOf(-1) }
+    LaunchedEffect(settings.soundEnabled) {
+        if (!settings.soundEnabled) feedback.stopReveal()
     }
 
     // --- Contextual idle hint-bulb reminder ------------------------------------------
@@ -364,7 +397,6 @@ fun GameScreen(
     // (keyed on both the viewModel and foregroundState), so an old
     // session's timer can't leak into a newly opened one. The reminder is
     // purely presentational: it never triggers or consumes a hint.
-    val studioOpen by viewModel.boardStudioOpen.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel, foregroundState.value, studioOpen) {
         if (!foregroundState.value || studioOpen) return@LaunchedEffect
         // (Re)starting the loop happens on entry and whenever the screen
@@ -438,6 +470,7 @@ fun GameScreen(
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) feedback.stopReveal()
             if (event == Lifecycle.Event.ON_STOP &&
                 hostActivity?.isChangingConfigurations != true
             ) {
@@ -520,7 +553,6 @@ fun GameScreen(
                 lockBubble = null,
                 onLockBubbleFinished = {},
                 hintBulb = null,
-                onRevealStart = {},
                 onBack = {
                     if (state.pencilBusy) return@GameplayLayout
                     feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
@@ -545,10 +577,29 @@ fun GameScreen(
                 onDismissSaveFailureWarning = {}
             )
         } else if (showGameplay) {
-            val sight = sightAction(viewModel, state, account) { sightLogin = true }
+            var opening by remember(state.boardLoadId) {
+                mutableStateOf(state.openingFor(lastOpening))
+            }
+            DisposableEffect(state.boardLoadId) { onDispose { feedback.stopReveal() } }
+            LaunchedEffect(state.boardLoadId) {
+                val entry = opening ?: return@LaunchedEffect
+                lastOpening = state.boardLoadId
+                // A newly pushed destination is STARTED during its navigation fade.
+                // Allow a cold SoundPool a few frames, never queue a late sound.
+                val deadline = SystemClock.elapsedRealtime() + 100
+                while (latestSettings.soundEnabled && !feedback.isRevealReady() &&
+                    SystemClock.elapsedRealtime() < deadline) delay(8)
+                feedback.reveal(latestSettings.soundEnabled &&
+                    lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+                entry.progress.animateTo(1f, tween(420, easing = LinearEasing))
+                opening = null
+            }
+            val sight = sightAction(viewModel, state, account,
+                onReveal = { feedback.accent(PaperRes.raw.paper_glint, audible) }) { sightLogin = true }
             val activeWallet = wallet?.takeIf { it.uid == account }
             GameplayLayout(
                 sight = sight,
+                flourish = flourish,
                 state = state.copy(pencilBadge = when {
                     account == null -> LOCK_BADGE
                     state.pencilBusy || activeWallet?.busy == true -> "…"
@@ -592,7 +643,7 @@ fun GameScreen(
                 onStudio = viewModel::openBoardStudio,
                 hintBulb = hintBulbEvent,
                 onHintBulbFinished = { hintBulbEvent = null },
-                onRevealStart = onRevealStart,
+                opening = opening,
                 onUndo = {
                     idleTracker.mark()
                     viewModel.onUndo()
@@ -656,6 +707,7 @@ fun GameScreen(
                 elapsedMillis = elapsed,
                 onResume = {
                     feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                    lastOpening = -1
                     viewModel.resumeGame()
                 },
                 onHome = {
@@ -695,11 +747,11 @@ fun GameScreen(
                     Text(message, style = PaperTypography.bodyMedium, color = colors.ink)
                     if (receipt != null && !state.pencilBusy) {
                         if (!state.paused && viewModel.canRecover(receipt)) {
-                            TextButton(onClick = { viewModel.onFastPencil(recovery = receipt) }) {
+                            TextButton(shape = SmallActionShape, onClick = { viewModel.onFastPencil(recovery = receipt) }) {
                                 Text("Restore notes · No new charge")
                             }
                         }
-                        TextButton(onClick = { showReceipt = true }) { Text("View saved result") }
+                        TextButton(shape = SmallActionShape, onClick = { showReceipt = true }) { Text("View saved result") }
                     }
                 }
             }
@@ -730,7 +782,7 @@ private fun FastPencilNoticeDialog(
 ) {
     val colors = LocalSudokuColors.current
     Dialog(onDismissRequest = onDismiss) {
-        PaperCard(
+        PaperDialogCard(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(22.dp)
         ) {
@@ -788,7 +840,7 @@ private fun RewardedOfferDialog(
     val colors = LocalSudokuColors.current
     val limit = RewardedHintAllowance.DEFAULT_FREE_HINTS
     Dialog(onDismissRequest = onDismiss) {
-        PaperCard(
+        PaperDialogCard(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(22.dp)
         ) {
@@ -850,13 +902,14 @@ private fun RewardedOfferDialog(
 @Composable
 private fun GameplayLayout(
     sight: SightAction? = null,
+    flourish: Flourish? = null,
     state: GameUiState,
     elapsedMillis: Long,
     settings: AppSettings,
     review: Boolean,
     hintBulb: HintBulbEvent? = null,
     onHintBulbFinished: () -> Unit = {},
-    onRevealStart: () -> Unit = {},
+    opening: BoardOpening? = null,
     lineGlow: Map<Int, Float>,
     lineScale: Map<Int, Float>,
     scorePopups: List<ScoreEvent> = emptyList(),
@@ -914,6 +967,7 @@ private fun GameplayLayout(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     BoardPane(
+                        flourish = flourish,
                         state = state,
                         review = review,
                         settings = settings,
@@ -926,7 +980,7 @@ private fun GameplayLayout(
                         onLockBubbleFinished = onLockBubbleFinished,
                         hintBulb = hintBulb,
                         onHintBulbFinished = onHintBulbFinished,
-                        onRevealStart = onRevealStart,
+                        opening = opening,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -1107,7 +1161,6 @@ private fun GameplayLayout(
                                 onLockBubbleFinished = {},
                                 hintBulb = null,
                                 onHintBulbFinished = {},
-                                onRevealStart = {},
                                 modifier = Modifier
                                     .weight(1f, fill = false)
                                     .fillMaxWidth()
@@ -1118,6 +1171,7 @@ private fun GameplayLayout(
                             BoardPane(
                                 state = state,
                                 review = false,
+                                flourish = flourish,
                                 settings = settings,
                                 lineGlow = lineGlow,
                                 lineScale = lineScale,
@@ -1129,7 +1183,7 @@ private fun GameplayLayout(
                                 onLockBubbleFinished = onLockBubbleFinished,
                                 hintBulb = hintBulb,
                                 onHintBulbFinished = onHintBulbFinished,
-                                onRevealStart = onRevealStart,
+                                opening = opening,
                                 modifier = Modifier
                                     .weight(1f, fill = false)
                                     .fillMaxWidth(),
@@ -1321,6 +1375,7 @@ internal fun gameplaySizing(width: Dp, height: Dp): GameplaySizing {
 
 @Composable
 private fun BoardPane(
+    flourish: Flourish? = null,
     state: GameUiState,
     review: Boolean,
     settings: AppSettings,
@@ -1334,7 +1389,7 @@ private fun BoardPane(
     onLockBubbleFinished: () -> Unit = {},
     hintBulb: HintBulbEvent? = null,
     onHintBulbFinished: () -> Unit = {},
-    onRevealStart: () -> Unit = {},
+    opening: BoardOpening? = null,
     modifier: Modifier = Modifier,
     contentAlignment: Alignment = Alignment.Center
 ) {
@@ -1371,36 +1426,42 @@ private fun BoardPane(
                     Modifier.clickable { enlarged = !enlarged }.height(controls).padding(vertical = 5.dp).wallpaperContrast(),
                     style = PaperTypography.labelMedium, color = LocalSudokuColors.current.sageAccent)
             }
-            Box(Modifier.size(viewport).then(if (hex) Modifier.horizontalScroll(x).verticalScroll(y) else Modifier)) {
-                SudokuBoard(
-                    geometry = state.geometry,
-                    cells = state.cells,
-                    selectedIndex = if (review) null else state.selectedIndex,
-                    highlightedNumber = if (review) 0 else state.highlightedNumber,
-                    highlightMatchingNumbers = !review && settings.highlightMatchingNumbers,
-                    highlightMistakes = settings.highlightMistakes,
-                    showConflictWarnings = !review && settings.immediateConflictWarnings,
-                    errorIndices = if (review) emptySet() else state.errorIndices,
-                    conflictIndices = if (review) emptySet() else state.conflictIndices,
-                    hintFocusIndices = if (review) emptySet() else state.hintHighlight?.focusIndices.orEmpty(),
-                    hintTargetIndex = if (review) null else state.hintHighlight?.targetIndex,
-                    hintPatternIndices = if (review) emptySet() else state.hintHighlight?.patternIndices.orEmpty(),
-                    hintEliminationIndices = if (review) emptySet() else state.hintHighlight?.eliminationIndices.orEmpty(),
-                    hintCandidateOverlay = if (review) emptyMap() else state.hintHighlight?.candidateOverlay.orEmpty(),
-                    hintEliminatedCandidates = if (review) emptyMap() else state.hintHighlight?.eliminatedCandidates.orEmpty(),
-                    lineGlow = if (review) emptyMap() else lineGlow,
-                    lineScale = if (review) emptyMap() else lineScale,
-                    scorePopups = if (review) emptyList() else scorePopups,
-                    onScorePopupFinished = onScorePopupFinished,
-                    onCellClick = if (review) ({}) else onCellClick,
-                    boardLoadId = if (review) 0 else state.boardLoadId,
-                    lockBubble = if (review) null else lockBubble,
-                    onLockBubbleFinished = if (review) ({}) else onLockBubbleFinished,
-                    hintBulb = if (review) null else hintBulb,
-                    onHintBulbFinished = if (review) ({}) else onHintBulbFinished,
-                    onRevealStart = if (review) ({}) else onRevealStart,
-                    modifier = Modifier.size(boardSize)
-                )
+            Box(Modifier.size(viewport)) {
+                Box(Modifier.matchParentSize().then(if (hex) Modifier.horizontalScroll(x).verticalScroll(y) else Modifier)) {
+                    SudokuBoard(
+                        opening = if (review) null else opening,
+                        manualEntry = state.manualEntry,
+                        geometry = state.geometry,
+                        cells = state.cells,
+                        selectedIndex = if (review) null else state.selectedIndex,
+                        highlightedNumber = if (review) 0 else state.highlightedNumber,
+                        highlightMatchingNumbers = !review && settings.highlightMatchingNumbers,
+                        highlightMistakes = settings.highlightMistakes,
+                        showConflictWarnings = !review && settings.immediateConflictWarnings,
+                        errorIndices = if (review) emptySet() else state.errorIndices,
+                        conflictIndices = if (review) emptySet() else state.conflictIndices,
+                        hintFocusIndices = if (review) emptySet() else state.hintHighlight?.focusIndices.orEmpty(),
+                        hintTargetIndex = if (review) null else state.hintHighlight?.targetIndex,
+                        hintPatternIndices = if (review) emptySet() else state.hintHighlight?.patternIndices.orEmpty(),
+                        hintEliminationIndices = if (review) emptySet() else state.hintHighlight?.eliminationIndices.orEmpty(),
+                        hintCandidateOverlay = if (review) emptyMap() else state.hintHighlight?.candidateOverlay.orEmpty(),
+                        hintEliminatedCandidates = if (review) emptyMap() else state.hintHighlight?.eliminatedCandidates.orEmpty(),
+                        lineGlow = if (review) emptyMap() else lineGlow,
+                        lineScale = if (review) emptyMap() else lineScale,
+                        scorePopups = if (review) emptyList() else scorePopups,
+                        onScorePopupFinished = onScorePopupFinished,
+                        onCellClick = if (review) ({}) else onCellClick,
+                        boardLoadId = if (review) 0 else state.boardLoadId,
+                        lockBubble = if (review) null else lockBubble,
+                        onLockBubbleFinished = if (review) ({}) else onLockBubbleFinished,
+                        hintBulb = if (review) null else hintBulb,
+                        onHintBulbFinished = if (review) ({}) else onHintBulbFinished,
+                        modifier = Modifier.size(boardSize).then(if (state.completion?.perfect == true)
+                            Modifier.border(2.dp, Color(0xFFDCB456), com.paper.sudoku.presentation.game.studio.LocalBoardShape.current)
+                        else Modifier)
+                    )
+                }
+                if (!review && flourish != null) BoardFlourish(flourish)
             }
         }
     }
@@ -1832,7 +1893,8 @@ internal fun ToolButton(
     badgeDescription: String? = null
 ) {
     val colors = LocalSudokuColors.current
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(6.dp)
+    val rotation = animateFloatAsState(if (active) -14f else 0f, spring(.7f, 480f), label = "notes")
     val palette = LocalBoardPalette.current?.takeUnless { it.classic }
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -1862,6 +1924,7 @@ internal fun ToolButton(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(buttonHeight)
+                .paperPress(pressed)
                 .shadow(
                     elevation = if (enabled) 1.5.dp else 0.dp,
                     shape = shape,
@@ -1877,7 +1940,7 @@ internal fun ToolButton(
                 imageVector = icon,
                 contentDescription = label,
                 tint = content,
-                modifier = Modifier.size(iconSize)
+                modifier = Modifier.size(iconSize).graphicsLayer { rotationZ = rotation.value }
             )
             if (badge != null) {
                 Text(
@@ -2015,31 +2078,51 @@ private fun NumberPadButton(
     }
     val borderWidth = if ((isHighlighted && enabled) || (pressed && enabled)) 1.5.dp else 1.dp
 
-    val scale = if (pressed && enabled) 0.96f else 1f
+    val completed = remember { mutableStateOf(isCompleted) }
+    val pulse = remember { Animatable(0f) }
+    LaunchedEffect(isCompleted) {
+        val newlyComplete = isCompleted && !completed.value
+        completed.value = isCompleted
+        pulse.snapTo(0f)
+        if (newlyComplete) {
+            pulse.animateTo(1f, tween(120))
+            pulse.animateTo(0f, spring(.64f, 280f))
+        }
+    }
+    val surface by animateColorAsState(buttonBackground, tween(130), label = "key surface")
     val elevation = when {
         pressed && enabled -> 0.dp
         enabled -> 1.dp
         else -> 0.dp
     }
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(6.dp)
 
     Box(
         modifier = modifier
             .height(buttonHeight)
-            .shadow(elevation = elevation, shape = shape)
-            .clip(shape)
-            .background(color = buttonBackground, shape = shape)
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
                 indication = null
             ) { onClick() }
+            .paperPress(pressed && enabled)
+            .graphicsLayer {
+                val strength = pulse.value
+                scaleX = 1f + .065f * strength
+                scaleY = scaleX
+                translationY = -2.dp.toPx() * strength
+            }
+            .shadow(elevation = elevation, shape = shape)
+            .clip(shape)
+            .background(color = surface, shape = shape)
+            .drawBehind {
+                if (pulse.value > 0f) drawRect(colors.sageAccent, alpha = .22f * pulse.value)
+            }
             .border(
                 width = borderWidth,
                 color = borderColor,
                 shape = shape
-            )
-            .graphicsLayer { scaleX = scale; scaleY = scale },
+            ),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -2285,6 +2368,33 @@ private fun CompletionDivider() {
 }
 
 @Composable
+private fun VictorySeal() {
+    val gold = if (LocalSudokuColors.current.isDark) Color(0xFFFFD582) else Color(0xFFA47019)
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { progress.animateTo(1f, tween(780)) }
+    Box(Modifier.size(104.dp)) {
+        Canvas(Modifier.fillMaxSize()) {
+            val p = progress.value
+            if (p > 0f && p < 1f) repeat(10) { i ->
+                val a = Math.PI * i / 5
+                val radius = size.width * (.38f + .24f * p)
+                val offset = Offset(kotlin.math.cos(a).toFloat(), kotlin.math.sin(a).toFloat()) * radius
+                drawCircle(gold, (if (i % 2 == 0) 2.3.dp else 1.4.dp).toPx(), center + offset,
+                    alpha = kotlin.math.sin(Math.PI * p).toFloat())
+            }
+        }
+        Icon(Icons.Outlined.EmojiEvents, null,
+            Modifier.align(Alignment.BottomEnd).size(34.dp).graphicsLayer {
+                val p = progress.value
+                alpha = (p * 2).coerceAtMost(1f)
+                scaleX = .64f + .36f * p + .21f * kotlin.math.sin(p * Math.PI).toFloat()
+                scaleY = scaleX
+                rotationZ = -12f * (1f - p)
+            }.background(LocalSudokuColors.current.paperElevated, CircleShape).padding(4.dp), tint = gold)
+    }
+}
+
+@Composable
 private fun SuccessMark() {
     val colors = LocalSudokuColors.current
     val progress = remember { Animatable(0f) }
@@ -2365,10 +2475,17 @@ private fun GameCompletedScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Spacer(Modifier.height(10.dp))
-            SuccessMark()
+            Box(contentAlignment = Alignment.Center) {
+                SuccessMark()
+                VictorySeal()
+            }
             Spacer(Modifier.height(14.dp))
             Text(
-                text = "Beautifully solved!",
+                text = when {
+                    summary.perfect -> "Perfect solve!"
+                    summary.isPersonalBest -> "Brilliant work!"
+                    else -> "Beautifully solved!"
+                },
                 fontFamily = HandwrittenFamily,
                 fontSize = opticalSp(44f, OpticalTier.Display),
                 lineHeight = opticalSp(48f, OpticalTier.Display),
@@ -2394,7 +2511,7 @@ private fun GameCompletedScreen(
             )
             Spacer(Modifier.height(24.dp))
 
-            PaperCard(modifier = Modifier.fillMaxWidth()) {
+            PaperCard(modifier = Modifier.fillMaxWidth().paperEntrance(85), cornerRadius = 6.dp) {
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CompletionStat(
@@ -2472,9 +2589,9 @@ private fun GameCompletedScreen(
                 Spacer(Modifier.height(14.dp))
                 PaperPill(
                     text = "New personal best",
-                    containerColor = colors.correct.copy(alpha = 0.12f),
-                    contentColor = colors.correct,
-                    icon = Icons.Outlined.Check
+                    containerColor = Color(0xFFE4AB3F).copy(alpha = 0.16f),
+                    contentColor = if (colors.isDark) Color(0xFFFFD582) else Color(0xFF895907),
+                    icon = Icons.Outlined.EmojiEvents
                 )
             } else if (summary.bestMillis != null) {
                 Spacer(Modifier.height(14.dp))
@@ -2501,7 +2618,7 @@ private fun GameCompletedScreen(
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(4.dp))
-            TextButton(onClick = onViewBoard) {
+            TextButton(shape = SmallActionShape, onClick = onViewBoard) {
                 Text(
                     text = "View solved board",
                     style = PaperTypography.labelMedium,
@@ -2827,7 +2944,7 @@ private fun HintPanel(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    TextButton(
+                    TextButton(shape = SmallActionShape,
                         onClick = onDismiss,
                         modifier = Modifier.height(48.dp)
                     ) {

@@ -1,14 +1,13 @@
 package com.paper.sudoku.presentation.components
 
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.draw.drawBehind
+import kotlin.math.sin
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -46,6 +45,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -74,6 +74,14 @@ import com.paper.sudoku.presentation.theme.opticalSp
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+/** One finite clock shared by the ink present at entry, never by subsequent moves. */
+class BoardOpening internal constructor(private val initial: List<SudokuCell>) {
+    internal val progress = Animatable(0f)
+
+    internal fun includes(index: Int, cell: SudokuCell): Boolean =
+        (cell.value != 0 || cell.notes.isNotEmpty()) && initial.getOrNull(index) == cell
+}
 
 @Composable
 fun SudokuBoard(
@@ -111,15 +119,9 @@ fun SudokuBoard(
     scorePopups: List<ScoreEvent> = emptyList(),
     onScorePopupFinished: (String) -> Unit = {},
     onCellClick: (Int) -> Unit,
-    /**
-     * Identifier of the board load that produced [cells]. Each non-zero
-     * value the board has not yet presented replays the one-time loading
-     * presentation: every visible number - original clues, restored player
-     * entries and hint fills - reveals progressively centre-outward, and
-     * [onRevealStart] fires once. 0 (the default) disables the
-     * presentation: the board is shown complete immediately.
-     */
     boardLoadId: Int = 0,
+    opening: BoardOpening? = null,
+    manualEntry: Int? = null,
     /** Event requesting the "locked cell" speech bubble; null = no bubble. */
     lockBubble: LockBubbleEvent? = null,
     /** Called when the bubble animation finishes so the caller can clear its state. */
@@ -131,14 +133,6 @@ fun SudokuBoard(
     hintBulb: HintBulbEvent? = null,
     /** Called when the bulb animation finishes so the caller can clear its state. */
     onHintBulbFinished: () -> Unit = {},
-    /**
-     * Fired exactly once per board load, on the same frame the first
-     * number begins its reveal animation. Callers use it to start the
-     * one-time loading sound so audio and animation start together. Never
-     * called when [boardLoadId] is 0 or when the load has already been
-     * presented (recomposition, modal return, mid-session review entry).
-     */
-    onRevealStart: () -> Unit = {},
     geometry: BoardGeometry = BoardGeometry.CLASSIC,
     championship: Boolean = false,
     modifier: Modifier = Modifier
@@ -147,9 +141,6 @@ fun SudokuBoard(
     val styled = LocalBoardPalette.current?.classic == false
     val outline = if (championship) RoundedCornerShape(0.dp) else LocalBoardShape.current
     val n = geometry.size
-    val selectedRow = selectedIndex?.let(geometry::row)
-    val selectedCol = selectedIndex?.let(geometry::col)
-    val selectedBox = selectedIndex?.let(geometry::box)
     val selectedValue = selectedIndex?.let { cells.getOrNull(it)?.value } ?: 0
     // The hint bulb anchors to the selected cell while its reminder is on
     // screen; that cell's content is briefly de-emphasised behind it.
@@ -219,67 +210,28 @@ fun SudokuBoard(
             )
         }
 
-        // Centre-outward reveal order, snapshotted once per board load from
-        // every visible number - original clues, restored player entries and
-        // hint fills - so the loading presentation shows the board's full
-        // saved state. Keyed to [boardLoadId] (not [cells]) so in-game moves
-        // never retrigger the sequence; a fresh composition of an already
-        // loaded board re-snapshots from the current cells but presents it
-        // as complete (see [revealed] below), so nothing replays.
-        val revealOrder = remember(boardLoadId) {
-            val center = (n - 1) / 2f
-            geometry.indices
-                .filter { cells[it].value != 0 }
-                .sortedBy { index ->
-                    val row = geometry.row(index) - center
-                    val col = geometry.col(index) - center
-                    row * row + col * col
-                }
+        // Snapshot only committed frames. Initial composition (including rotation,
+        // review, and return from pause) is a baseline, never a gameplay move.
+        val history = remember(boardLoadId, geometry) { BoardHistory(cells, selectedIndex, effectiveNumber) }
+        val move = remember(history, cells) {
+            if (history.cells == cells) null else InkChange(history.cells, manualEntry)
         }
-
-        // Once the loading animation completes, every cell that was in the
-        // initial reveal set is marked as "loaded" and will appear immediately
-        // in subsequent recompositions. Cells populated by gameplay after load
-        // (hints, manual entries) are always visible immediately.
-        var revealed by remember(boardLoadId, revealOrder) {
-            mutableStateOf(if (boardLoadId == 0) revealOrder.toSet() else emptySet())
-        }
-
-        // Track whether the loading animation has finished for this board load.
-        // Once true, all cells that started with a value are visible (either
-        // via progressive reveal or because boardLoadId is 0 for non-loaded boards).
-        val loadingComplete = remember(boardLoadId) {
-            mutableStateOf(boardLoadId == 0 || revealed.size == revealOrder.size)
-        }
-
-        LaunchedEffect(boardLoadId, revealOrder) {
-            if (boardLoadId == 0 || revealed.containsAll(revealOrder)) {
-                loadingComplete.value = true
-                return@LaunchedEffect
+        SideEffect { history.cells = cells }
+        LaunchedEffect(move) {
+            if (move != null) {
+                move.progress.animateTo(1f, tween(205, easing = LinearEasing))
+                move.finished = true
             }
-            // Hold one frame with nothing revealed so the hidden state is drawn,
-            // then stagger the centre-outward reveal.
-            delay(80)
-            // Fire the audio hook on the same frame the first number begins
-            // its reveal, so the one-time loading sound and the animation
-            // start together. The effect is keyed to the board-load
-            // sequence, so this fires exactly once per genuine load and
-            // never on resume, return, recomposition, or mid-session review
-            // entry.
-            onRevealStart()
-            for (batch in revealOrder.chunked(if (geometry == BoardGeometry.HEX) 6 else 1)) {
-                revealed = revealed + batch
-                delay(25)
-            }
-            loadingComplete.value = true
         }
-
-        val selection = remember { Animatable(1f) }
-        LaunchedEffect(selectedIndex) {
-            if (geometry != BoardGeometry.CLASSIC && selectedIndex != null) {
-                selection.snapTo(0f)
-                selection.animateTo(1f, tween(160, easing = FastOutSlowInEasing))
-            }
+        val change = move?.takeUnless { it.finished }
+        val selection = remember(history, selectedIndex, effectiveNumber) {
+            Selection(history.index, history.digit, selectedIndex, effectiveNumber)
+        }
+        SideEffect { history.index = selectedIndex; history.digit = effectiveNumber }
+        LaunchedEffect(selection) { selection.progress.animateTo(1f, tween(130)) }
+        val hintPulse = remember(hintTargetIndex) { Animatable(0f) }
+        LaunchedEffect(hintTargetIndex) {
+            if (hintTargetIndex != null) hintPulse.animateTo(1f, tween(560))
         }
         androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
             val cell = size.width / n
@@ -290,19 +242,22 @@ fun SudokuBoard(
                 val row = geometry.row(index)
                 val col = geometry.col(index)
                 val cellValue = cells[index].value
-                val isSelected = index == selectedIndex
-                val isRelated = selectedIndex != null &&
-                    (row == selectedRow || col == selectedCol ||
-                        geometry.box(index) == selectedBox)
-                val isMatching = highlightMatchingNumbers && effectiveNumber != 0 &&
-                    cellValue == effectiveNumber
-
-                var fill: Color? = null
-                if (isRelated && !isMatching) fill = colors.relatedCell
-                if (isMatching) fill = if (styled && isSelected) colors.matchingCell else colors.matchingNumberCell
-                // Matching selection keeps its sage interior; the pink outline
-                // below remains the strongest selection cue.
-                if (isSelected && !isMatching) fill = colors.pinkAccentSoft
+                fun wash(selected: Int?, digit: Int): Color? {
+                    val matching = highlightMatchingNumbers && digit != 0 && cellValue == digit
+                    return when {
+                        matching -> if (styled && selected == index) colors.matchingCell else colors.matchingNumberCell
+                        selected == index -> colors.pinkAccentSoft
+                        selected != null && (row == geometry.row(selected) || col == geometry.col(selected) ||
+                            geometry.box(index) == geometry.box(selected)) -> colors.relatedCell
+                        else -> null
+                    }
+                }
+                var fill = wash(selectedIndex, effectiveNumber)
+                if (selection.progress.value < 1f) {
+                    val old = wash(selection.index, selection.digit)
+                    if (old != fill) fill = androidx.compose.ui.graphics.lerp(old ?: colors.gridBackground,
+                        fill ?: colors.gridBackground, selection.progress.value)
+                }
                 if (highlightMistakes && index in errorIndices) {
                     fill = if (styled) colors.errorWash else blend(fill ?: colors.gridBackground, colors.error, 0.28f)
                 }
@@ -382,12 +337,12 @@ fun SudokuBoard(
             }
 
             // Selected outline with pink accent, drawn over the grid so it stays crisp.
-            if (selectedIndex != null) {
-                val row = geometry.row(selectedIndex)
-                val col = geometry.col(selectedIndex)
-                val inset = 1.5.dp.toPx() + (1f - selection.value) * cell * 0.08f
+            fun outlineCell(index: Int, strength: Float) {
+                val row = geometry.row(index)
+                val col = geometry.col(index)
+                val inset = 1.5.dp.toPx() + (1f - strength) * cell * .055f
                 drawRect(
-                    color = colors.pinkAccent,
+                    color = colors.pinkAccent, alpha = strength,
                     topLeft = Offset(col * cell + inset, row * cell + inset),
                     size = Size(cell - inset * 2, cell - inset * 2),
                     style = Stroke(width = 2.dp.toPx())
@@ -395,12 +350,22 @@ fun SudokuBoard(
                 // Subtle inner glow
                 val innerInset = 3.5.dp.toPx()
                 drawRect(
-                    color = colors.pinkAccentSoft,
+                    color = colors.pinkAccentSoft, alpha = strength,
                     topLeft = Offset(col * cell + innerInset, row * cell + innerInset),
                     size = Size(cell - innerInset * 2, cell - innerInset * 2),
                     style = Stroke(width = 1.dp.toPx())
                 )
             }
+            val t = selection.progress.value
+            if (selection.index != selectedIndex && t < 1f) selection.index?.let { outlineCell(it, 1f - t) }
+            selectedIndex?.let { outlineCell(it, if (selection.index == it) 1f else t) }
+            if (hintTargetIndex != null && hintTargetIndex in geometry.indices && hintPulse.value < 1f) {
+                val p = hintPulse.value
+                drawCircle(Color(0xFFE8B450), cell * (.21f + .26f * p),
+                    Offset((geometry.col(hintTargetIndex) + .5f) * cell, (geometry.row(hintTargetIndex) + .5f) * cell),
+                    alpha = .72f * (1f - p), style = Stroke(2.dp.toPx()))
+            }
+
 
             // Hint target outline: a crisp blue frame on the deduced cell once
             // the reasoning level (or the revealed answer) is on screen.
@@ -511,11 +476,13 @@ fun SudokuBoard(
                                 geometry = geometry,
                                 cell = cell,
                                 index = index,
-                                revealed = revealed,
+                                opening = opening?.takeIf { it.includes(index, cell) }?.progress,
+                                change = change?.takeIf { it.before[index] != cell },
+                                wrong = index in errorIndices,
+                                wave = lineScale,
                                 numberSize = numberSize,
                                 givenNumberSize = givenNumberSize,
                                 noteSize = noteSize,
-                                numberScale = lineScale[index] ?: 1f,
                                 isError = highlightMistakes && index in errorIndices,
                                 isConflict = showConflictWarnings && index in conflictIndices,
                                 dimmed = index == hintIndex,
@@ -690,17 +657,34 @@ fun FloatingScorePopup(
     }
 }
 
+private class BoardHistory(var cells: List<SudokuCell>, var index: Int?, var digit: Int)
+private class Selection(val index: Int?, val digit: Int, next: Int?, number: Int) {
+    val progress = Animatable(if (index == next && digit == number) 1f else 0f)
+}
+private typealias Progress = Animatable<Float, androidx.compose.animation.core.AnimationVector1D>
+
+private fun Progress?.inkFraction(stagger: Float): Float =
+    if (this == null) 1f else ((value - .58f * stagger) / .42f).coerceIn(0f, 1f)
+
+// One clock for an entire move, even if Fast Pencil changes hundreds of cells.
+private class InkChange(val before: List<SudokuCell>, val manualEntry: Int?) {
+    val progress = Animatable(0f)
+    var finished by mutableStateOf(false)
+}
+
 @Composable
 private fun CellContent(
     geometry: BoardGeometry,
     cell: SudokuCell,
     index: Int,
-    revealed: Set<Int>,
+    opening: Progress?,
+    change: InkChange?,
+    wrong: Boolean,
+    wave: Map<Int, Float>,
     numberSize: androidx.compose.ui.unit.TextUnit,
     givenNumberSize: androidx.compose.ui.unit.TextUnit,
     noteSize: androidx.compose.ui.unit.TextUnit,
     candidateSize: androidx.compose.ui.unit.TextUnit,
-    numberScale: Float,
     isError: Boolean,
     isConflict: Boolean,
     candidateOverlay: Set<Int>? = null,
@@ -709,83 +693,62 @@ private fun CellContent(
     dimmed: Boolean = false
 ) {
     val colors = LocalSudokuColors.current
-    var flashCorrect by remember { mutableStateOf(false) }
-    // While the hint bulb floats over this cell, its number/notes are briefly
-    // de-emphasised so the bulb reads clearly; the content fades back when
-    // the bulb is dismissed (or the cell changes).
-    val dimAlpha by animateFloatAsState(
-        targetValue = if (dimmed) 0.15f else 1f,
-        animationSpec = tween(
-            durationMillis = if (dimmed) 160 else 220,
-            easing = FastOutSlowInEasing
-        ),
-        label = "cell-dim-$index"
-    )
-    LaunchedEffect(cell.value) {
-        if (!cell.given && !cell.hinted && cell.value != 0 && !isError && !cell.isError) {
-            flashCorrect = true
-            delay(360)
-            flashCorrect = false
-        } else {
-            flashCorrect = false
+    val dimAlpha by animateFloatAsState(if (dimmed) .15f else 1f, tween(if (dimmed) 160 else 220), label = "hint dim")
+    val old = change?.before?.get(index)
+    val manual = change?.manualEntry == index && cell.value != 0 && old?.value != cell.value
+    val mistake = manual && wrong && isError
+    val center = (geometry.size - 1) / 2f
+    val stagger = (kotlin.math.abs(cell.row - center) + kotlin.math.abs(cell.col - center)) / geometry.size
+    Box(Modifier.fillMaxSize().drawBehind {
+        if (mistake) {
+            val t = change!!.progress.value
+            if (t < 1f) drawRect(colors.error, alpha = .19f * sin(Math.PI * t).toFloat())
         }
-    }
-
-    AnimatedContent(
-        targetState = cell.value,
-        transitionSpec = {
-            (fadeIn(tween(150)) + scaleIn(tween(180), initialScale = 0.72f)) togetherWith
-                fadeOut(tween(90))
-        },
-        label = "cell-value"
-    ) { value ->
-        if (value != 0) {
-            // Cells that appear during board loading (given clues, restored player
-            // entries, restored hints) participate in the progressive reveal. Cells
-            // populated by *current* gameplay operations (new hints, manual entries)
-            // must appear immediately and bypass the reveal animation.
-            val isRevealTarget = (cell.given || cell.hinted || index in revealed)
-            val isGameplayValue = cell.hinted && index !in revealed
-            // Must be composed unconditionally so the animation node exists from the
-            // first frame; it simply animates 0→1 when the index enters `revealed`.
-            val revealProgress by animateFloatAsState(
-                targetValue = if (isRevealTarget && !isGameplayValue) (if (revealed.contains(index)) 1f else 0f) else 1f,
-                animationSpec = tween(
-                    durationMillis = 250,
-                    easing = FastOutSlowInEasing
-                ),
-                label = "cell-reveal-$index"
-            )
-            // Cells in the reveal set appear progressively; gameplay-introduced
-            // values and non-given cells that weren't in the initial set are
-            // visible immediately.
-            val revealedYet = isGameplayValue || !isRevealTarget || revealed.contains(index)
-            if (revealedYet) {
-                val color = when {
+    }, contentAlignment = Alignment.Center) {
+        // Outgoing ink is not a second accessible value.
+        if (old != null && old.value != 0 && old.value != cell.value) {
+            Text(geometry.symbol(old.value), color = if (old.isError) colors.error else colors.userNumber,
+                fontSize = numberSize, lineHeight = numberSize,
+                fontFamily = if (geometry != BoardGeometry.CLASSIC) HandwrittenFamily else null,
+                modifier = Modifier.clearAndSetSemantics {}.graphicsLayer {
+                    val p = (change.progress.value * 1.55f).coerceAtMost(1f)
+                    alpha = 1f - p
+                    scaleX = 1f - .22f * p
+                    scaleY = scaleX
+                })
+        }
+        if (cell.value != 0) {
+            Text(
+                text = geometry.symbol(cell.value),
+                fontFamily = if (geometry != BoardGeometry.CLASSIC) HandwrittenFamily else null,
+                modifier = Modifier.graphicsLayer {
+                    val t = change?.progress?.value ?: 1f
+                    val p = opening.inkFraction(stagger)
+                    val entry = when {
+                        t == 1f -> 1f
+                        manual && !wrong -> if (t < .57f) .78f + .305f * FastOutSlowInEasing.transform(t / .57f)
+                            else 1f + .085f * (1f - FastOutSlowInEasing.transform((t - .57f) / .43f))
+                        mistake -> 1f
+                        else -> .87f + .13f * FastOutSlowInEasing.transform(t)
+                    }
+                    translationX = if (mistake && t < 1f)
+                        2.8.dp.toPx() * sin(t * 4 * Math.PI).toFloat() * (1f - t) else 0f
+                    alpha = dimAlpha * p * (.32f + .68f * (t * 2f).coerceAtMost(1f))
+                    scaleX = (.82f + .18f * p) * entry * (wave[index] ?: 1f)
+                    scaleY = scaleX
+                },
+                fontSize = if (cell.given) givenNumberSize else numberSize,
+                lineHeight = numberSize,
+                fontWeight = if (cell.given) FontWeight.Medium else FontWeight.Normal,
+                color = when {
                     cell.hinted -> colors.hint
                     isError -> colors.error
                     cell.given -> colors.fixedClue
-                    flashCorrect -> colors.sageAccent
+                    manual && !wrong -> colors.sageAccent
                     else -> colors.userNumber
-                }
-                val baseScale = if (isRevealTarget && !isGameplayValue) 0.8f + 0.2f * revealProgress else 1f
-                Text(
-                    text = geometry.symbol(value),
-                    fontFamily = if (geometry != BoardGeometry.CLASSIC) HandwrittenFamily else null,
-                    modifier = Modifier
-                        .graphicsLayer {
-                            alpha = dimAlpha * (if (isRevealTarget && !isGameplayValue) revealProgress else 1f)
-                            scaleX = baseScale * numberScale
-                            scaleY = baseScale * numberScale
-                        },
-                    fontSize = if (cell.given) givenNumberSize else numberSize,
-                    lineHeight = numberSize,
-                    fontWeight = if (cell.given) FontWeight.Medium else FontWeight.Normal,
-                    color = color,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1
-                )
-            }
+                },
+                textAlign = TextAlign.Center, maxLines = 1
+            )
         } else if (!candidateOverlay.isNullOrEmpty()) {
             // Temporary hint candidates: a presentation-only stand-in for this
             // cell's contents. The player's real notes are never read or edited.
@@ -802,15 +765,20 @@ private fun CellContent(
                     fontSize = candidateSize
                 )
             }
-        } else if (cell.notes.isNotEmpty()) {
+        } else if (cell.notes.isNotEmpty() || !old?.notes.isNullOrEmpty()) {
             // Same dimming as the number above: notes behind the bulb fade
             // out and smoothly return with it.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = dimAlpha }
+                    .graphicsLayer {
+                        val p = opening.inkFraction(stagger)
+                        alpha = dimAlpha * p
+                        scaleX = .82f + .18f * p
+                        scaleY = scaleX
+                    }
             ) {
-                NoteGrid(geometry, notes = cell.notes, fontSize = noteSize)
+                NoteGrid(geometry, cell.notes, noteSize, old?.notes ?: cell.notes, change?.progress, stagger)
             }
         }
     }
@@ -820,7 +788,10 @@ private fun CellContent(
 private fun NoteGrid(
     geometry: BoardGeometry,
     notes: Set<Int>,
-    fontSize: androidx.compose.ui.unit.TextUnit
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    previous: Set<Int>,
+    progress: Progress?,
+    stagger: Float
 ) {
     val colors = LocalSudokuColors.current
     Column(
@@ -838,8 +809,18 @@ private fun NoteGrid(
                             .fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (digit in notes) {
+                        val added = digit in notes && digit !in previous
+                        val removed = digit !in notes && digit in previous
+                        if (digit in notes || removed) {
                             Text(
+                                modifier = if (!added && !removed) Modifier else Modifier
+                                    .then(if (removed) Modifier.clearAndSetSemantics {} else Modifier)
+                                    .graphicsLayer {
+                                        val p = (((progress?.value ?: 1f) - .22f * stagger) / .78f).coerceIn(0f, 1f)
+                                        alpha = if (added) p else 1f - p
+                                        scaleX = .8f + .2f * alpha
+                                        scaleY = scaleX
+                                    },
                                 text = geometry.symbol(digit),
                                 fontSize = fontSize,
                                 lineHeight = fontSize,

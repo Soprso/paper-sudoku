@@ -123,7 +123,7 @@ internal fun AccountScreen(
             }
             if (busy) CircularProgressIndicator(color = colors.accent)
             if (!restored) {
-                Button(
+                Button(shape = SmallActionShape,
                     enabled = !busy && (restore || accepted),
                     colors = ButtonDefaults.buttonColors(containerColor = if (restore) colors.accent else colors.error),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),

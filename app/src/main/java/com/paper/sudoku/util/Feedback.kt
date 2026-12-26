@@ -13,10 +13,9 @@ import androidx.compose.ui.platform.LocalView
 import com.paper.sudoku.R
 
 /**
- * Application UI interactions are silent; optional haptics remain. The sole
+ * Application UI interactions are silent; optional haptics remain. The main
  * recurring application sound is [correctEntry], for an accepted correct manual
- * value. [reveal] accompanies the one-time original-clue number reveal on a
- * brand-new board.
+ * value. [reveal] accompanies the one-time ink reveal on gameplay entry.
  */
 class FeedbackController(
     private val context: Context,
@@ -38,15 +37,40 @@ class FeedbackController(
     private val revealSampleId: Int
     @Volatile private var ready = false
     @Volatile private var revealReady = false
+    private var revealStream = 0
+    private val accents = mutableMapOf<Int, Int>()
+    private var accentStream = 0
+
+    fun prepareAccents() {
+        if (released || accents.isNotEmpty()) return
+        for (sample in listOf(R.raw.paper_pair, R.raw.paper_trio, R.raw.paper_glint)) {
+            accents[sample] = soundPool.load(context, sample, 1)
+        }
+    }
+
+    fun silenceAccent() {
+        if (!released && accentStream != 0) soundPool.stop(accentStream)
+        accentStream = 0
+    }
+
+    fun accent(sample: Int, sound: Boolean) {
+        if (!sound || released) return
+        val id = accents[sample] ?: return
+        silenceAccent()
+        accentStream = soundPool.play(id, .19f, .19f, 0, 0, 1f)
+    }
 
     init {
+        // Install the listener before asking SoundPool to decode cached samples.
+        soundPool.setOnLoadCompleteListener { _, loadedId, status -> sampleLoaded(loadedId, status) }
         sampleId = soundPool.load(context, R.raw.correct_number_pop, 1)
         revealSampleId = soundPool.load(context, R.raw.paper_loading, 1)
-        soundPool.setOnLoadCompleteListener { _, loadedId, status ->
-            if (status != 0) return@setOnLoadCompleteListener
-            if (loadedId == sampleId) ready = true
-            if (loadedId == revealSampleId) revealReady = true
-        }
+    }
+
+    private fun sampleLoaded(loadedId: Int, status: Int) {
+        if (status != 0) return
+        if (loadedId == sampleId) ready = true
+        if (loadedId == revealSampleId) revealReady = true
     }
 
     /** A tactile click for primary interactions (navigation, cards, buttons). */
@@ -84,11 +108,7 @@ class FeedbackController(
     }
 
     /**
-     * A gentle clue-reveal flourish played once as the new-board clue reveal
-     * begins. It complements the centre-outward animation and rings out over
-     * the whole sequence. Respects the existing sound preference; never
-     * overlaps because the SoundPool allows only one stream and it is not
-     * looped.
+     * Stop only the previous opening stream, leaving entry and wave pops intact.
      *
      * The [R.raw.paper_loading] asset is a ~1 s MP3 (48 kHz stereo) whose
      * decoded peak overshoots full scale (≈ +3 dBFS, RMS ≈ -11 dBFS). It is
@@ -97,10 +117,14 @@ class FeedbackController(
      * pitch/speed/other effects are applied — the original character is kept.
      */
     fun reveal(sound: Boolean) {
+        stopReveal()
         if (!sound || released || !revealReady) return
-        runCatching {
-            soundPool.play(revealSampleId, 0.30f, 0.30f, 1, 0, 1f)
-        }
+        revealStream = soundPool.play(revealSampleId, 0.30f, 0.30f, 1, 0, 1f)
+    }
+
+    fun stopReveal() {
+        if (!released && revealStream != 0) soundPool.stop(revealStream)
+        revealStream = 0
     }
 
     /** True once the reveal sample has finished loading into the SoundPool. */

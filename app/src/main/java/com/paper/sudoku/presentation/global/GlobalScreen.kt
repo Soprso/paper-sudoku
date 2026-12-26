@@ -1,5 +1,8 @@
 package com.paper.sudoku.presentation.global
 
+import com.paper.sudoku.presentation.components.paperEntrance
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -84,7 +87,8 @@ internal fun GlobalScreen(
                 else -> colors.accentSoft
             }
             PaperCard(
-                modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) {
+                cornerRadius = 10.dp,
+                modifier = Modifier.fillMaxWidth().paperEntrance().clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button) {
                     tap()
                     onOpen(card.route)
                 },

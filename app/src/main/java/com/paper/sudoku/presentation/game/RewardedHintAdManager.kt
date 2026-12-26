@@ -12,6 +12,9 @@ import com.google.android.gms.ads.rewarded.RewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
 import com.google.android.gms.ads.rewarded.ServerSideVerificationOptions
 import com.paper.sudoku.BuildConfig
+import com.paper.sudoku.SudokuApplication
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import com.paper.sudoku.domain.model.BoardSkinId
 import com.paper.sudoku.domain.model.BoardWallpaper
 
@@ -61,6 +64,18 @@ class RewardedHintAdManager(
     /** Loads an ad if none is ready, also discarding one that has expired. */
     fun preload() {
         if (adUnitId.isBlank() || released || loading || showing) return
+        // A restored game can request an ad before the first Home visit. Only
+        // the ad request waits for SDK setup, never the activity or its UI.
+        val app = appContext as? SudokuApplication
+        if (app != null && !app.adsInitialization.isCompleted) {
+            loading = true
+            app.applicationScope.launch(Dispatchers.Main) {
+                app.adsInitialization.join()
+                loading = false
+                if (!released) preload()
+            }
+            return
+        }
         val current = rewardedAd
         if (current != null && !isExpired()) return
         if (current != null) {

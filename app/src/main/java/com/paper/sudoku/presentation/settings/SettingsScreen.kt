@@ -1,5 +1,8 @@
 package com.paper.sudoku.presentation.settings
 
+import com.paper.sudoku.presentation.components.PaperDialogCard
+import com.paper.sudoku.presentation.components.SmallActionShape
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -765,7 +768,7 @@ private fun SettingsGroup(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)
         ) {
-            Column { content() }
+            Column(Modifier.animateContentSize()) { content() }
         }
     }
 }
@@ -824,7 +827,7 @@ private fun LimitChoice(
     val colors = LocalSudokuColors.current
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(SmallActionShape)
             .background(if (selected) colors.accent else colors.paperSecondary)
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .heightIn(min = 48.dp)
@@ -847,7 +850,7 @@ private fun FontChoice(font: AppFont, selected: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(SmallActionShape)
             .background(if (selected) colors.sageAccentSoft else colors.paperSecondary.copy(alpha = 0.5f))
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .heightIn(min = 72.dp)
@@ -938,7 +941,7 @@ private fun ConfirmDialog(
 ) {
     Dialog(onDismissRequest = onDismiss) {
         val colors = LocalSudokuColors.current
-        PaperCard(
+        PaperDialogCard(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(22.dp)
         ) {
@@ -963,7 +966,7 @@ private fun ConfirmDialog(
                     Spacer(Modifier.width(6.dp))
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(SmallActionShape)
                             .background(confirmColor)
                             .clickable(onClick = onConfirm)
                             .padding(horizontal = 20.dp, vertical = 12.dp)
@@ -991,7 +994,7 @@ private fun InfoDialog(
 ) {
     Dialog(onDismissRequest = onDismiss) {
         val colors = LocalSudokuColors.current
-        PaperCard(
+        PaperDialogCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 560.dp),

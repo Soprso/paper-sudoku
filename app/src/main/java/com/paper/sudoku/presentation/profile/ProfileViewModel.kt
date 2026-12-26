@@ -20,6 +20,8 @@ import com.paper.sudoku.domain.achievements.AchievementUiState
 import com.paper.sudoku.domain.model.PlayerProfile
 import com.paper.sudoku.domain.model.ProfileStatistics
 import com.paper.sudoku.domain.model.StatisticsOverview
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +36,7 @@ data class ProfileUiState(
     val error: String? = null,
     val overview: StatisticsOverview? = null,
     val stats: ProfileStatistics? = null,
+    val history: ProfileHistory? = null,
     val profile: PlayerProfile = PlayerProfile(),
     val achievements: AchievementUiState? = null,
     val challengeVaultPurchased: Boolean = false,
@@ -90,7 +93,7 @@ class ProfileViewModel(
                 }
                 _state.update {
                     if (it.account?.uid == account?.uid) it.copy(account = account)
-                    else it.copy(account = account, overview = null, stats = null, achievements = null, isLoading = true)
+                    else it.copy(account = account, overview = null, stats = null, history = null, achievements = null, isLoading = true)
                 }
                 if (PartitionIds.normalize(account?.uid) == cloudSync.activePartition.value &&
                     _state.value.overview == null) refresh()
@@ -135,6 +138,15 @@ class ProfileViewModel(
             try {
                 val overview = statisticsRepository.overview(LocalDate.now())
                 val stats = statisticsRepository.profileStatistics()
+                // Project only dated results. Keep grids and other Room fields out of UI state.
+                val history = runCatching {
+                    withContext(Dispatchers.Default) {
+                        val rows = statisticsRepository.recentCompletions()
+                        check(rows.all { it.ownerUid == owner })
+                        ProfileHistory.from(rows, stats)
+                    }
+                }.getOrNull()
+                ensureActive()
                 // Recognise historical progress and surface any pending unlocks.
                 val achievements = runCatching {
                     achievementsRepository.evaluate(LocalDate.now(), expectedOwner = owner, refreshCredits = true)
@@ -148,6 +160,7 @@ class ProfileViewModel(
                         error = null,
                         overview = overview.copy(totalScore = achievements?.rank?.score ?: overview.totalScore),
                         stats = stats,
+                        history = history,
                         achievements = achievements
                     )
                 }
@@ -230,7 +243,7 @@ class ProfileViewModel(
         // Hide the previous partition's numbers immediately; the repository
         // reload below runs against the newly active owner.
         _state.update {
-            it.copy(overview = null, stats = null, achievements = null, isLoading = true)
+            it.copy(overview = null, stats = null, history = null, achievements = null, isLoading = true)
         }
         refresh()
     }

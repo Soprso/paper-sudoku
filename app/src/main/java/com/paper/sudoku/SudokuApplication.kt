@@ -31,6 +31,7 @@ import com.paper.sudoku.data.repository.PuzzleRepository
 import com.paper.sudoku.data.repository.StatisticsRepository
 import com.paper.sudoku.domain.engine.SudokuGenerator
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -80,26 +81,29 @@ class SudokuApplication : Application() {
             .build()
     }
 
-    override fun onCreate() {
-        super.onCreate()
-        if (!Build.FINGERPRINT.contains("robolectric")) configureFirestore()
-        reminderNotificationManager.ensureChannel()
-        // Mobile Ads is initialised exactly once per process, before the first
-        // rewarded ad is loaded. Robolectric skips it because unit tests never
-        // exercise the real SDK or any ad traffic.
+    // The activity starts this once after presentation. No launch or Home
+    // readiness signal depends on the ads SDK loading its modules or WebView.
+    internal val adsInitialization = applicationScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
         if (!Build.FINGERPRINT.contains("robolectric")) {
             runCatching {
                 if (BuildConfig.DEBUG && BuildConfig.COSMETIC_A015_INTEGRATION) {
                     configureCosmeticTestDevice()
                 }
-                MobileAds.initialize(this)
+                MobileAds.initialize(this@SudokuApplication)
             }
                 .onFailure { exception ->
                     Log.w("SudokuApplication", "Mobile Ads initialisation failed", exception)
                 }
         }
+    }
 
-        applicationScope.launch {
+    override fun onCreate() {
+        super.onCreate()
+        applicationScope.launch(Dispatchers.IO) { reminderNotificationManager.ensureChannel() }
+        applicationScope.launch(Dispatchers.IO) {
+            // Install the offline policy before publishing the partition or
+            // starting any clients that can read from Firestore.
+            if (!Build.FINGERPRINT.contains("robolectric")) configureFirestore()
             // Resolve the persisted Firebase session into a local partition and
             // migrate pre-partition data exactly once before anything reads it.
             val initialUid = runCatching { authRepository.currentAccount.value?.uid }

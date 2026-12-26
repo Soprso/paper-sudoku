@@ -106,6 +106,7 @@ class HomeResumeTest {
             ) as T
         })[HomeViewModel::class.java]
         val state = withTimeout(30_000) { vm.state.first { !it.isLoading && it.daily != null } }
+        assertEquals(HomeLoadStage.READY, state.loadStage)
         assertNull(state.dbError)
         assertEquals(2, state.activeGames.size)
         val sorted = state.activeGames.values.sortedByDescending { it.lastPlayedAt }

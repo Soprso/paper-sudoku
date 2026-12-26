@@ -145,6 +145,7 @@ class ProfileViewModelTest {
 
         // Then: Should show guest statistics (1 completed game)
         assertEquals(1, viewModel.state.value.overview?.totalCompleted)
+        assertEquals(100, viewModel.state.value.history?.solves?.single()?.score)
         assertNull(viewModel.state.value.account) // No account yet
 
         // When: Sign in to account A
@@ -156,6 +157,7 @@ class ProfileViewModelTest {
         assertEquals("uid-a", partitions.active.value)
         assertEquals("uid-a", viewModel.state.value.account?.uid)
         assertEquals(0, viewModel.state.value.overview?.totalCompleted)
+        assertEquals(0, viewModel.state.value.history?.solves?.size)
     }
 
     @Test
@@ -226,6 +228,7 @@ class ProfileViewModelTest {
         assertEquals("uid-b", partitions.active.value)
         assertEquals("uid-b", viewModel.state.value.account?.uid)
         assertEquals(0, viewModel.state.value.overview?.totalCompleted)
+        assertEquals(0, viewModel.state.value.history?.solves?.size)
     }
 
     @Test
@@ -295,6 +298,7 @@ class ProfileViewModelTest {
         assertEquals(PartitionIds.GUEST, partitions.active.value)
         assertNull(viewModel.state.value.account)
         assertEquals(0, viewModel.state.value.overview?.totalCompleted)
+        assertEquals(0, viewModel.state.value.history?.solves?.size)
     }
 
     @Test
@@ -344,6 +348,7 @@ class ProfileViewModelTest {
         assertEquals("uid-a", partitions.active.value)
         assertEquals("uid-a", viewModel.state.value.account?.uid)
         assertEquals(0, viewModel.state.value.overview?.totalCompleted)
+        assertEquals(0, viewModel.state.value.history?.solves?.size)
     }
 
     private suspend fun waitForOverview(viewModel: ProfileViewModel) {

@@ -2,34 +2,28 @@ package com.paper.sudoku.presentation.shop
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,31 +36,24 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.paper.sudoku.domain.model.AppSettings
 import com.paper.sudoku.domain.shop.ShopPuzzle
 import com.paper.sudoku.domain.shop.ShopPuzzleCatalog
-import com.paper.sudoku.presentation.components.PaperCard
-import com.paper.sudoku.presentation.components.PaperPill
-import com.paper.sudoku.presentation.components.PrimaryActionButton
-import com.paper.sudoku.presentation.components.QuietActionButton
-import com.paper.sudoku.presentation.components.SectionLabel
+import com.paper.sudoku.presentation.components.PaperDialogCard
+import com.paper.sudoku.presentation.components.SmallActionShape
 import com.paper.sudoku.presentation.components.paperTexture
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
-import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.PaperTypography
 import com.paper.sudoku.presentation.theme.difficultyColor
-import com.paper.sudoku.presentation.theme.opticalSp
 import com.paper.sudoku.util.rememberFeedbackController
 
 /**
  * The Challenge Vault: the full, unchanged Puzzle Shop collection.
  *
  * This screen is opened from the Shop's Puzzles tab and preserves the original
- * two-column cards, thumbnails, difficulty labels, technique tags and the
+ * thumbnails, difficulty labels, technique tags and the
  * existing shop session loading path.
  */
 @Composable
@@ -108,8 +95,8 @@ fun PuzzleCollectionScreen(
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .size(48.dp)
+                    .clip(SmallActionShape)
                     .background(colors.paperSecondary)
                     .clickable {
                         feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
@@ -128,15 +115,8 @@ fun PuzzleCollectionScreen(
             Column(Modifier.weight(1f)) {
                 Text(
                     text = "The Challenge Vault",
-                    style = PaperTypography.headlineMedium,
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "Choose your next challenge.",
-                    style = PaperTypography.bodyMedium,
-                    color = colors.inkSecondary
+                    style = PaperTypography.titleLarge,
+                    color = colors.ink
                 )
                 if (vaultPurchased) {
                     Text(
@@ -149,56 +129,22 @@ fun PuzzleCollectionScreen(
         }
 
         if (vaultPurchased || visiblePuzzles.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 24.dp, top = 12.dp, end = 24.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                SectionLabel("All challenges", modifier = Modifier.weight(1f))
-                Text(
-                    text = "${state.completedCount} of ${state.totalPuzzles} completed",
-                    style = PaperTypography.labelSmall,
-                    color = if (state.totalPuzzles > 0 && state.completedCount == state.totalPuzzles) {
-                        colors.correct
-                    } else {
-                        colors.inkFaint
-                    }
-                )
-            }
+            Text("${state.completedCount} of ${state.totalPuzzles} completed", Modifier.padding(start = 20.dp, top = 8.dp),
+                style = PaperTypography.labelLarge, color = colors.inkSecondary)
 
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
                 state = listState,
-                contentPadding = PaddingValues(start = 24.dp, top = 12.dp, end = 24.dp, bottom = 32.dp),
+                contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                items(visiblePuzzles.chunked(2), key = { row -> row.joinToString("|") { it.id } }) { row ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        row.forEach { puzzle ->
-                            ShopPuzzleCard(
-                                puzzle = puzzle,
-                                solved = puzzle.id in state.solvedPuzzleIds,
-                                locked = false,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
-                                    if (puzzle.id in state.solvedPuzzleIds) {
-                                        solvedChoicePuzzle = puzzle
-                                    } else {
-                                        onOpenPuzzle(puzzle, false)
-                                    }
-                                }
-                            )
-                        }
-                        repeat(2 - row.size) {
-                            Spacer(Modifier.weight(1f))
-                        }
+                items(visiblePuzzles, key = { it.id }) { puzzle ->
+                    ShopPuzzleCard(puzzle, puzzle.id in state.solvedPuzzleIds) {
+                        feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                        if (puzzle.id in state.solvedPuzzleIds) solvedChoicePuzzle = puzzle
+                        else onOpenPuzzle(puzzle, false)
                     }
                 }
 
@@ -270,8 +216,6 @@ fun PuzzleCollectionScreen(
 private fun ShopPuzzleCard(
     puzzle: ShopPuzzle,
     solved: Boolean,
-    locked: Boolean,
-    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val colors = LocalSudokuColors.current
@@ -284,128 +228,24 @@ private fun ShopPuzzleCard(
         label = "shop-card-scale"
     )
 
-    PaperCard(
-        modifier = modifier
-            .scale(scale)
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
-        contentPadding = PaddingValues(12.dp),
-        containerColor = colors.paperElevated,
-        cornerRadius = 18.dp
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(74.dp)
-            ) {
-                PuzzleThumbnail(
-                    grid = puzzle.grid,
-                    accent = tint,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(colors.paperSecondary)
-                        .border(1.dp, colors.border, RoundedCornerShape(11.dp))
-                )
-                if (locked) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(5.dp)
-                            .background(colors.paperElevated, RoundedCornerShape(50))
-                            .border(1.dp, colors.border, RoundedCornerShape(50))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Lock,
-                            contentDescription = "Locked",
-                            tint = colors.inkSecondary,
-                            modifier = Modifier.size(11.dp)
-                        )
-                        Spacer(Modifier.width(3.dp))
-                        Text(
-                            text = "Premium",
-                            style = PaperTypography.labelSmall,
-                            color = colors.inkSecondary,
-                            maxLines = 1
-                        )
-                    }
-                } else if (solved) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(5.dp)
-                            .background(colors.paperElevated, RoundedCornerShape(50))
-                            .border(
-                                1.dp,
-                                colors.correct.copy(alpha = 0.45f),
-                                RoundedCornerShape(50)
-                            )
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.CheckCircle,
-                            contentDescription = "Solved",
-                            tint = colors.correct,
-                            modifier = Modifier.size(11.dp)
-                        )
-                        Spacer(Modifier.width(3.dp))
-                        Text(
-                            text = "Solved",
-                            style = PaperTypography.labelSmall.copy(
-                                fontSize = opticalSp(9f, OpticalTier.Label),
-                                lineHeight = opticalSp(11f, OpticalTier.Label)
-                            ),
-                            color = colors.correct,
-                            maxLines = 1
-                        )
+    Surface(Modifier.fillMaxWidth().scale(scale).clickable(interactionSource, indication = null, onClick = onClick),
+        shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, colors.border), color = colors.paperElevated) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                PuzzleThumbnail(puzzle.grid, tint, Modifier.size(68.dp).background(colors.paperSecondary))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(puzzle.title, style = PaperTypography.titleMedium, color = colors.ink)
+                    Text("${puzzle.difficulty.displayName} · ${puzzle.clues} clues",
+                        style = PaperTypography.labelLarge, color = colors.inkSecondary)
+                    if (solved) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.CheckCircle, null, Modifier.size(16.dp), tint = colors.correct)
+                        Text(" Solved", style = PaperTypography.labelMedium, color = colors.correct)
                     }
                 }
             }
-            Text(
-                text = puzzle.title,
-                style = PaperTypography.titleSmall.copy(
-                    fontSize = opticalSp(15f, OpticalTier.Body),
-                    lineHeight = opticalSp(19f, OpticalTier.Body)
-                ),
-                color = colors.ink,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            PaperPill(
-                text = puzzle.difficulty.displayName,
-                containerColor = tint.copy(alpha = 0.13f),
-                contentColor = tint
-            )
-            Text(
-                text = puzzle.description,
-                style = PaperTypography.bodySmall.copy(
-                    fontSize = opticalSp(12f, OpticalTier.Body),
-                    lineHeight = opticalSp(16f, OpticalTier.Body)
-                ),
-                color = colors.inkSecondary,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = puzzle.advancedTechniques.joinToString(" · ") { it.displayName },
-                style = PaperTypography.labelSmall.copy(
-                    fontSize = opticalSp(10f, OpticalTier.Label),
-                    lineHeight = opticalSp(13f, OpticalTier.Label)
-                ),
-                color = colors.inkFaint,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "${puzzle.clues} clues",
-                style = PaperTypography.labelSmall.copy(
-                    fontSize = opticalSp(10f, OpticalTier.Label)
-                ),
-                color = colors.inkFaint
-            )
+            Text(puzzle.description, style = PaperTypography.bodyMedium, color = colors.inkSecondary)
+            if (puzzle.advancedTechniques.isNotEmpty()) Text(puzzle.advancedTechniques.joinToString(" · ") { it.displayName },
+                style = PaperTypography.labelMedium, color = colors.inkSecondary)
         }
     }
 }
@@ -485,11 +325,11 @@ private fun SolvedPuzzleChoiceDialog(
 ) {
     val colors = LocalSudokuColors.current
     Dialog(onDismissRequest = onDismiss) {
-        PaperCard(
+        PaperDialogCard(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(22.dp)
         ) {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     text = puzzle.title,
                     style = PaperTypography.titleLarge,
@@ -503,17 +343,13 @@ private fun SolvedPuzzleChoiceDialog(
                     color = colors.inkSecondary
                 )
                 Spacer(Modifier.height(20.dp))
-                PrimaryActionButton(
-                    text = "Review completed puzzle",
-                    onClick = onReview,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Button(onReview, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = SmallActionShape) {
+                    Text("Review completed puzzle")
+                }
                 Spacer(Modifier.height(4.dp))
-                QuietActionButton(
-                    text = "Replay puzzle",
-                    onClick = onReplay,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                TextButton(onReplay, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = SmallActionShape) {
+                    Text("Replay puzzle")
+                }
             }
         }
     }
@@ -527,11 +363,11 @@ private fun ReplayPuzzleDialog(
 ) {
     val colors = LocalSudokuColors.current
     Dialog(onDismissRequest = onDismiss) {
-        PaperCard(
+        PaperDialogCard(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(22.dp)
         ) {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
                     text = "Replay this puzzle?",
                     style = PaperTypography.titleLarge,
@@ -545,17 +381,13 @@ private fun ReplayPuzzleDialog(
                     color = colors.inkSecondary
                 )
                 Spacer(Modifier.height(20.dp))
-                PrimaryActionButton(
-                    text = "Clear & Replay",
-                    onClick = onConfirm,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Button(onConfirm, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = SmallActionShape) {
+                    Text("Clear & Replay")
+                }
                 Spacer(Modifier.height(4.dp))
-                QuietActionButton(
-                    text = "Cancel",
-                    onClick = onDismiss,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                TextButton(onDismiss, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = SmallActionShape) {
+                    Text("Cancel")
+                }
             }
         }
     }

@@ -1,5 +1,6 @@
 package com.paper.sudoku.presentation.home
 
+import com.paper.sudoku.presentation.components.paperEntrance
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -44,7 +45,7 @@ internal fun HomeTone.foreground(): Color =
 
 @Composable
 internal fun homeSupportingInk(): Color =
-    lerp(LocalSudokuColors.current.ink, LocalSudokuColors.current.paperElevated, 0.25f)
+    lerp(LocalSudokuColors.current.ink, LocalSudokuColors.current.paperElevated, 0.17f)
 
 /**
  * Opaque paper, two feathered pools of pigment and a broad curved ribbon.
@@ -60,15 +61,15 @@ internal fun HomeCard(
 ) {
     val colors = LocalSudokuColors.current
     val dark = colors.paper.luminance() < 0.5f
-    val base = if (dark) lerp(colors.paperElevated, tone.nightInk, 0.035f) else Color(0xFFFFFEFA)
-    val pigment = if (dark) lerp(base, tone.nightInk, 0.16f) else tone.wash
+    val base = lerp(colors.paperElevated, tone.foreground(), if (dark) .028f else .012f)
+    val pigment = if (dark) lerp(base, tone.nightInk, 0.13f) else tone.wash
     Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(22.dp),
+        modifier = modifier.paperEntrance(tone.ordinal * 17),
+        shape = RoundedCornerShape(10.dp),
         color = base,
         contentColor = colors.ink,
-        border = BorderStroke(1.dp, if (dark) colors.border else Color(0xFFE8E3D9)),
-        shadowElevation = 2.dp
+        border = BorderStroke(1.dp, lerp(colors.border, tone.foreground(), .14f)),
+        shadowElevation = 1.dp
     ) {
         Box(Modifier.drawWithCache {
             val w = size.width

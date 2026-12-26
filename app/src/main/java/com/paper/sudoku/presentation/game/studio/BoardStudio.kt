@@ -1,5 +1,8 @@
 package com.paper.sudoku.presentation.game.studio
 
+import com.paper.sudoku.presentation.components.SmallActionShape
+import com.paper.sudoku.presentation.components.PaperDialogShape
+import com.paper.sudoku.presentation.components.paperSelection
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -128,17 +131,17 @@ internal fun BoardStudioHost(viewModel: GameViewModel, game: @Composable (Reward
         }
         offer?.takeIf { available.locked(it) }?.let { id ->
             LaunchedEffect(id) { cosmeticAds.prepareForOffer() }
-            AlertDialog(
+            AlertDialog(shape = PaperDialogShape,
                 onDismissRequest = { offer = null },
                 title = { Text("Unlock ${BoardSkinRegistry[id].name}") },
                 text = { Text("Watch one short rewarded ad to unlock this board skin.") },
                 confirmButton = {
-                    TextButton(onClick = {
+                    TextButton(shape = SmallActionShape, onClick = {
                         offer = null
                         watch(RewardedHintAdManager.Purpose.Skin(id))
                     }) { Text("Watch Ad") }
                 },
-                dismissButton = { TextButton(onClick = { offer = null }) { Text("Not Now") } }
+                dismissButton = { TextButton(shape = SmallActionShape, onClick = { offer = null }) { Text("Not Now") } }
             )
         }
     }
@@ -185,7 +188,7 @@ private fun BoardStudioSelector(
         Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(
                 modifier = Modifier.safeDrawingPadding().padding(12.dp).widthIn(max = 820.dp),
-                shape = RoundedCornerShape(24.dp), color = theme.paper, content = content
+                shape = PaperDialogShape, color = theme.paper, content = content
             )
         }
     } else {
@@ -242,7 +245,7 @@ private fun SkinGrid(prefs: BoardStudioPreferences, wide: Boolean, select: (Boar
         item(span = { GridItemSpan(maxLineSpan) }) {
             Column {
                 Text("Personalize your Sudoku experience.", style = PaperTypography.bodyMedium, color = theme.ink)
-                TextButton(onClick = { select(BoardSkinId.CLASSIC) }) {
+                TextButton(shape = SmallActionShape, onClick = { select(BoardSkinId.CLASSIC) }) {
                     Icon(Icons.Outlined.Refresh, null, tint = theme.accent, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Restore Classic Paper", style = PaperTypography.labelMedium, color = theme.ink)
@@ -262,7 +265,7 @@ private fun SkinCard(skin: BoardSkin, dark: Boolean, selected: Boolean, locked: 
     val c = palette.colors
     val shape = RoundedCornerShape(16.dp)
     Column(
-        Modifier.fillMaxWidth().clip(shape).background(c.paper)
+        Modifier.fillMaxWidth().paperSelection(selected).clip(shape).background(c.paper)
             .border(if (selected) 2.dp else 1.dp, if (selected) c.accent else c.border, shape)
             .selectable(selected, role = Role.RadioButton, onClick = select).padding(10.dp)
     ) {

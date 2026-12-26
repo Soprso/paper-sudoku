@@ -29,7 +29,8 @@ data class LineCompletionEvent(
     val subgrid: Int? = null,
     val scoreEvents: List<ScoreEvent> = emptyList(),
     val geometry: BoardGeometry = BoardGeometry.CLASSIC,
-    val celebrateBoard: Boolean = false
+    val celebrateBoard: Boolean = false,
+    val sourceCell: Int? = null
 ) {
     fun rowCells(): List<Int> =
         row?.let { geometry.rows.getOrNull(it) }.orEmpty()
@@ -245,14 +246,26 @@ internal suspend fun playCompletionWave(
         }
         if (event.celebrateBoard) {
             event.scoreEvents.filter { it.type == ScoreEventType.PUZZLE_COMPLETION }.forEach { onScorePopup(it) }
-            coroutineScope {
-                val geometry = event.geometry
-                val start = withFrameNanos { it }
-                for (i in geometry.indices) launch {
-                    val diagonal = geometry.row(i) + geometry.col(i)
-                    animateCell(i, start + diagonal * 45_000_000L, glow, scale)
+            // Share the frame clock and timing curve across a whole diagonal.
+            // A Hex victory previously woke up to 256 coroutines on every frame.
+            val g = event.geometry
+            val start = withFrameNanos { it }
+            val last = 2 * (g.size - 1)
+            var elapsed = 0f
+            do {
+                val previous = elapsed
+                elapsed = (withFrameNanos { it } - start) / NANOS_PER_MS
+                for (diagonal in 0..last) {
+                    val offset = diagonal * 45f
+                    if (elapsed < offset || previous >= offset + CELL_TOTAL_MS) continue
+                    val frame = waveFrameAt(elapsed - offset)
+                    for (row in maxOf(0, diagonal - g.size + 1)..minOf(diagonal, g.size - 1)) {
+                        val i = row * g.size + diagonal - row
+                        glow[i] = frame.highlight
+                        scale[i] = frame.scale
+                    }
                 }
-            }
+            } while (elapsed < last * 45f + CELL_TOTAL_MS)
             delay(300)
         }
     } finally {
@@ -291,6 +304,7 @@ private suspend fun playPhase(
                     startAt = startBase + index * stagger * 1_000_000L,
                     glow = glow,
                     scale = scale,
+                    pulse = cell != event.sourceCell,
                     onStarted = if (phaseName == "BOX_SPIRAL") {
                         {
                             onCellStart(cell)
@@ -323,6 +337,7 @@ private suspend fun animateCell(
     startAt: Long,
     glow: SnapshotStateMap<Int, Float>,
     scale: SnapshotStateMap<Int, Float>,
+    pulse: Boolean = true,
     onStarted: (() -> Unit)? = null
 ) {
     var now = withFrameNanos { it }
@@ -334,7 +349,7 @@ private suspend fun animateCell(
         val elapsedMs = (now - startAt) / NANOS_PER_MS
         val frame = waveFrameAt(elapsedMs)
         glow[cell] = frame.highlight
-        scale[cell] = frame.scale
+        if (pulse) scale[cell] = frame.scale
         if (elapsedMs >= CELL_TOTAL_MS) break
         now = withFrameNanos { it }
     }

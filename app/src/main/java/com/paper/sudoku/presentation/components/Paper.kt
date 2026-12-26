@@ -31,7 +31,14 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import android.graphics.Bitmap
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageShader
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlin.random.Random
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -53,38 +60,33 @@ import com.paper.sudoku.presentation.theme.PaperTypography
 import com.paper.sudoku.presentation.theme.difficultyColor
 import com.paper.sudoku.presentation.theme.opticalSp
 
-/** Paper texture overlay with subtle dots and ruled lines. */
+/** One small, deterministic grain tile at physical pixel scale, shared across screens. */
+private val matteGrain by lazy {
+    val side = 128
+    val random = Random(42)
+    val pixels = IntArray(side * side) { random.nextInt(256) shl 24 or 0xFFFFFF }
+    val tile = Bitmap.createBitmap(pixels, side, side, Bitmap.Config.ARGB_8888).asImageBitmap()
+    ShaderBrush(ImageShader(tile, TileMode.Repeated, TileMode.Repeated))
+}
+
 fun Modifier.paperTexture(colors: com.paper.sudoku.presentation.theme.SudokuColors): Modifier =
-    this.drawWithCache {
-        val dotColor = colors.ink.copy(alpha = 0.04f)
-        val lineColor = colors.ink.copy(alpha = 0.025f)
-        val dotSpacing = 27.dp.toPx()
-        val dotRadius = 0.8.dp.toPx()
-        val lineSpacing = 36.dp.toPx()
-        onDrawBehind {
-            var y = lineSpacing
-            while (y < size.height) {
-                drawLine(
-                    color = lineColor,
-                    start = Offset(0f, y),
-                    end = Offset(size.width, y),
-                    strokeWidth = 1f
-                )
-                y += lineSpacing
-            }
-            var row = 0
-            var dotY = dotSpacing / 2f
-            while (dotY < size.height) {
-                var x = if (row % 2 == 0) dotSpacing / 2f else dotSpacing
-                while (x < size.width) {
-                    drawCircle(color = dotColor, radius = dotRadius, center = Offset(x, dotY))
-                    x += dotSpacing
-                }
-                dotY += dotSpacing
-                row++
-            }
-        }
+    drawWithCache {
+        val tint = ColorFilter.tint(colors.ink)
+        val alpha = if (colors.isDark) .016f else .024f
+        onDrawBehind { drawRect(matteGrain, alpha = alpha, colorFilter = tint) }
     }
+
+@Composable
+fun PaperDialogCard(
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(20.dp),
+    containerColor: Color = LocalSudokuColors.current.paperElevated,
+    borderColor: Color = LocalSudokuColors.current.border,
+    content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
+) = PaperCard(modifier.paperEntrance(), contentPadding, containerColor, borderColor, 14.dp, content)
+
+internal val SmallActionShape = RoundedCornerShape(6.dp)
+internal val PaperDialogShape = RoundedCornerShape(14.dp)
 
 @Composable
 fun PaperCard(
@@ -253,7 +255,7 @@ fun PrimaryActionButton(
         modifier = modifier.heightIn(min = 52.dp).scale(pressScale),
         enabled = enabled,
         interactionSource = interaction,
-        shape = RoundedCornerShape(16.dp),
+        shape = SmallActionShape,
         colors = ButtonDefaults.buttonColors(
             containerColor = colors.accent,
             contentColor = colors.onAccent,
@@ -291,6 +293,7 @@ fun QuietActionButton(
         label = "quiet-button-press"
     )
     TextButton(
+        shape = SmallActionShape,
         onClick = onClick,
         modifier = modifier.heightIn(min = 52.dp).scale(pressScale),
         enabled = enabled,

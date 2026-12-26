@@ -1,5 +1,8 @@
 package com.paper.sudoku.presentation.game.studio
 
+import com.paper.sudoku.presentation.components.SmallActionShape
+import com.paper.sudoku.presentation.components.PaperDialogShape
+import com.paper.sudoku.presentation.components.paperSelection
 import android.graphics.BitmapFactory
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
@@ -68,7 +71,7 @@ private data class Artwork(
 
 private fun BoardWallpaper.artwork(dark: Boolean) = when (this) {
     BoardWallpaper.ORIGINAL -> Artwork("Original Paper",
-        if (dark) R.drawable.wallpaper_paper_dark_thumb else R.drawable.wallpaper_paper_light_thumb)
+        if (dark) R.drawable.matte_midnight else R.drawable.matte_ivory)
     BoardWallpaper.AURORA -> Artwork("Snowy Aurora", R.drawable.wallpaper_aurora_thumb, R.drawable.wallpaper_aurora)
     BoardWallpaper.MARBLE -> Artwork("Ivory & Gold", R.drawable.wallpaper_marble_thumb, R.drawable.wallpaper_marble)
     BoardWallpaper.SUMI -> Artwork("Sumi-e Sunrise", R.drawable.wallpaper_sumi_thumb, R.drawable.wallpaper_sumi)
@@ -85,7 +88,7 @@ internal fun GameplayBackground() {
     val art = wallpaper.artwork(paper.isDark)
     val resource = art.full
     if (resource == null) {
-        // The theme's original background image is already behind the NavHost.
+        // The theme's matte background is already behind the NavHost.
         Box(Modifier.fillMaxSize().paperTexture(paper))
         return
     }
@@ -134,7 +137,7 @@ internal fun WallpaperGrid(prefs: BoardStudioPreferences, wide: Boolean, select:
             val locked = prefs.locked(wallpaper)
             val shape = RoundedCornerShape(16.dp)
             Column(
-                Modifier.clip(shape).background(theme.paperElevated)
+                Modifier.paperSelection(active).clip(shape).background(theme.paperElevated)
                     .border(if (active) 2.dp else 1.dp, if (active) theme.accent else theme.border, shape)
                     .selectable(active, role = Role.RadioButton) { select(wallpaper) }
             ) {
@@ -188,7 +191,7 @@ private fun WallpaperLock(verifying: Boolean) {
 internal fun WallpaperUnlockDialog(id: BoardWallpaper, cancel: () -> Unit, watch: () -> Unit) {
     val theme = LocalSudokuColors.current
     val art = id.artwork(theme.isDark)
-    AlertDialog(
+    AlertDialog(shape = PaperDialogShape,
         onDismissRequest = cancel,
         containerColor = theme.paper,
         title = { Text("Unlock this wallpaper", style = PaperTypography.headlineLarge, color = theme.ink) },
@@ -207,13 +210,13 @@ internal fun WallpaperUnlockDialog(id: BoardWallpaper, cancel: () -> Unit, watch
             }
         },
         confirmButton = {
-            Button(onClick = watch) {
+            Button(shape = SmallActionShape, onClick = watch) {
                 Icon(Icons.Outlined.PlayCircle, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Watch Ad & Unlock")
             }
         },
-        dismissButton = { TextButton(onClick = cancel) { Text("Cancel") } }
+        dismissButton = { TextButton(shape = SmallActionShape, onClick = cancel) { Text("Cancel") } }
     )
 }
 

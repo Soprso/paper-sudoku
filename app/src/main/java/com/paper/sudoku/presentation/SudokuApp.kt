@@ -1,5 +1,12 @@
 package com.paper.sudoku.presentation
 
+import com.paper.sudoku.presentation.components.PaperDialogShape
+import com.paper.sudoku.presentation.components.paperSelection
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -95,6 +102,7 @@ import com.paper.sudoku.presentation.global.ChampionshipGuide
 import com.paper.sudoku.presentation.global.globalCards
 import com.paper.sudoku.presentation.home.HomeScreen
 import com.paper.sudoku.presentation.home.HomeViewModel
+import com.paper.sudoku.presentation.home.HomeLoadStage
 import com.paper.sudoku.presentation.navigation.Routes
 import com.paper.sudoku.presentation.profile.ProfileScreen
 import com.paper.sudoku.presentation.profile.ProfileViewModel
@@ -108,10 +116,10 @@ import com.paper.sudoku.presentation.shop.PuzzleShopScreen
 import com.paper.sudoku.presentation.shop.PuzzleShopViewModel
 import com.paper.sudoku.data.repository.CHALLENGE_VAULT_PRODUCT_ID
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import com.paper.sudoku.presentation.theme.SystemBars
 import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.PaperTypography
 import com.paper.sudoku.presentation.theme.opticalSp
-import com.paper.sudoku.presentation.components.PaperLaunchScreen
 import com.paper.sudoku.presentation.components.PrimaryActionButton
 import com.paper.sudoku.presentation.components.QuietActionButton
 import com.paper.sudoku.util.rememberFeedbackController
@@ -119,11 +127,19 @@ import com.paper.sudoku.util.rememberFeedbackController
 @Composable
 fun SudokuApp(
     app: SudokuApplication,
-    showLaunchAnimation: Boolean = false,
+    launchExited: Boolean,
+    onLaunchReady: () -> Unit,
     notificationRoute: String? = null,
     onNotificationRouteConsumed: () -> Unit = {}
 ) {
     val deletion by app.deletion.state.collectAsStateWithLifecycle()
+    if (launchExited) {
+        val palette = LocalSudokuColors.current
+        SystemBars(palette.paper, palette.isDark)
+    }
+    LaunchedEffect(deletion) {
+        if (deletion != DeletionState.IDLE) onLaunchReady()
+    }
     var returnToSettings by rememberSaveable { mutableStateOf(false) }
     if (deletion == DeletionState.FAILED) {
         AccountScreen(app, owner = app.deletion.failedOwner, deletion = deletion, back = {
@@ -223,20 +239,15 @@ fun SudokuApp(
     // choice from PaperSudokuTheme, so this follows both explicit preference
     // and the system setting without duplicating theme detection here.
     val backgroundPainter = painterResource(
-        id = if (colors.isDark) R.drawable.paper_background_dark else R.drawable.background
+        id = if (colors.isDark) R.drawable.matte_midnight else R.drawable.matte_ivory
     )
-    var launchVisible by remember(showLaunchAnimation) {
-        mutableStateOf(showLaunchAnimation)
-    }
-    var launchExited by remember(showLaunchAnimation) { mutableStateOf(!showLaunchAnimation) }
-    var homeReady by remember(showLaunchAnimation) {
-        mutableStateOf(!showLaunchAnimation)
-    }
+    var homeStage by remember { mutableStateOf(HomeLoadStage.START) }
+    var skipLaunch by remember { mutableStateOf(false) }
     LaunchedEffect(notificationRoute) {
         if (!notificationRoute.isNullOrBlank()) {
             // A notification may deep-link before Home composes, so do not
             // leave the launch overlay waiting for Home's loading callback.
-            homeReady = true
+            skipLaunch = true
             navController.navigate(notificationRoute) { launchSingleTop = true }
             onNotificationRouteConsumed()
         }
@@ -248,7 +259,8 @@ fun SudokuApp(
         Image(
             painter = backgroundPainter,
             contentDescription = null,
-            contentScale = ContentScale.Crop,
+            // The soft lighting is composed in relative coordinates, including in landscape.
+            contentScale = ContentScale.FillBounds,
             modifier = Modifier.matchParentSize()
         )
         Scaffold(
@@ -266,9 +278,9 @@ fun SudokuApp(
             NavHost(
                 navController = navController,
                 startDestination = Routes.HOME,
-                enterTransition = { fadeIn(tween(220)) },
+                enterTransition = { fadeIn(tween(180)) + slideInVertically(tween(210)) { it / 60 } },
                 exitTransition = { fadeOut(tween(160)) },
-                popEnterTransition = { fadeIn(tween(220)) },
+                popEnterTransition = { fadeIn(tween(175)) + scaleIn(tween(195), initialScale = .992f) },
                 popExitTransition = { fadeOut(tween(160)) }
             ) {
                 composable(Routes.HOME) {
@@ -277,9 +289,10 @@ fun SudokuApp(
                     val hexHistory by app.hexRepository.boardHistory.collectAsStateWithLifecycle(null)
                     val miniHistory by app.miniRepository.boardHistory.collectAsStateWithLifecycle(null)
                     val state by viewModel.state.collectAsStateWithLifecycle()
-                    LaunchedEffect(state.isLoading) {
-                        if (!state.isLoading) {
-                            homeReady = true
+                    LaunchedEffect(state.loadStage, state.dbError) {
+                        if (!launchExited) {
+                            homeStage = state.loadStage
+                            if (state.dbError != null) skipLaunch = true
                         }
                     }
                     // Stop auto-refresh when a database error is present; user must manually retry.
@@ -746,13 +759,9 @@ fun SudokuApp(
             }
         }
 
-        // Purely visual: Home and navigation are already composed underneath.
-        PaperLaunchScreen(
-            visible = launchVisible,
-            appReady = homeReady,
-            onDismiss = { launchVisible = false },
-            onExited = { launchExited = true }
-        )
+        if (!launchExited && (skipLaunch || (homeStage == HomeLoadStage.READY && loadedSettings != null))) {
+            LaunchedEffect(Unit) { onLaunchReady() }
+        }
         if (showGlobalSignInPrompt) {
             GlobalSignInPrompt(
                 signingIn = globalSignInInProgress,
@@ -781,7 +790,7 @@ private fun NotificationIntroduction(
     val colors = LocalSudokuColors.current
     Dialog(onDismissRequest = onLater) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = PaperDialogShape,
             color = colors.paper,
             tonalElevation = 6.dp
         ) {
@@ -822,7 +831,7 @@ private fun GlobalSignInPrompt(
     val colors = LocalSudokuColors.current
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = PaperDialogShape,
             color = colors.paper,
             tonalElevation = 6.dp
         ) {
@@ -891,6 +900,14 @@ private fun PaperBottomBar(
         feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
         onNavigate(route)
     }
+    val tab = when {
+        currentRoute == Routes.PROFILE -> 1
+        Routes.isGlobal(currentRoute) -> 2
+        currentRoute == Routes.PUZZLE_SHOP || currentRoute == Routes.PUZZLE_COLLECTION -> 3
+        currentRoute == Routes.SETTINGS -> 4
+        else -> 0
+    }
+    val indicator = animateFloatAsState(tab.toFloat(), tween(195), label = "active page")
     Surface(color = colors.paperElevated) {
         Column {
             Box(
@@ -904,7 +921,13 @@ private fun PaperBottomBar(
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .height(62.dp)
-                    .padding(horizontal = 6.dp),
+                    .padding(horizontal = 6.dp)
+                    .drawBehind {
+                        val fraction = (indicator.value + .5f) / 5f
+                        val x = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl)
+                            1f - fraction else fraction
+                        drawCircle(colors.accentSoft, 16.dp.toPx(), Offset(x * size.width, 21.dp.toPx()))
+                    },
                 horizontalArrangement = Arrangement.SpaceAround,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -967,11 +990,7 @@ private fun BottomBarItem(
     ) {
         Box(
             modifier = Modifier
-                .size(32.dp)
-                .background(
-                    if (selected) colors.accentSoft else Color.Transparent,
-                    CircleShape
-                ),
+                .size(32.dp).paperSelection(selected),
             contentAlignment = Alignment.Center
         ) {
             Icon(

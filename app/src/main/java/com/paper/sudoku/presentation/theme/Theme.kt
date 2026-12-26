@@ -80,20 +80,6 @@ fun PaperSudokuTheme(
         onError = colors.paperElevated
     )
 
-    val view = LocalView.current
-    val activity = view.context.findActivity()
-    SideEffect {
-        if (activity != null && !view.isInEditMode) {
-            val window = activity.window
-            window.statusBarColor = colors.paper.toArgb()
-            window.navigationBarColor = colors.paper.toArgb()
-            WindowCompat.getInsetsController(window, view).apply {
-                isAppearanceLightStatusBars = !dark
-                isAppearanceLightNavigationBars = !dark
-            }
-        }
-    }
-
     CompositionLocalProvider(
         LocalSudokuColors provides colors,
         LocalDifficultyColors provides if (dark) DarkDifficultyColors else LightDifficultyColors,
@@ -106,6 +92,24 @@ fun PaperSudokuTheme(
             typography = typography,
             content = content
         )
+    }
+}
+
+/** The visible surface owns bar contrast, including during the startup handoff. */
+@Composable
+internal fun SystemBars(color: androidx.compose.ui.graphics.Color, dark: Boolean) {
+    val view = LocalView.current
+    val activity = view.context.findActivity()
+    SideEffect {
+        if (activity != null && !view.isInEditMode) {
+            val window = activity.window
+            window.statusBarColor = color.toArgb()
+            window.navigationBarColor = color.toArgb()
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+            }
+        }
     }
 }
 

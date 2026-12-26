@@ -2,5 +2,6 @@
 <resources>
     <color name="paper">#FAF7EF</color>
     <color name="ink">#303D50</color>
-    <color name="ic_launcher_background">#FAF7EF</color>
+    <color name="ic_launcher_background">#FDFBF8</color>
+    <color name="launch_matte">#F5F0E6</color>
 </resources>

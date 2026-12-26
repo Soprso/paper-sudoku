@@ -89,7 +89,8 @@ data class CompletionSummary(
     val finalScore: Int = 0,
     val baseScore: Int = 0,
     val difficultyMultiplier: Double = 1.0,
-    val geometry: BoardGeometry = BoardGeometry.CLASSIC
+    val geometry: BoardGeometry = BoardGeometry.CLASSIC,
+    val perfect: Boolean = false
 )
 
 /**
@@ -183,12 +184,11 @@ data class GameUiState(
     /**
      * Unique identifier for the board-load that produced this state. Bumped on
      * every successful [load] and [restart] (brand-new puzzle, restored
-     * session, re-opened board alike) so the board's loading presentation —
-     * the progressive reveal of every visible number together with the
-     * one-time reveal sound — replays for each genuine open/resume. 0 means
-     * no board has been loaded yet.
+     * session, re-opened board alike). Zero means no board has been loaded.
      */
     val boardLoadId: Int = 0,
+    val restoredBoard: Boolean = false,
+    val manualEntry: Int? = null,
     /**
      * One-time notice shown when an existing session couldn't be restored and
      * its saved data was preserved instead. Cleared by [dismissSessionNotice]
@@ -839,10 +839,11 @@ class GameViewModel(
             pendingPuzzleScoreEvent = outcome.scoreEvents.firstOrNull {
                 it.type == ScoreEventType.PUZZLE_COMPLETION
             }
-            emitCompletionWave(outcome)
+            emitCompletionWave(outcome, current.selectedIndex)
         }
         gameplayActivityTracker?.record(activityMode)
-        handleOutcome(outcome, noteAction = current.pencilMode)
+        handleOutcome(outcome, noteAction = current.pencilMode,
+            manualEntry = current.selectedIndex.takeUnless { current.pencilMode })
     }
 
     fun onErase() {
@@ -889,7 +890,7 @@ class GameViewModel(
         return PencilOperation.plan(uid, identity, geometry, game.snapshot())
     }
 
-    internal fun sightAvailable(state: GameUiState): Boolean = sight != null &&
+    internal fun sightAvailable(state: GameUiState): Boolean =
         supportsSight(routeMode) && supportsSight(state.mode) && !state.isDaily && state.shopTitle == null &&
         boardAttempt?.replay != true
 
@@ -1539,7 +1540,7 @@ class GameViewModel(
         _lockBubbleEvents.tryEmit(LockBubbleEvent(id = lockBubbleSequence.toString(), index = index))
     }
 
-    private fun emitCompletionWave(outcome: MoveOutcome) {
+    private fun emitCompletionWave(outcome: MoveOutcome, sourceCell: Int? = null) {
         if (outcome.completedRows.isEmpty() &&
             outcome.completedColumns.isEmpty() &&
             outcome.completedSubgrids.isEmpty()
@@ -1552,6 +1553,7 @@ class GameViewModel(
         _lineCompletionEvents.tryEmit(
             LineCompletionEvent(
                 puzzleKey = puzzleKey,
+                sourceCell = sourceCell,
                 geometry = geometry,
                 celebrateBoard = outcome.completed,
                 row = outcome.completedRows.firstOrNull(),
@@ -1570,9 +1572,10 @@ class GameViewModel(
     private fun handleOutcome(
         outcome: MoveOutcome,
         noteAction: Boolean = false,
-        hintAction: Boolean = false
+        hintAction: Boolean = false,
+        manualEntry: Int? = null
     ) {
-        syncBoard()
+        syncBoard(manualEntry = manualEntry)
         if (boardRepository != null && !hintAction) {
             dismissedHint = null
             _state.update { it.copy(hintDialog = null, hintHighlight = null) }
@@ -1679,7 +1682,8 @@ class GameViewModel(
                         isDaily = false,
                         finalScore = it.currentScore,
                         baseScore = it.currentScore,
-                        geometry = geometry
+                        geometry = geometry,
+                        perfect = it.mistakes == 0 && it.hintsUsed == 0 && !sightAssisted()
                     )
                 )
             }
@@ -1702,7 +1706,8 @@ class GameViewModel(
         _state.update { it.copy(isFinishing = true, paused = false) }
         viewModelScope.launch {
             try {
-                val result = games.completeSession(stored, snapshot, duration, adjustedScore, futureSight = sightAssisted())
+                val assisted = sightAssisted()
+                val result = games.completeSession(stored, snapshot, duration, adjustedScore, futureSight = assisted)
                 pendingPuzzleScoreEvent?.let(_scorePopupEvents::tryEmit)
                 pendingPuzzleScoreEvent = null
                 val best = when {
@@ -1726,7 +1731,8 @@ class GameViewModel(
                     isDaily = stored.puzzle.dailyDate != null,
                     finalScore = adjustedScore,
                     baseScore = baseScore,
-                    difficultyMultiplier = multiplier
+                    difficultyMultiplier = multiplier,
+                    perfect = snapshot.mistakes == 0 && snapshot.hintsUsed == 0 && !assisted
                 )
                 storedGame = stored.copy(
                     entity = stored.entity.copy(
@@ -1792,13 +1798,13 @@ class GameViewModel(
      * reveal sound) plays for exactly this load. Move-by-move and
      * completion syncs pass no id and never retrigger it.
      */
-    private fun syncBoard(boardLoadId: Int? = null, initial: GameUiState? = null) {
+    private fun syncBoard(boardLoadId: Int? = null, initial: GameUiState? = null, manualEntry: Int? = null) {
         val game = session ?: return
         val snapshot = game.snapshot()
         val errors = game.incorrectIndices()
         val conflicts = game.conflictIndices()
         val cells = geometry.indices.map { snapshot.cell(it) }
-        val completed = geometry.digits.filter { game.isNumberComplete(it) }.toSet()
+        val completed = completedSymbols(geometry, snapshot.grid, errors)
         _state.update {
             (initial ?: it).copy(
                 cells = cells,
@@ -1810,6 +1816,9 @@ class GameViewModel(
                 errorIndices = errors,
                 conflictIndices = conflicts,
                 completedNumbers = completed,
+                manualEntry = manualEntry,
+                restoredBoard = if (boardLoadId == null) it.restoredBoard else baseElapsed > 0 ||
+                    cells.any { cell -> (!cell.given && cell.value != 0) || cell.notes.isNotEmpty() },
                 canUndo = game.canUndo,
                 currentScore = game.currentScore,
                 boardLoadId = boardLoadId ?: it.boardLoadId
