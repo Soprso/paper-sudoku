@@ -48,6 +48,9 @@ internal fun verifyReceipt(data: JsonObject, product: String, account: String) {
         (data["productId"]?.jsonPrimitive?.content ?: product) == product, 409, "INVALID_PURCHASE")
 }
 
+internal fun initialPencilWallet() = record("free" to 5L, "paid" to 0L, "paidDebt" to 0L,
+    "revision" to 0L, "lease" to "", "until" to 0L, "delivery" to "")
+
 /** The debit and immutable result commit together. An unacknowledged result is
  * discoverable even after reinstall; no session or backup writer owns this data. */
 internal class Pencils(private val db: Database, private val clock: Clock, private val play: PlayVerifier?,
@@ -64,8 +67,7 @@ internal class Pencils(private val db: Database, private val clock: Clock, priva
         if (id != null) ensure(operationId.matches(id), 400, "INVALID_USE")
         val path = "pencilWallets/$uid"
         val current = tx.get(path)?.data?.versioned()
-        val wallet = current ?: record("free" to 5L, "paid" to 0L, "paidDebt" to 0L, "revision" to 0L,
-            "lease" to "", "until" to 0L, "delivery" to "")
+        val wallet = current ?: initialPencilWallet()
         val now = clock.millis()
         val expired = wallet.text("lease").takeIf { it.isNotEmpty() && wallet.number("until") <= now }
         val paths = listOfNotNull(id, expired).distinct().map { "$path/operations/$it" }
@@ -81,7 +83,7 @@ internal class Pencils(private val db: Database, private val clock: Clock, priva
                 "resultRevision" to saved.number("revision")))
         }
         if (saved != current) tx.set(path, saved)
-        saved.filterKeys { it in setOf("free", "paid", "revision") } + reply +
+        saved.filterKeys { it in setOf("free", "earned", "paid", "revision") } + reply +
             mapOf("uid" to uid, "paidDebt" to (saved["paidDebt"] ?: 0L),
                 "busy" to saved.text("lease").isNotEmpty(), "shop" to (play != null),
                 "delivery" to (saved["delivery"] ?: ""))
@@ -150,11 +152,16 @@ internal class Pencils(private val db: Database, private val clock: Clock, priva
             }
             ensure(w.number("revision") == revision && w.text("lease").isEmpty() &&
                 (w["delivery"] ?: "") == "", 409, "STALE")
-            ensure(w.number("free") + w.number("paid") > 0, 409, "EMPTY")
+            val bucket = when {
+                w.number("free") > 0 -> "free"
+                w.numberOrZero("earned") > 0 -> "earned"
+                w.number("paid") > 0 -> "paid"
+                else -> throw Rejected(409, "EMPTY")
+            }
             val until = now + 300_000L
             tx.create("pencilWallets/$uid/operations/$id", binding + mapOf("createdAt" to now,
                 "expiresAt" to until, "status" to "RESERVED",
-                "bucket" to if (w.number("free") > 0) "free" else "paid"))
+                "bucket" to bucket))
             (w + mapOf("lease" to id, "until" to until)) to reply
         }
     }

@@ -126,6 +126,13 @@ test('Global: opt-in pairs, participant-only reads, ranking, withdrawal and rejo
   assert.equal((await getCountFromServer(query(players, where('score', '>', 5000)))).data().count, 0)
   const summary = 'users/alice/championshipSummary/current'
   await assert.rejects(setDoc(doc(alice, summary), { total: 10000 }), denied)
+  for (const [total, score] of [[-15, 4985], [-5100, 0]]) {
+    await env.withSecurityRulesDisabled(async context => {
+      await setDoc(doc(context.firestore(), summary), { schema: 1, total })
+    })
+    await setDoc(entry(alice, first), { ...data, score })
+    await assert.rejects(setDoc(entry(alice, first), data), denied)
+  }
   await env.withSecurityRulesDisabled(async context => {
     await setDoc(doc(context.firestore(), summary), { schema: 1, total: 10000 })
   })
@@ -238,4 +245,25 @@ test('current schema supports retries for Classic, Daily and Mini under one UID'
       highestScore: 0, averageScore: 0, perfectWins: 0 }
   })
   await setDoc(doc(db, root), { ...metadata, lastSyncedAt: 12345 })
+})
+
+test('Battle signals: only the assigned Google owner can get an inbox, all writes and game reads denied', async t => {
+  const env = await initializeTestEnvironment({ projectId: 'demo-paper-sudoku',
+    firestore: { host: '127.0.0.1', port: 18787, rules } })
+  t.after(() => env.cleanup())
+  const me = env.authenticatedContext('battle-a', google).firestore()
+  const peer = env.authenticatedContext('battle-b', google).firestore()
+  const path = 'battleSignals/battle-a'
+  const denied = { code: 'permission-denied' }
+  await env.withSecurityRulesDisabled(c => setDoc(doc(c.firestore(), path), { rev: 2 }))
+  assert.equal((await getDocFromServer(doc(me, path))).data().rev, 2)
+  await assert.rejects(getDocFromServer(doc(peer, path)), denied)
+  await assert.rejects(getDocFromServer(doc(env.unauthenticatedContext().firestore(), path)), denied)
+  await assert.rejects(getDocsFromServer(collection(me, 'battleSignals')), denied)
+  await assert.rejects(setDoc(doc(me, path), { rev: 7 }), denied)
+  for (const name of ['battleGames', 'battleSeats', 'battleCodes', 'battleQueue']) {
+    const ref = doc(me, `${name}/battle-a`)
+    await assert.rejects(getDocFromServer(ref), denied)
+    await assert.rejects(setDoc(ref, { points: 1000 }), denied)
+  }
 })

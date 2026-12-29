@@ -206,6 +206,7 @@ internal class AccountDeletion(
             if ((db.read(job(uid))?.data?.get("cleanup") as? String) == "VAULT") {
                 db.eraseTree("pencilWallets/$uid")
                 db.eraseTree("sightWallets/$uid")
+                Battles(db, Clock.systemUTC()).erase(uid)
                 CosmeticEntitlements.clear(db, uid)
                 db.eraseTree(user(uid))
                 checkpoint(uid, "ACCOUNT")

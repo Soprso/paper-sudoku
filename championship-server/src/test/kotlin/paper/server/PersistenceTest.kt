@@ -206,16 +206,18 @@ class PersistenceTest {
         assertNull(db.read(creditsPath("bob")))
         assertNull(db.read("${event(id)}/private/settlement"))
         db.denyCreate = null
+        db.atomic { it.set(summaryPath("bob"), record("battle" to 450L, "total" to 450L)) }
         db.conflict = {}
         restart().reconcile()
         restart().reconcile()
         assertNull(db.read(creditsPath("alice")))
         assertEquals(10000L, db.read(creditsPath("bob")).required()["total"])
         assertThrows(IllegalStateException::class.java) { events.voidUnpublished(id, "too-late") }
-        assertEquals(10000L, db.read(summaryPath("bob")).required()["total"])
+        assertEquals(10450L, db.read(summaryPath("bob")).required()["total"])
+        assertEquals(450L, db.read(summaryPath("bob")).required()["battle"])
         assertEquals(1234L, db.read("users/bob/meta/statistics")!!.data["totalScore"])
         val publicId = db.read(member("bob"))!!.data.text("id")
-        assertEquals(11234L, db.read("globalPlayers/$publicId")!!.data["score"])
+        assertEquals(11684L, db.read("globalPlayers/$publicId")!!.data["score"])
         assertEquals(1L, db.read("globalMedals/$publicId/events/$id")!!.data["place"])
         assertEquals(1, (events.history.awards("bob", null, true)["items"] as List<*>).size)
         assertEquals(1L, events.history.results(id, "bob", clock.time, false, 0)["count"])
