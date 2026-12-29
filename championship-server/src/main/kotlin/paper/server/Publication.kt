@@ -87,7 +87,7 @@ internal class Publication(
             val awards = calculate(podium)
             check(awards.medalsByUid.size == podium.size)
             val balances = tx.read(awards.credits.flatMap {
-                listOf(creditsPath(it.uid), "${user(it.uid)}/meta/statistics", "globalPlayers/${final.memberId(it.uid)}")
+                listOf(creditsPath(it.uid), summaryPath(it.uid), "${user(it.uid)}/meta/statistics", "globalPlayers/${final.memberId(it.uid)}")
             })
             for (reward in awards.credits) {
                 val uid = reward.uid
@@ -95,18 +95,21 @@ internal class Publication(
                 val ledger = creditsPath(uid)
                 val prior = balances[ledger]?.data?.versioned()?.number("total") ?: 0L
                 val total = Math.addExact(prior, reward.points.toLong())
+                val battle = balances[summaryPath(uid)]?.data?.get("battle") as? Long ?: 0L
+                val combined = Math.addExact(total, battle)
                 val publicPath = "globalPlayers/$publicId"
                 check(publicPath in balances && reward.eventId == id)
                 // Legacy rules allowed arbitrary numbers in owner-written statistics.
                 // A malformed private snapshot must not block settlement for everybody.
                 val raw = balances["${user(uid)}/meta/statistics"]?.data?.get("totalScore")
                 val baseline = (raw as? Long)?.takeIf { it in 0..Int.MAX_VALUE.toLong() }
-                    ?: (balances.getValue(publicPath).data.number("score") - prior).coerceAtLeast(0)
+                    ?: (balances.getValue(publicPath).data.number("score") - prior - battle).coerceAtLeast(0)
                 tx.create("$ledger/events/$id", record("points" to reward.points.toLong(),
                     "position" to reward.position.toLong(), "publishedAt" to now.toEpochMilli()))
                 tx.set(ledger, record("total" to total))
-                tx.set(summaryPath(uid), record("total" to total))
-                tx.update(publicPath, mapOf("score" to displayedLifetime(baseline, total).toLong()))
+                tx.set(summaryPath(uid), record("total" to combined, "battle" to battle,
+                    "battlePlayed" to (balances[summaryPath(uid)]?.data?.get("battlePlayed") ?: 0L)))
+                tx.update(publicPath, mapOf("score" to displayedLifetime(baseline, combined).toLong()))
                 val medal = awards.medalsByUid.getValue(uid).publicFields()
                 tx.create("${user(uid)}/championshipMedals/$id", medal)
                 tx.set("globalMedals/$publicId", record("reserved" to true))

@@ -36,6 +36,16 @@ internal class Limits(private val minute: () -> Long = { TimeUnit.NANOSECONDS.to
     }
 }
 
+// 1.2.0 accepts only free/paid receipts and checks that free <= 5.
+// Project non-starter stock together for those readers only. The persisted
+// debit bucket, refund accounting and purchase ledger always stay distinct.
+private fun Fields.legacyPencilView(): Fields {
+    val extra = this["earned"] as? Long ?: 0L
+    val stock = if (extra == 0L) this - "earned"
+        else (this - "earned") + ("paid" to Math.addExact(number("paid"), extra))
+    return if (stock["bucket"] == "earned") stock + ("bucket" to "paid") else stock
+}
+
 private fun json(value: Any): JsonElement = when (value) {
     is Map<*, *> -> buildJsonObject { value.forEach { (k, v) -> put(k as String, json(checkNotNull(v))) } }
     is List<*> -> buildJsonArray { value.forEach { add(json(checkNotNull(it))) } }
@@ -58,7 +68,7 @@ private suspend fun ApplicationCall.payload(names: List<String>): JsonObject {
         catch (_: SerializationException) { null } ?: throw Rejected(400, "INVALID_BODY")
     ensure(obj.keys == names.toSet() && obj.all { (k, v) ->
         v is JsonPrimitive && v !is JsonNull &&
-            if (k in setOf("revision", "quantity", "occurredAtMillis", "expiresAtMillis"))
+            if (k in setOf("revision", "quantity", "occurredAtMillis", "expiresAtMillis", "deadline", "entryPoints", "expectedDay"))
                 !v.isString && v.longOrNull != null else v.isString
     }, 400, "INVALID_BODY")
     return obj
@@ -87,9 +97,11 @@ internal fun Application.api(
     saturdayChampionshipEnabled: Boolean = true,
     deletion: AccountDeletion? = null,
     identities: PurchaseIdentity? = null,
+    battleEnabled: Boolean = false,
     cosmetics: CosmeticEntitlements? = null
 ) {
     val authClock = Clock.systemUTC()
+    val rewards = DailyRewards(events.db)
     val pencils = Pencils(events.db, events.clock, play, identities, authClock)
     val sight = FutureSight(events.db, authClock, identities)
     val challengeVault = ChallengeVault(events.db, events.clock, play, identities, authClock)
@@ -174,21 +186,54 @@ internal fun Application.api(
                             val body = withTimeoutOrNull(8000) { call.payload(fields.toList()) }
                                 ?: throw Rejected(408, "BODY_TIMEOUT")
                             // The complete payload is present. Keep this one server time for all retries.
-                            val arrival = events.clock.instant()
+                            val dailyVisit = path.startsWith("rewards/")
+                            val arrival = if (dailyVisit) authClock.instant() else events.clock.instant()
                             val output = withContext(Dispatchers.IO) {
                                 val actor = if (guest) Principal("", null, 0) else auth.principal(token).also {
                                     user(it.uid)
                                     limits.take("uid:${it.uid}", 40)
                                     if (path.endsWith("results")) limits.take("pages:${it.uid}", 6)
                                 }
-                                if (!path.startsWith("pencils") && !path.startsWith("sight/")) wake()
+                                if (!dailyVisit && !path.startsWith("pencils") && !path.startsWith("sight/") && !path.startsWith("battle/")) wake()
                                 Request(call, body, actor, arrival, events).operation()
                             }
-                            call.reply(output + ("serverNow" to events.clock.millis()))
+                            val response = if (path.startsWith("pencils") && call.request.headers["X-Pencil-Buckets"] != "earned")
+                                output.legacyPencilView() else output
+                            call.reply(response + ("serverNow" to if (dailyVisit || path.startsWith("battle/")) authClock.millis() else events.clock.millis()))
                             log("http", path, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start).toString())
                         } finally { capacity.release() }
                     }
                 }
+            }
+            if (battleEnabled) {
+                val battles = Battles(events.db, authClock)
+                endpoint("battle/state") {
+                    battles.act(uid) + ("entryPoints" to com.paper.sudoku.domain.battle.CONTRIBUTION)
+                }
+                endpoint("battle/quick", HttpMethod.Post, "deadline", "revision", "name", "avatar") {
+                    limits.take("battle-enter:$uid", 8)
+                    battles.enter(uid, "quick", "", field("revision").toLong(), field("name"), field("avatar"),
+                        field("deadline").toLongOrNull() ?: throw Rejected(400, "BAD_DEADLINE"))
+                }
+                endpoint("battle/enter", HttpMethod.Post, "kind", "code", "revision", "name", "avatar", "entryPoints") {
+                    ensure(field("kind") in setOf("create", "join") &&
+                        field("entryPoints").toLong() == com.paper.sudoku.domain.battle.CONTRIBUTION, 409, "UPDATE_REQUIRED")
+                    limits.take("battle-enter:$uid", 8)
+                    if (field("kind") == "join") limits.take("battle-code", 90)
+                    battles.enter(uid, field("kind"), field("code"), field("revision").toLong(), field("name"), field("avatar"))
+                }
+                for (action in listOf("ready", "cancel", "withdraw", "surrender")) {
+                    endpoint("battle/$action", HttpMethod.Post, "match") { battles.act(uid, action, field("match")) }
+                }
+                endpoint("battle/moves", HttpMethod.Post, "match", "revision", "moves") {
+                    battles.act(uid, "moves", field("match"), field("revision").toIntOrNull()
+                        ?: throw Rejected(400, "BAD_SEQUENCE"), field("moves"))
+                }
+            }
+            // Distinct path: a new client must never contact an old auto-grant endpoint.
+            endpoint("rewards/status", HttpMethod.Post) { rewards.visit(uid, at) }
+            endpoint("rewards/collect", HttpMethod.Post, "expectedDay") {
+                rewards.collect(uid, at, field("expectedDay").toLong())
             }
             endpoint("sight/balance", HttpMethod.Post, "request") {
                 sight.balance(actor, field("request")) + ("saturday" to saturdayChampionshipEnabled)

@@ -231,6 +231,7 @@ fun main(args: Array<String>) {
             play = play,
             playVoid = playVoid,
             saturdayChampionshipEnabled = settings.saturdayChampionshipEnabled,
+            battleEnabled = System.getenv("BATTLE_ENABLED") == "true",
             deletion = deletion, identities = identities, cosmetics = cosmetics
         )
     }
