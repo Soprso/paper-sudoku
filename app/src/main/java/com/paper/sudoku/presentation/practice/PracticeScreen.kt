@@ -32,7 +32,8 @@ internal fun PracticeScreen(
     opening: Boolean,
     failed: Boolean,
     onEasy: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onMilestone: (String) -> Unit = {}
 ) {
     val colors = LocalSudokuColors.current
     val feedback = rememberFeedbackController()
@@ -77,6 +78,7 @@ internal fun PracticeScreen(
                     feedback.soft(settings.soundEnabled, settings.hapticsEnabled)
                 } else {
                     step = next.step
+                    next.milestone()?.let(onMilestone)
                     if (next.current == null) feedback.success(settings.soundEnabled, settings.hapticsEnabled)
                     else tap()
                 }
@@ -132,7 +134,10 @@ internal fun PracticeScreen(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 QuietActionButton("Previous", { go(index - 1) }, Modifier.weight(1f), enabled = index > 0)
                 PrimaryActionButton(if (index == lessons.lastIndex) "Finish" else "Continue",
-                    { go(index + 1) }, Modifier.weight(1f), enabled = complete)
+                    {
+                        practice.milestone(finish = true)?.let(onMilestone)
+                        go(index + 1)
+                    }, Modifier.weight(1f), enabled = complete)
             }
         }
     }

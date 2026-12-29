@@ -1,5 +1,7 @@
 package com.paper.sudoku.presentation.home
 
+import androidx.compose.foundation.layout.safeDrawingPadding
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -113,6 +115,8 @@ fun HomeScreen(
     state: HomeUiState,
     settings: AppSettings,
     onPlayDaily: () -> Unit,
+    onBattle: (() -> Unit)? = null,
+    dailyRewards: (@Composable () -> Unit)? = null,
     onPractice: () -> Unit,
     hexHistory: BoardHistory?,
     onChooseHexBoard: (BoardEntry) -> Unit,
@@ -236,6 +240,7 @@ fun HomeScreen(
                         )
                     }
                 }
+                if (dailyRewards != null) item(key = "login-rewards") { dailyRewards() }
                 item(key = "classic-heading") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Classic Sudoku", style = PaperTypography.titleLarge, color = colors.ink)
@@ -260,7 +265,9 @@ fun HomeScreen(
                 }
 
                 item(key = "daily") {
-                    if (state.daily == null) {
+                    if (onBattle != null) {
+                        BattlePair(state.daily, state.date, { tap(); onPlayDaily() }, { tap(); onBattle() })
+                    } else if (state.daily == null) {
                         LoadingDailyCard()
                     } else {
                         DailyCard(
@@ -654,6 +661,7 @@ fun LevelPickerDialog(
         PaperDialogCard(
             modifier = Modifier
                 .fillMaxWidth()
+                .safeDrawingPadding()
                 .padding(horizontal = 20.dp),
             contentPadding = PaddingValues(20.dp)
         ) {

@@ -44,6 +44,11 @@ import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
 
 class SudokuApplication : Application() {
+    internal val playProgress by lazy {
+        com.paper.sudoku.data.play.PlayProgress(applicationContext.sudokuSettingsDataStore, partitionState)
+    }
+    internal var playEnabled = false
+        private set
 
     /** Outlives individual screens so a final save is never lost on navigation. */
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -99,6 +104,10 @@ class SudokuApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (!Build.FINGERPRINT.contains("robolectric")) {
+            playEnabled = runCatching { com.google.android.gms.games.PlayGamesSdk.initialize(this) }
+                .onFailure { Log.w("PaperGames", "Play Games initialization unavailable") }.isSuccess
+        }
         applicationScope.launch(Dispatchers.IO) { reminderNotificationManager.ensureChannel() }
         applicationScope.launch(Dispatchers.IO) {
             // Install the offline policy before publishing the partition or
@@ -122,6 +131,16 @@ class SudokuApplication : Application() {
             // listeners while still exercising the same coordinator with fakes.
             if (!Build.FINGERPRINT.contains("robolectric")) {
                 deletion.resume()
+                if (playEnabled) applicationScope.launch {
+                    partitionState.active.collectLatest { owner ->
+                        if (owner != PartitionIds.GUEST) runCatching {
+                            playProgress.save(owner, achievementsRepository.playHistory(owner))
+                        }.onFailure {
+                            if (it !is kotlinx.coroutines.CancellationException)
+                                Log.w("PaperGames", "Local catch-up deferred")
+                        }
+                    }
+                }
                 pencils.start(connectivityMonitor)
                 sight?.start()
                 billing.start(connectivityMonitor)
@@ -206,7 +225,7 @@ class SudokuApplication : Application() {
             database = database,
             statisticsRepository = statisticsRepository,
             settingsRepository = settingsRepository,
-            credits = { uid, refresh -> com.paper.sudoku.data.cloud.confirmedCredits(uid, refresh) },
+            credits = { uid, refresh -> com.paper.sudoku.data.cloud.confirmedCredits(uid, refresh, settingsRepository) },
             partitionState = partitionState
         )
     }
@@ -218,13 +237,35 @@ class SudokuApplication : Application() {
             .map { it?.uid }
             .stateIn(applicationScope, SharingStarted.Eagerly, authRepository.currentAccount.value?.uid)
     }
-    internal val sight by lazy {
-        val origin = BuildConfig.PENCIL_ORIGIN.ifEmpty {
+    private val inventoryClient by lazy {
+        BuildConfig.PENCIL_ORIGIN.ifEmpty {
             if (BuildConfig.DEBUG && BuildConfig.APPLICATION_ID == "com.paper.sudoku.staging")
                 BuildConfig.CHAMPIONSHIP_ORIGIN else ""
+        }.takeIf { it.isNotEmpty() }?.let { ChampionshipApiClient(it, FirebaseContestIdentity(authRepository)) }
+    }
+    internal val dailyLogin by lazy {
+        inventoryClient?.let { client ->
+            com.paper.sudoku.data.repository.DailyLogin(pencils.owner, partitionState.active,
+                connectivityMonitor.isOnline,
+                visit = { uid -> client.request("/rewards/status", uid, "POST", org.json.JSONObject()) },
+                claim = { uid, day -> client.request("/rewards/collect", uid, "POST",
+                    org.json.JSONObject().put("expectedDay", day)) },
+                refreshWallets = { uid -> refreshConsumables(uid) })
         }
-        origin.takeIf { it.isNotEmpty() }?.let {
-            val client = ChampionshipApiClient(it, FirebaseContestIdentity(authRepository))
+    }
+    internal fun refreshConsumables(uid: String) {
+        if (uid != pencils.owner.value || uid != partitionState.current) return
+        pencils.refresh()
+        applicationScope.launch { sight?.refresh(uid) }
+    }
+    internal val consumables by lazy {
+        sight?.let {
+            com.paper.sudoku.data.repository.consumableBalances(pencils.owner, partitionState.active,
+                pencils.balance, it.balances)
+        }
+    }
+    internal val sight by lazy {
+        inventoryClient?.let { client ->
             com.paper.sudoku.data.repository.SightWallet(java.io.File(noBackupFilesDir, "sight_assistance"),
                 settingsRepository, pencils.owner, applicationScope) { uid, path, body ->
                 client.request(path, uid, "POST", body).json
@@ -234,11 +275,7 @@ class SudokuApplication : Application() {
     val pencils by lazy {
         val account = authRepository.currentAccount
         val owner = account.map { it?.uid }.stateIn(applicationScope, SharingStarted.Eagerly, account.value?.uid)
-        // Reuse the authenticated HTTP transport, with only the pencil origin.
-        val client = BuildConfig.PENCIL_ORIGIN.takeIf { it.isNotEmpty() }?.let {
-            ChampionshipApiClient(it, FirebaseContestIdentity(authRepository))
-        }
-        PencilRepository(database.pencilDao(), owner, applicationScope, client?.let { http ->
+        PencilRepository(database.pencilDao(), owner, applicationScope, inventoryClient?.let { http ->
             { uid, path, body -> http.request(path, uid, "POST", body).json }
         }) { op ->
             when (op.geometry) {

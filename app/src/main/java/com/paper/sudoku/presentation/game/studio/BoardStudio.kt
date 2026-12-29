@@ -27,7 +27,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -154,8 +154,8 @@ private fun BoardStudioSelector(
     selectShape: (BoardShape) -> Unit, selectWallpaper: (BoardWallpaper) -> Unit, close: () -> Unit
 ) {
     val theme = LocalSudokuColors.current
-    val config = LocalConfiguration.current
-    val wide = config.screenWidthDp > config.screenHeightDp
+    val window = LocalWindowInfo.current.containerSize
+    val wide = window.width > window.height
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val content = @Composable {
         Column(Modifier.fillMaxWidth().fillMaxHeight(if (wide) 1f else .85f)) {
@@ -194,6 +194,7 @@ private fun BoardStudioSelector(
     } else {
         ModalBottomSheet(
             onDismissRequest = close,
+            contentWindowInsets = { WindowInsets.safeDrawing },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = theme.paper
         ) { content() }

@@ -116,7 +116,7 @@ private fun BoardPicker(
 ) {
     val colors = LocalSudokuColors.current
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        PaperDialogCard(Modifier.fillMaxWidth().padding(horizontal = 20.dp), contentPadding = PaddingValues(20.dp)) {
+        PaperDialogCard(Modifier.fillMaxWidth().safeDrawingPadding().padding(horizontal = 20.dp), contentPadding = PaddingValues(20.dp)) {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (hex) HexPreview() else MiniPreview(Modifier.size(46.dp))

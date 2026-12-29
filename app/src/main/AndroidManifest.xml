@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -16,6 +17,11 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.PaperSudoku">
 
+        <!-- SudokuApplication initializes Play Games at startup in both staging and production. -->
+        <provider android:name="com.google.android.gms.games.provider.PlayGamesInitProvider"
+            tools:node="remove" />
+        <meta-data android:name="com.google.android.gms.games.APP_ID"
+            android:value="@string/app_id" />
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
             android:value="ca-app-pub-3016810609761058~3418265477" />

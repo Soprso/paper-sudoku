@@ -10,8 +10,8 @@ import org.json.JSONObject
 
 data class PencilBalance(val uid: String, val free: Long, val paid: Long, val revision: Long,
                          val busy: Boolean, val shop: Boolean, val delivery: String = "",
-                         val paidDebt: Long = 0L) {
-    val total get() = free + paid
+                         val paidDebt: Long = 0L, val earned: Long = 0L) {
+    val total get() = free + earned + paid
     val reserved get() = if (busy) 1 else 0
 }
 
@@ -88,7 +88,8 @@ class PencilRepository internal constructor(
         val json = checkNotNull(api)(uid, "/pencils$path", body)
         val result = PencilBalance(uid, json.getLong("free"), json.getLong("paid"), json.getLong("revision"),
             json.getBoolean("busy"), json.getBoolean("shop"), json.getString("delivery"),
-            json.optLong("paidDebt", 0L))
+            json.optLong("paidDebt", 0L), json.optLong("earned", 0L))
+        check(result.earned >= 0)
         check(owner.value == uid && json.getString("uid") == uid && result.free in 0..5 && result.paid >= 0)
         if (body.has("use")) check(json.getString("use") == body.getString("use"))
         current.value = result
@@ -109,7 +110,7 @@ class PencilRepository internal constructor(
                 val op = PencilOperation(uid, id, json.getString("attempt"), json.getString("board"),
                     json.getString("input"), json.getString("result"), "CONFIRMED")
                 check(json.getLong("resultRevision") in 1..json.getLong("revision"))
-                check(json.getString("bucket") in setOf("free", "paid"))
+                check(json.getString("bucket") in setOf("free", "earned", "paid"))
                 op.verifyReceipt()
                 if (local != null) check(op == local.copy(phase = "CONFIRMED"))
                 if (json.has("deliveredAt")) {

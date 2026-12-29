@@ -5,7 +5,6 @@ import com.paper.sudoku.presentation.components.SmallActionShape
 import com.paper.sudoku.presentation.components.PaperDialogShape
 import com.paper.sudoku.presentation.components.paperEntrance
 import android.os.SystemClock
-import android.animation.ValueAnimator
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.animateColorAsState
@@ -45,10 +44,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -86,8 +84,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.animation.core.LinearEasing
@@ -128,7 +124,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.paper.sudoku.domain.model.AppSettings
 import com.paper.sudoku.domain.model.BoardGeometry
 import com.paper.sudoku.domain.game.ScoreEvent
-import com.paper.sudoku.domain.game.ScoreEventType
 import com.paper.sudoku.domain.game.RewardedHintAllowance
 import com.paper.sudoku.domain.hints.HintResult
 import com.paper.sudoku.domain.hints.SudokuHint
@@ -287,77 +282,36 @@ fun GameScreen(
 
     // Transient, presentation-only highlight/scale values for the completion
     // wave. They never feed back into the puzzle or scoring state.
-    val lineGlow = remember { mutableStateMapOf<Int, Float>() }
-    val lineScale = remember { mutableStateMapOf<Int, Float>() }
+    val effects = rememberCompletionEffects(state.boardLoadId)
+    val lineGlow = effects.glow
+    val lineScale = effects.scale
+    val flourish = effects.flourish
+    val scorePopups = effects.popups
     val seenLineWaves = remember(state.boardLoadId) { mutableSetOf<String>() }
-    var flourish by remember(state.boardLoadId) { mutableStateOf<Flourish?>(null) }
-    var lastFlourish by remember { mutableStateOf<String?>(null) }
     val studioOpen by viewModel.boardStudioOpen.collectAsStateWithLifecycle()
     val canPlay = foregroundState.value && settings.soundEnabled && !state.paused && !studioOpen
     val audible by rememberUpdatedState(canPlay)
     LaunchedEffect(canPlay) {
         if (canPlay) feedback.prepareAccents() else feedback.silenceAccent()
     }
-    LaunchedEffect(flourish) {
-        if (flourish != null) {
-            delay(1250)
-            flourish = null
-        }
-    }
-    val scorePopups = remember { mutableStateListOf<ScoreEvent>() }
-    val seenScorePopupIds = remember { mutableSetOf<String>() }
-
     LaunchedEffect(viewModel, state.boardLoadId, foregroundState.value, state.paused, studioOpen) {
         if (!foregroundState.value || state.paused || studioOpen) {
-            flourish = null
+            effects.flourish = null
             return@LaunchedEffect
         }
         viewModel.lineCompletionEvents.collect { event ->
             event.takeUnseen(seenLineWaves)?.let { accepted ->
-                if (ValueAnimator.areAnimatorsEnabled()) {
-                    flourish = Flourish(accepted, lastFlourish).also { lastFlourish = it.text }
-                } else {
-                    accepted.scoreEvents.forEach { if (seenScorePopupIds.add(it.id)) scorePopups.add(it) }
-                    if (accepted.celebrateBoard) {
-                        // With no wave delay, the Classic result may still be saving.
-                        viewModel.state.first { it.completion != null || !it.isFinishing }
-                        viewModel.finishBoardAnimation(accepted.puzzleKey)
-                    }
-                    return@collect
+                effects.play(accepted, feedback, { audible }) { animated ->
+                    // With no wave delay, the Classic result may still be saving.
+                    if (!animated) viewModel.state.first { it.completion != null || !it.isFinishing }
+                    viewModel.finishBoardAnimation(accepted.puzzleKey)
                 }
-                // The triggering correct-entry pop already played at input
-                // time. Skip only that cell's wave pop to avoid an
-                // unnecessarily loud double-pop; all other cells play at
-                // their exact scale-up start frame.
-                val triggeringCell = accepted.sourceCell ?: accepted.scoreEvents
-                    .firstOrNull { it.type == ScoreEventType.CORRECT_ENTRY }
-                    ?.sourceCell
-                playCompletionWave(
-                    event = accepted,
-                    glow = lineGlow,
-                    scale = lineScale,
-                    onScorePopup = { popup ->
-                        if (seenScorePopupIds.add(popup.id)) scorePopups.add(popup)
-                    },
-                    onCellStart = { cell ->
-                        if (cell != triggeringCell) {
-                            feedback.correctEntry(audible)
-                        }
-                    }
-                )
-                if (accepted.units > 1 || accepted.celebrateBoard) {
-                    feedback.accent(if (accepted.celebrateBoard || accepted.units == 3)
-                        PaperRes.raw.paper_trio else PaperRes.raw.paper_pair, audible)
-                }
-                if (accepted.celebrateBoard) viewModel.finishBoardAnimation(accepted.puzzleKey)
             }
         }
     }
 
     LaunchedEffect(viewModel) {
-        viewModel.scorePopupEvents.collect { popup ->
-            if (seenScorePopupIds.add(popup.id)) scorePopups.add(popup)
-        }
+        viewModel.scorePopupEvents.collect { effects.show(it) }
     }
 
     // Single bubble slot: a new event replaces (never stacks) the current bubble.
@@ -742,7 +696,7 @@ fun GameScreen(
         val progressText = activation?.message?.takeIf { visibleProgress || receipt != null }
         if (showGameplay) (progressText ?: pencilMessage)?.let { message ->
             PaperCard(
-                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp),
+                modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(12.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Column {
@@ -941,8 +895,7 @@ private fun GameplayLayout(
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .safeDrawingPadding()
     ) {
         val landscape = maxWidth > maxHeight
         val sizing = gameplaySizing(maxWidth, maxHeight)
@@ -1793,7 +1746,8 @@ internal fun ToolsRow(
     onHint: (() -> Unit)?,
     sizing: GameplaySizing,
     onFastPencil: (() -> Unit)? = null,
-    sight: SightAction? = null
+    sight: SightAction? = null,
+    battle: Boolean = false
 ) {
     val colors = LocalSudokuColors.current
     val selected = state.selectedIndex?.let { state.cells.getOrNull(it) }
@@ -1845,9 +1799,10 @@ internal fun ToolsRow(
                 ToolButton(
                     icon = Icons.Outlined.AutoFixHigh,
                     label = "Fast Pencil",
-                    badge = state.pencilBadge,
+                    badge = if (battle) LOCK_BADGE else state.pencilBadge,
                     enabled = !state.pencilBusy && !state.paused && !state.rewardedAdInProgress && !state.isFinishing,
                     tint = colors.correct,
+                    badgeDescription = if (battle) BATTLE_LOCK else null,
                     onClick = onFastPencil,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                     buttonHeight = sizing.toolsHeight,
@@ -1858,6 +1813,7 @@ internal fun ToolsRow(
                 ToolButton(
                     icon = sightEye, label = "Future Sight", badge = sight.badge,
                     enabled = !state.pencilBusy && !state.paused && !state.rewardedAdInProgress && !state.isFinishing,
+                    badgeDescription = if (battle) BATTLE_LOCK else null,
                     tint = violet(colors.isDark), onClick = sight.open,
                     modifier = Modifier.weight(1f).fillMaxHeight(), buttonHeight = sizing.toolsHeight, iconSize = sizing.toolsIconSize
                 )
@@ -1869,8 +1825,8 @@ internal fun ToolsRow(
                 ToolButton(
                     icon = Icons.Outlined.Lightbulb,
                     label = "Hint",
-                    badge = state.freeHintBadge,
-                    badgeDescription = state.freeHintBadge?.let { "Free hints remaining: $it" },
+                    badge = if (battle) LOCK_BADGE else state.freeHintBadge,
+                    badgeDescription = if (battle) BATTLE_LOCK else state.freeHintBadge?.let { "Free hints remaining: $it" },
                     enabled = state.status == GameStatus.IN_PROGRESS && !state.paused,
                     tint = colors.hint,
                     onClick = onHint,
@@ -1883,6 +1839,7 @@ internal fun ToolsRow(
     }
 }
 
+internal const val BATTLE_LOCK = "Unavailable during Battle. Every player competes under the same rules."
 private const val LOCK_BADGE = "🔒"
 
 @Composable
@@ -2475,8 +2432,7 @@ private fun GameCompletedScreen(
             .then(if (LocalBoardWallpaper.current == BoardWallpaper.ORIGINAL)
                 Modifier.background((LocalBoardPalette.current?.originalPaper ?: colors).paper)
             else Modifier)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .safeDrawingPadding()
             .padding(horizontal = 28.dp, vertical = 30.dp)
     ) {
         Column(

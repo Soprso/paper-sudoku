@@ -3,6 +3,7 @@ package com.paper.sudoku.data.repository
 import com.paper.sudoku.data.database.AppDatabase
 import com.paper.sudoku.data.entity.CompletedGameEntity
 import com.paper.sudoku.data.partition.PartitionState
+import com.paper.sudoku.data.play.playProgress
 import com.paper.sudoku.data.preferences.SettingsRepository
 import com.paper.sudoku.domain.achievements.AchievementEvaluator
 import com.paper.sudoku.domain.achievements.AchievementSnapshot
@@ -61,14 +62,16 @@ class AchievementsRepository(
             check(partitionState.current == owner)
             val snapshot = buildSnapshot(overview, games)
 
-            val conditionUnlocked = AchievementEvaluator.evaluate(snapshot)
+            val evaluated = AchievementEvaluator.evaluate(snapshot, settingsRepository.earnedFor(owner))
+            val conditionUnlocked = evaluated
                 .filter { it.conditionMet }
                 .map { it.definition.id }
                 .toSet()
 
             val (unlockedNow, pendingIds) = settingsRepository.recordAchievements(owner, conditionUnlocked, notify,
                 RankProgress.from(overview.totalScore).rank.ordinal,
-                RankProgress.from(overview.totalScore - scoreAdded).rank.ordinal)
+                RankProgress.from(overview.totalScore - scoreAdded).rank.ordinal,
+                playProgress(evaluated, overview.totalScore, dailyCount(games)))
             check(partitionState.current == owner)
             val achievements = AchievementEvaluator.evaluate(snapshot, unlockedNow)
 
@@ -78,6 +81,21 @@ class AchievementsRepository(
                 pendingNotifications = achievements.filter { it.definition.id in pendingIds }
             )
         }
+
+    private fun dailyCount(games: List<CompletedGameEntity>) = games.asSequence().filter { it.isDaily }
+        .mapNotNull { it.dailyDate }.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }.distinct().count()
+
+    /** Read-only catch-up for an existing installation. Do not seed notifications or refresh Firebase. */
+    internal suspend fun playHistory(owner: String) = evaluationMutex.withLock {
+        check(partitionState.current == owner)
+        val stats = statisticsRepository.overview()
+        val score = displayedLifetime(stats.totalScore.toLong(), settingsRepository.lifetimeCredits(owner))
+        val games = completedDao.getAllForOwner(owner)
+        val earned = settingsRepository.earnedFor(owner)
+        check(partitionState.current == owner)
+        playProgress(AchievementEvaluator.evaluate(buildSnapshot(stats.copy(totalScore = score), games), earned),
+            score, dailyCount(games))
+    }
 
     /** Dismisses one unlock notification permanently. */
     suspend fun dismissNotification(achievementId: String) {

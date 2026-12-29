@@ -10,7 +10,6 @@ import android.widget.FrameLayout
 import androidx.compose.ui.platform.ComposeView
 import androidx.core.view.WindowCompat
 import androidx.core.animation.doOnEnd
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,6 +27,7 @@ import com.paper.sudoku.presentation.components.TileOpening
 import com.paper.sudoku.presentation.theme.PaperSudokuTheme
 
 class MainActivity : ComponentActivity() {
+    internal val games by lazy { com.paper.sudoku.data.play.PlaySession(this, application as SudokuApplication) }
     private var notificationRoute by mutableStateOf<String?>(null)
     private val firstDraw = CompletableDeferred<Unit>()
 
@@ -35,10 +35,13 @@ class MainActivity : ComponentActivity() {
         const val NOTIFICATION_ROUTE_EXTRA = "paper_sudoku_notification_route"
     }
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // Transparent bars come from the launch theme on pre-35 devices.
+        // Compose protects controls; the paper surface fills the entire window.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         notificationRoute = intent.getStringExtra(NOTIFICATION_ROUTE_EXTRA)
         val app = application as SudokuApplication
+        if (app.playEnabled) games.start()
         val root = FrameLayout(this)
         setContentView(root)
         val opening = if (savedInstanceState == null) TileOpening(this) else null

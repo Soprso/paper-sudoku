@@ -18,7 +18,8 @@ internal data class Updates(val owner: String, val rows: Set<String> = emptySet(
         it.substringBefore('|') in setOf("contest", "medal", "reward")
     }.toSet())
     fun any(prefix: String) = rows.any { it.startsWith(prefix) && it.endsWith("|1") }
-    val profile get() = any("game:") || any("award:") || unread("rank") || unread("daily") || unread("medal")
+    val profile get() = any("game:") || any("award:") || any("battle:") || unread("score") ||
+        unread("rank") || unread("daily") || unread("medal")
     val global get() = unread("contest") || unread("reward")
 }
 

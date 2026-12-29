@@ -5,6 +5,7 @@ import com.paper.sudoku.domain.model.GameMode
 import java.time.LocalDate
 
 object Routes {
+    const val BATTLE = "battle"
     const val HOME = "home"
     // Navigation only: keep the Classic Room/cloud GameMode values unchanged.
     const val HEX_MODE = "HEX"

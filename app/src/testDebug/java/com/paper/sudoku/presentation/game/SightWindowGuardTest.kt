@@ -7,6 +7,9 @@ import android.view.Window
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Recomposer
+import kotlinx.coroutines.*
 import androidx.compose.ui.platform.ComposeView
 import com.paper.sudoku.data.repository.SightReveal
 import com.paper.sudoku.domain.model.BoardGeometry
@@ -77,6 +80,21 @@ class SightWindowGuardTest {
         val state = GameUiState(geometry = g, cells = g.indices.map { SudokuCell(g.row(it), g.col(it)) })
         val visible = mutableStateOf(true)
         val view = ComposeView(activity)
+        // Drive the guard's second composition and disposal explicitly, keeping
+        // the scan below its authorization frame even on a busy test runner.
+        val clock = BroadcastFrameClock()
+        val scope = CoroutineScope(Dispatchers.Unconfined + clock)
+        val recomposer = Recomposer(scope.coroutineContext)
+        scope.launch { recomposer.runRecomposeAndApplyChanges() }
+        view.setParentCompositionContext(recomposer)
+        var time = 0L
+        fun advance() {
+            repeat(4) {
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                clock.sendFrame(++time * 16_666_667L)
+            }
+            frame()
+        }
         activity.setContentView(view)
         assertFalse(host.secure())
         view.setContent {
@@ -85,12 +103,14 @@ class SightWindowGuardTest {
                 visible.value = false
             }
         }
-        frame()
+        advance()
         assertTrue(host.secure())
         val modal = requireNotNull(ShadowDialog.getLatestDialog())
         assertTrue(requireNotNull(modal.window).secure())
         visible.value = false
-        frame()
+        advance()
+        recomposer.cancel()
+        scope.cancel()
         assertFalse(modal.isShowing)
         assertFalse(host.secure())
         assertEquals(0L, active.remaining { 0L })

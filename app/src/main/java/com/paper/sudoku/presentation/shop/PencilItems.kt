@@ -6,9 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -61,7 +59,7 @@ internal fun PencilShelf(wallet: PencilBalance?, signedIn: Boolean, fromGame: Bo
     val configured = BuildConfig.PENCIL_ORIGIN.isNotEmpty()
     val retry = catalogMessage != null || (signedIn && configured &&
         (message != null || wallet?.shop != true || prices.size < PencilPack.entries.size))
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+    Column(Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (fromGame) TextButton(onClick = back, shape = SmallActionShape) {
             Icon(Icons.Outlined.ArrowBack, null)
@@ -82,7 +80,7 @@ internal fun PencilShelf(wallet: PencilBalance?, signedIn: Boolean, fromGame: Bo
                 Button(login, shape = SmallActionShape, modifier = Modifier.heightIn(min = 48.dp)) { Text("Sign in") }
             }
             !configured -> ShopNotice("Fast Pencil purchases aren’t available in this build.",
-                "This build has no Fast Pencil service configured.")
+                "Purchases are disabled. Earned credits use your account balance.")
             wallet == null -> ShopNotice("Balance unavailable. Check your connection and retry.")
             !wallet.shop -> ShopNotice("Fast Pencil purchases are currently disabled.",
                 "The Fast Pencil service has disabled purchases for this environment.")

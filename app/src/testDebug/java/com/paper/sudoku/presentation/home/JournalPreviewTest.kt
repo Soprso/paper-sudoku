@@ -20,6 +20,10 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.Density
 import com.paper.sudoku.data.repository.BoardEntry
 import com.paper.sudoku.data.repository.BoardHistory
+import com.paper.sudoku.data.repository.LoginGift
+import com.paper.sudoku.data.repository.LoginReceipt
+import com.paper.sudoku.data.repository.LoginState
+import com.paper.sudoku.data.repository.LoginStatus
 import com.paper.sudoku.domain.model.*
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.presentation.theme.PaperSudokuTheme
@@ -62,8 +66,16 @@ class JournalPreviewTest {
                             Image(painterResource(if (LocalSudokuColors.current.isDark)
                                 R.drawable.matte_midnight else R.drawable.matte_ivory),
                                 null, Modifier.matchParentSize(), contentScale = ContentScale.FillBounds)
+                            val receipt = LoginReceipt("test", 3, 8, 1, 18, List(7) { LoginGift(1,1) },
+                                1893456000000L, 10000, false, if (theme == ThemeMode.DARK) 3 else 7)
                             HomeScreen(state = if (width == 411) state else state.copy(activeGames = mapOf(
                                 Difficulty.EASY to ContinueInfo("test", Difficulty.EASY, 1, GameMode.LEVEL, 10000, 23))),
+                                dailyRewards = {
+                                    RewardCard(LoginState("test", LoginStatus.CONFIRMED, receipt),
+                                        if (!receipt.claimed) "Day 3 · Reward available" else "3-day streak · Claimed",
+                                        false) { clicks += "rewards" }
+                                },
+                                onBattle = { clicks += "battle" },
                                 settings = AppSettings(), onPlayDaily = { clicks += "daily" }, onPractice = { clicks += "guide" },
                                 hexHistory = history, onChooseHexBoard = { clicks += "hex" }, onAcknowledgeHex = {},
                                 miniHistory = history, onPlayMini = { clicks += "mini" }, onChooseMiniBoard = {}, onAcknowledgeMini = {},
@@ -91,7 +103,7 @@ class JournalPreviewTest {
                 for (node in actions - selectors.toSet()) {
                     node.config[SemanticsActions.OnClick].action?.invoke()
                 }
-                check(clicks.containsAll(listOf("guide", "refresh", "daily", "mini", "hex", "MEDIUM", "HARD",
+                check(clicks.containsAll(listOf("guide", "refresh", "rewards", "battle", "daily", "mini", "hex", "MEDIUM", "HARD",
                     "DIABOLICAL", if (width == 411) "EASY" else "test"))) { clicks.toString() }
             }
             controller.pause().stop().destroy()

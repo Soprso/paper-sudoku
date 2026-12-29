@@ -1,5 +1,9 @@
 package com.paper.sudoku.presentation.profile
 
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Recomposer
+import kotlinx.coroutines.*
+
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -59,6 +63,12 @@ class DashboardTest {
             Triple(ThemeMode.DARK, 320, 1.6f))) {
             val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
             val view = ComposeView(controller.get())
+            val clock = BroadcastFrameClock()
+            val scope = CoroutineScope(Dispatchers.Unconfined + clock)
+            val recomposer = Recomposer(scope.coroutineContext)
+            scope.launch { recomposer.runRecomposeAndApplyChanges() }
+            view.setParentCompositionContext(recomposer)
+            var frame = 0L
             controller.get().setContentView(view)
             val score = if (width == 320) 1000000 else 24600
             val badges = AchievementEvaluator.evaluate(AchievementSnapshot(lifetimeScore = score), setOf("score_1000"))
@@ -84,7 +94,14 @@ class DashboardTest {
                     }
                 }
             }
-            fun settle() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(650))
+            fun settle() {
+                // Semantics actions run outside Android's normal input frame in Robolectric.
+                repeat(40) {
+                    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                    clock.sendFrame(++frame * 16_666_667L)
+                }
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(650))
+            }
             fun capture(page: String) {
                 val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
                 view.draw(Canvas(bitmap))
@@ -120,6 +137,8 @@ class DashboardTest {
                 capture("Awards")
                 click("First Steps")
             }
+            recomposer.cancel()
+            scope.cancel()
             controller.pause().stop().destroy()
         }
     }

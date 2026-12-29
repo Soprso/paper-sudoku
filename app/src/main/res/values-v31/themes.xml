@@ -2,6 +2,7 @@
 <resources>
     <!-- Android owns the starting window. Only Compose draws puzzle artwork. -->
     <style name="Theme.PaperSudoku" parent="Theme.PaperSudoku.Base">
+        <item name="android:windowLayoutInDisplayCutoutMode">always</item>
         <item name="android:windowBackground">@color/launch_matte</item>
         <item name="android:windowSplashScreenBackground">@color/launch_matte</item>
         <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>

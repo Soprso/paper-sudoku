@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--Google Play game services IDs. Save this file as res/values/games-ids.xml in your project.-->
+<resources>
+  <!--app_id-->
+  <string name="app_id" translatable="false">849159104757</string>
+  <!--package_name-->
+  <string name="package_name" translatable="false">com.paper.sudoku</string>
+  <!--achievement Box Clever-->
+  <string name="achievement_box_clever" translatable="false">CgkI9dHOrtsYEAIQMQ</string>
+  <!--achievement Second Thoughts-->
+  <string name="achievement_second_thoughts" translatable="false">CgkI9dHOrtsYEAIQOA</string>
+  <!--achievement In the Margins-->
+  <string name="achievement_in_the_margins" translatable="false">CgkI9dHOrtsYEAIQIg</string>
+  <!--achievement Ready to Solve-->
+  <string name="achievement_ready_to_solve" translatable="false">CgkI9dHOrtsYEAIQLA</string>
+  <!--achievement First Victory-->
+  <string name="achievement_first_victory" translatable="false">CgkI9dHOrtsYEAIQIQ</string>
+  <!--achievement First Mini-->
+  <string name="achievement_first_mini" translatable="false">CgkI9dHOrtsYEAIQGw</string>
+  <!--achievement A Date with Sudoku-->
+  <string name="achievement_a_date_with_sudoku" translatable="false">CgkI9dHOrtsYEAIQQA</string>
+  <!--achievement First Steps-->
+  <string name="achievement_first_steps" translatable="false">CgkI9dHOrtsYEAIQBw</string>
+  <!--achievement Calendar Collector-->
+  <string name="achievement_calendar_collector" translatable="false">CgkI9dHOrtsYEAIQBg</string>
+  <!--achievement Getting Serious-->
+  <string name="achievement_getting_serious" translatable="false">CgkI9dHOrtsYEAIQGA</string>
+  <!--achievement Rising Solver-->
+  <string name="achievement_rising_solver" translatable="false">CgkI9dHOrtsYEAIQJg</string>
+  <!--achievement Score Hunter-->
+  <string name="achievement_score_hunter" translatable="false">CgkI9dHOrtsYEAIQPQ</string>
+  <!--achievement Expert on Paper-->
+  <string name="achievement_expert_on_paper" translatable="false">CgkI9dHOrtsYEAIQPA</string>
+  <!--achievement High Achiever-->
+  <string name="achievement_high_achiever" translatable="false">CgkI9dHOrtsYEAIQIA</string>
+  <!--achievement Master on Paper-->
+  <string name="achievement_master_on_paper" translatable="false">CgkI9dHOrtsYEAIQOQ</string>
+  <!--achievement Halfway to Legend-->
+  <string name="achievement_halfway_to_legend" translatable="false">CgkI9dHOrtsYEAIQMg</string>
+  <!--achievement Millionaire-->
+  <string name="achievement_millionaire" translatable="false">CgkI9dHOrtsYEAIQQQ</string>
+  <!--achievement Getting Started-->
+  <string name="achievement_getting_started" translatable="false">CgkI9dHOrtsYEAIQAw</string>
+  <!--achievement Dedicated Solver-->
+  <string name="achievement_dedicated_solver" translatable="false">CgkI9dHOrtsYEAIQEQ</string>
+  <!--achievement Sudoku Enthusiast-->
+  <string name="achievement_sudoku_enthusiast" translatable="false">CgkI9dHOrtsYEAIQJA</string>
+  <!--achievement Puzzle Veteran-->
+  <string name="achievement_puzzle_veteran" translatable="false">CgkI9dHOrtsYEAIQNg</string>
+  <!--achievement Sudoku Legend-->
+  <string name="achievement_sudoku_legend" translatable="false">CgkI9dHOrtsYEAIQEA</string>
+  <!--achievement Three-Day Spark-->
+  <string name="achievement_threeday_spark" translatable="false">CgkI9dHOrtsYEAIQLg</string>
+  <!--achievement Week Warrior-->
+  <string name="achievement_week_warrior" translatable="false">CgkI9dHOrtsYEAIQBQ</string>
+  <!--achievement Two-Week Habit-->
+  <string name="achievement_twoweek_habit" translatable="false">CgkI9dHOrtsYEAIQEg</string>
+  <!--achievement Monthly Dedication-->
+  <string name="achievement_monthly_dedication" translatable="false">CgkI9dHOrtsYEAIQDA</string>
+  <!--achievement Unstoppable-->
+  <string name="achievement_unstoppable" translatable="false">CgkI9dHOrtsYEAIQNA</string>
+  <!--achievement Century Streak-->
+  <string name="achievement_century_streak" translatable="false">CgkI9dHOrtsYEAIQEw</string>
+  <!--achievement Quick Thinker-->
+  <string name="achievement_quick_thinker" translatable="false">CgkI9dHOrtsYEAIQGg</string>
+  <!--achievement Speed Solver-->
+  <string name="achievement_speed_solver" translatable="false">CgkI9dHOrtsYEAIQAg</string>
+  <!--achievement Lightning Mind-->
+  <string name="achievement_lightning_mind" translatable="false">CgkI9dHOrtsYEAIQGQ</string>
+  <!--achievement Flawless Start-->
+  <string name="achievement_flawless_start" translatable="false">CgkI9dHOrtsYEAIQOg</string>
+  <!--achievement No Looking Back-->
+  <string name="achievement_no_looking_back" translatable="false">CgkI9dHOrtsYEAIQCQ</string>
+  <!--achievement Perfect Solver-->
+  <string name="achievement_perfect_solver" translatable="false">CgkI9dHOrtsYEAIQFg</string>
+  <!--achievement Consistent Perfection-->
+  <string name="achievement_consistent_perfection" translatable="false">CgkI9dHOrtsYEAIQIw</string>
+  <!--achievement Easy Explorer-->
+  <string name="achievement_easy_explorer" translatable="false">CgkI9dHOrtsYEAIQDg</string>
+  <!--achievement Medium Master-->
+  <string name="achievement_medium_master" translatable="false">CgkI9dHOrtsYEAIQHQ</string>
+  <!--achievement Hard Challenger-->
+  <string name="achievement_hard_challenger" translatable="false">CgkI9dHOrtsYEAIQMw</string>
+  <!--achievement Diabolical Conqueror-->
+  <string name="achievement_diabolical_conqueror" translatable="false">CgkI9dHOrtsYEAIQLw</string>
+  <!--achievement Getting Started — Mini-->
+  <string name="achievement_getting_started__mini" translatable="false">CgkI9dHOrtsYEAIQNw</string>
+  <!--achievement Mini Enthusiast-->
+  <string name="achievement_mini_enthusiast" translatable="false">CgkI9dHOrtsYEAIQHw</string>
+  <!--achievement Mini Master-->
+  <string name="achievement_mini_master" translatable="false">CgkI9dHOrtsYEAIQFw</string>
+  <!--achievement Mini Legend-->
+  <string name="achievement_mini_legend" translatable="false">CgkI9dHOrtsYEAIQCg</string>
+  <!--achievement Mini Champion-->
+  <string name="achievement_mini_champion" translatable="false">CgkI9dHOrtsYEAIQPw</string>
+  <!--achievement Easy Does It-->
+  <string name="achievement_easy_does_it" translatable="false">CgkI9dHOrtsYEAIQOw</string>
+  <!--achievement Stepping Up-->
+  <string name="achievement_stepping_up" translatable="false">CgkI9dHOrtsYEAIQFA</string>
+  <!--achievement Think Small Think Hard-->
+  <string name="achievement_think_small_think_hard" translatable="false">CgkI9dHOrtsYEAIQCA</string>
+  <!--achievement Diabolical Mind-->
+  <string name="achievement_diabolical_mind" translatable="false">CgkI9dHOrtsYEAIQKg</string>
+  <!--achievement Flawless Mini-->
+  <string name="achievement_flawless_mini" translatable="false">CgkI9dHOrtsYEAIQLQ</string>
+  <!--achievement No Hints Needed-->
+  <string name="achievement_no_hints_needed" translatable="false">CgkI9dHOrtsYEAIQFQ</string>
+  <!--achievement Speed Solver — Mini-->
+  <string name="achievement_speed_solver__mini" translatable="false">CgkI9dHOrtsYEAIQJQ</string>
+  <!--achievement Perfect Streak — Mini-->
+  <string name="achievement_perfect_streak__mini" translatable="false">CgkI9dHOrtsYEAIQDw</string>
+  <!--achievement Mini Momentum-->
+  <string name="achievement_mini_momentum" translatable="false">CgkI9dHOrtsYEAIQKA</string>
+  <!--achievement Mini Dedication-->
+  <string name="achievement_mini_dedication" translatable="false">CgkI9dHOrtsYEAIQHA</string>
+  <!--achievement Mini Consistency-->
+  <string name="achievement_mini_consistency" translatable="false">CgkI9dHOrtsYEAIQKw</string>
+  <!--achievement Beyond Nine-->
+  <string name="achievement_beyond_nine" translatable="false">CgkI9dHOrtsYEAIQJw</string>
+  <!--achievement Wide Horizons-->
+  <string name="achievement_wide_horizons" translatable="false">CgkI9dHOrtsYEAIQCw</string>
+  <!--achievement Grid Architect-->
+  <string name="achievement_grid_architect" translatable="false">CgkI9dHOrtsYEAIQPg</string>
+  <!--achievement Master of Sixteen-->
+  <string name="achievement_master_of_sixteen" translatable="false">CgkI9dHOrtsYEAIQBA</string>
+  <!--achievement Easy × 16-->
+  <string name="achievement_easy__16" translatable="false">CgkI9dHOrtsYEAIQDQ</string>
+  <!--achievement Medium × 16-->
+  <string name="achievement_medium__16" translatable="false">CgkI9dHOrtsYEAIQAQ</string>
+  <!--achievement Hard × 16-->
+  <string name="achievement_hard__16" translatable="false">CgkI9dHOrtsYEAIQNQ</string>
+  <!--achievement Diabolical × 16-->
+  <string name="achievement_diabolical__16" translatable="false">CgkI9dHOrtsYEAIQMA</string>
+  <!--achievement Clean Grid-->
+  <string name="achievement_clean_grid" translatable="false">CgkI9dHOrtsYEAIQHg</string>
+  <!--achievement Solo Sixteen-->
+  <string name="achievement_solo_sixteen" translatable="false">CgkI9dHOrtsYEAIQKQ</string>
+</resources>

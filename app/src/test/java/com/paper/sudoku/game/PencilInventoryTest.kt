@@ -81,7 +81,7 @@ class PencilInventoryTest {
                     reply.put("result", if (fault == "bad result") plans.getValue(id).getString("input")
                         else outputs.getValue(id))
                     for (field in listOf("attempt", "board", "input")) reply.put(field, plans.getValue(id).getString(field))
-                    reply.put("resultRevision", revision).put("bucket", "free")
+                    reply.put("resultRevision", revision).put("bucket", if (fault == "earned") "earned" else "free")
                 }
             }
             "delivered" -> {
@@ -98,8 +98,9 @@ class PencilInventoryTest {
                 }
             }
         }
-        val free = if (owner.value == "alice") 5 - committed.size else 5
-        reply.put("free", free).put("paid", 0).put("revision", revision)
+        val free = if (fault == "earned") 0 else if (owner.value == "alice") 5 - committed.size else 5
+        if (fault == "earned") reply.put("earned", 3 - committed.size)
+        reply.put("free", free).put("paid", if (fault == "earned") 4 else 0).put("revision", revision)
             .put("busy", reserved.isNotEmpty()).put("delivery", delivery).put("shop", true)
     }
     private fun repository(journal: PencilDao = dao) = PencilRepository(journal, owner, scope, api)
@@ -115,6 +116,21 @@ class PencilInventoryTest {
         assertTrue(failure.isFailure)
         fault = ""
         return op
+    }
+
+    @Test fun earnedReceiptUsesExistingJournalWithoutDebitingPaidStock() = runBlocking {
+        fault = "earned"
+        val repo = repository()
+        repo.recover("alice")
+        assertEquals(7L, repo.balance.value!!.total)
+        val operation = plan()
+        outputs[operation.id] = operation.result
+        assertTrue(repo.use(operation) { dao.transition(it.uid, it.id, "CONFIRMED", "APPLIED") == 1 })
+        repository().recover("alice")
+        assertEquals(2L, repo.balance.value!!.earned)
+        assertEquals(4L, repo.balance.value!!.paid)
+        assertEquals(6L, repo.balance.value!!.total)
+        assertNull(dao.pending("alice"))
     }
 
     @Test fun crashBeforeAndAfterReservationCancelsUndecidedIntent() = runBlocking {

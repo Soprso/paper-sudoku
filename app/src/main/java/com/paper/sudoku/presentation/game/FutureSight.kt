@@ -171,7 +171,7 @@ internal fun SightDialog(host: Window, active: SightReveal, state: GameUiState, 
             }
             done(false)
         }
-        BoxWithConstraints(Modifier.fillMaxSize().background(colors.paper.copy(alpha = .97f)),
+        BoxWithConstraints(Modifier.fillMaxSize().background(colors.paper.copy(alpha = .97f)).safeDrawingPadding(),
             contentAlignment = Alignment.Center) {
             val side = minOf(maxWidth - 12.dp, maxHeight - 84.dp).coerceAtLeast(1.dp)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {

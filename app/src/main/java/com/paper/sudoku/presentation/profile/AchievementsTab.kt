@@ -139,11 +139,10 @@ private fun AchievementDetailDialog(
         PaperDialogCard(Modifier.fillMaxWidth()) {
             Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
                 AchievementBadge(
-                    icon = progress.definition.icon,
-                    tint = accent,
+                    id = progress.definition.id,
                     unlocked = progress.unlocked,
                     modifier = Modifier.size(92.dp),
-                    tier = achievementTier(progress.definition)
+                    fraction = progress.fraction
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
@@ -260,11 +259,9 @@ fun AchievementUnlockedDialog(
                 )
                 Spacer(Modifier.height(10.dp))
                 AchievementBadge(
-                    icon = progress.definition.icon,
-                    tint = accent,
+                    id = progress.definition.id,
                     unlocked = true,
-                    modifier = Modifier.size(96.dp).paperEntrance(70, 10f),
-                    tier = achievementTier(progress.definition)
+                    modifier = Modifier.size(96.dp).paperEntrance(70, 10f)
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
@@ -432,11 +429,14 @@ internal fun BadgeGallery(state: AchievementUiState?, category: AchievementCateg
                                     .clickable(role = Role.Button) { detail = def.id }.padding(6.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    AchievementBadge(icon = def.icon, tint = tint, unlocked = badge.unlocked,
-                                        tier = achievementTier(def), modifier = Modifier.size(64.dp))
+                                    AchievementBadge(def.id, badge.unlocked, Modifier.size(64.dp), badge.fraction)
                                     Text(def.name, style = PaperTypography.labelMedium, textAlign = TextAlign.Center)
                                     Spacer(Modifier.weight(1f))
-                                    Caption(if (badge.unlocked) "Earned" else "Locked")
+                                    Caption(when {
+                                        badge.unlocked -> "Earned"
+                                        badge.current > 0 -> "${formatPoints(badge.current)} / ${formatPoints(def.target)}"
+                                        else -> "Locked"
+                                    })
                                     Track(if (badge.unlocked) 1f else badge.fraction, tint)
                                 }
                             }

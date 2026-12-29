@@ -40,6 +40,27 @@ class FeedbackController(
     private var revealStream = 0
     private val accents = mutableMapOf<Int, Int>()
     private var accentStream = 0
+    private val gifts = mutableMapOf<Int, Int>()
+    private val giftStreams = mutableSetOf<Int>()
+
+    fun prepareGifts() {
+        if (released || gifts.isNotEmpty()) return
+        for (sample in listOf(R.raw.gift_shake, R.raw.gift_open, R.raw.gift_reveal, R.raw.gift_collect,
+            R.raw.gift_tick, R.raw.gift_streak, R.raw.gift_gold)) {
+            gifts[sample] = soundPool.load(context, sample, 1)
+        }
+    }
+
+    fun gift(sample: Int, sound: Boolean, volume: Float = .24f, rate: Float = 1f) {
+        if (released || !sound) return
+        val id = gifts[sample] ?: return
+        giftStreams.add(soundPool.play(id, volume, volume, 1, 0, rate))
+    }
+
+    fun stopGifts() {
+        if (!released) giftStreams.forEach(soundPool::stop)
+        giftStreams.clear()
+    }
 
     fun prepareAccents() {
         if (released || accents.isNotEmpty()) return
@@ -53,11 +74,15 @@ class FeedbackController(
         accentStream = 0
     }
 
-    fun accent(sample: Int, sound: Boolean) {
+    fun accent(sample: Int, sound: Boolean, rate: Float = 1f) {
         if (!sound || released) return
         val id = accents[sample] ?: return
         silenceAccent()
-        accentStream = soundPool.play(id, .19f, .19f, 0, 0, 1f)
+        accentStream = soundPool.play(id, .19f, .19f, 0, 0, rate)
+    }
+
+    fun battleTick(sound: Boolean, rate: Float) {
+        if (sound && ready && !released) soundPool.play(sampleId, .18f, .18f, 0, 0, rate)
     }
 
     init {
@@ -85,7 +110,10 @@ class FeedbackController(
 
     /** A soft two-note chime for finishing a page. */
     fun success(sound: Boolean, haptics: Boolean) {
-        if (haptics) view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        if (haptics) view.performHapticFeedback(
+            if (android.os.Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM
+            else HapticFeedbackConstants.VIRTUAL_KEY
+        )
     }
 
     /** Two quiet low thuds for a mistake. */

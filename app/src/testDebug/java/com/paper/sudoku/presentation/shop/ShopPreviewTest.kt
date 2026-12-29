@@ -16,6 +16,12 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.Density
 import com.paper.sudoku.R
 import com.paper.sudoku.data.repository.PencilPack
+import com.paper.sudoku.data.repository.ConsumableBalances
+import com.paper.sudoku.data.repository.LoginGift
+import com.paper.sudoku.data.repository.LoginReceipt
+import com.paper.sudoku.data.repository.LoginState
+import com.paper.sudoku.data.repository.LoginStatus
+import com.paper.sudoku.presentation.home.RewardCard
 import com.paper.sudoku.domain.model.*
 import com.paper.sudoku.presentation.theme.PaperSudokuTheme
 import org.junit.Test
@@ -27,6 +33,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.time.Duration
+import kotlinx.coroutines.*
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h830dp-xhdpi")
@@ -40,8 +47,16 @@ class ShopPreviewTest {
             Triple(ThemeMode.LIGHT, 360, 1f), Triple(ThemeMode.DARK, 320, 1.6f))) {
             val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
             val view = ComposeView(controller.get())
+            val clock = BroadcastFrameClock()
+            val scope = CoroutineScope(Dispatchers.Unconfined + clock)
+            val recomposer = Recomposer(scope.coroutineContext)
+            scope.launch { recomposer.runRecomposeAndApplyChanges() }
+            view.setParentCompositionContext(recomposer)
+            var frame = 0L
             controller.get().setContentView(view)
             var opens = 0
+            var rewards = 0
+            var stock by mutableStateOf(ConsumableBalances(5L, 3))
             var state by mutableStateOf(PuzzleShopUiState(isLoading = false))
             var notice by mutableStateOf<String?>(null)
             view.setContent {
@@ -51,6 +66,14 @@ class ShopPreviewTest {
                             Image(painterResource(if (theme == ThemeMode.LIGHT) R.drawable.matte_ivory else R.drawable.matte_midnight),
                                 null, Modifier.matchParentSize(), contentScale = ContentScale.FillBounds)
                             PuzzleShopScreen(settings = AppSettings(soundEnabled = false, hapticsEnabled = false), state = state,
+                                inventory = {
+                                    InventoryShelf(stock, true, AppSettings(soundEnabled = false, hapticsEnabled = false), {}, {}) {
+                                        val offer = LoginReceipt("test", 1, 8, 1, 20, List(7) { LoginGift(1,0) },
+                                            1893456000000L, 10000, false, 0)
+                                        RewardCard(LoginState("test", LoginStatus.CONFIRMED, offer),
+                                            "Day 1 · Reward available", false) { rewards++ }
+                                    }
+                                },
                                 items = { PencilShelf(null, true, false, emptyMap(), null, notice, true, {}, {}, {}) {
                                     error("Unavailable product")
                                 } }, onOpenCollection = { opens++ }, onBuyVault = { error("No purchase expected") })
@@ -58,7 +81,13 @@ class ShopPreviewTest {
                     }
                 }
             }
-            fun settle() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(550))
+            fun settle() {
+                repeat(36) {
+                    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                    clock.sendFrame(++frame * 16_666_667L)
+                }
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(550))
+            }
             fun capture(page: String) {
                 val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
                 view.draw(Canvas(bitmap))
@@ -73,7 +102,11 @@ class ShopPreviewTest {
                 node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == name } == true
             }
             fun click(name: String) {
-                check(named(name).config[SemanticsActions.OnClick].action?.invoke() == true)
+                val action = nodes(root.rootSemanticsNode).first { node ->
+                    SemanticsActions.OnClick in node.config &&
+                        node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == name } == true
+                }
+                check(action.config[SemanticsActions.OnClick].action?.invoke() == true)
                 settle()
             }
             capture("Items")
@@ -84,17 +117,28 @@ class ShopPreviewTest {
                 settle()
                 named(checkNotNull(notice))
             }
-            click("Puzzles")
-            capture("Puzzles")
             if (width == 411) {
                 named("Locked · One-time purchase")
                 state = state.copy(vaultPurchased = true)
                 settle()
                 click("Open collection")
                 check(opens == 1)
-                click("Items")
-                named("Fast Pencil")
             }
+            click("Inventory")
+            capture("Inventory")
+            named("Fast Pencil")
+            named("Future Sight")
+            named("5")
+            click("Daily Rewards")
+            check(rewards == 1)
+            stock = ConsumableBalances(6L, 2)
+            settle()
+            named("6")
+            named("2")
+            click("Shop")
+            named("Fast Pencil")
+            recomposer.cancel()
+            scope.cancel()
             controller.pause().stop().destroy()
         }
     }

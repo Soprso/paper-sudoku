@@ -28,6 +28,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
@@ -73,6 +76,16 @@ class ProfileViewModel(
     private var loadJob: Job? = null
 
     init {
+        // A pending online match can settle while Profile is already visible.
+        viewModelScope.launch {
+            settingsRepository.updates.map { it.owner to it.value("score") }.distinctUntilChanged().drop(1)
+                .collect { (owner, id) ->
+                    if (id != null && cloudSync.activePartition.value == owner) {
+                        loadJob?.cancel()
+                        refresh()
+                    }
+                }
+        }
         viewModelScope.launch {
             settingsRepository.playerProfile.collect { profile ->
                 _state.update { it.copy(profile = profile) }

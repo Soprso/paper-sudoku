@@ -34,7 +34,12 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -70,6 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.paper.sudoku.domain.retention.StartupPopup
@@ -141,7 +147,7 @@ fun SudokuApp(
     val deletion by app.deletion.state.collectAsStateWithLifecycle()
     if (launchExited) {
         val palette = LocalSudokuColors.current
-        SystemBars(palette.paper, palette.isDark)
+        SystemBars(palette.isDark)
     }
     LaunchedEffect(deletion) {
         if (deletion != DeletionState.IDLE) onLaunchReady()
@@ -171,6 +177,13 @@ fun SudokuApp(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val account by app.authRepository.currentAccount.collectAsStateWithLifecycle()
+    val activityLifecycle = LocalLifecycleOwner.current.lifecycle
+    val rewards = app.dailyLogin
+    LaunchedEffect(activityLifecycle, rewards) {
+        if (rewards != null) activityLifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            rewards.foreground()
+        }
+    }
     var showGlobalSignInPrompt by remember { mutableStateOf(false) }
     var globalSignInInProgress by remember { mutableStateOf(false) }
     suspend fun signInForPencils(): Boolean {
@@ -281,6 +294,7 @@ fun SudokuApp(
             modifier = Modifier.matchParentSize()
         )
         Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
             containerColor = Color.Transparent,
             bottomBar = {
                 if (showBottomBar) {
@@ -292,6 +306,7 @@ fun SudokuApp(
                 }
             }
         ) { innerPadding ->
+            val page = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)
             NavHost(
                 navController = navController,
                 startDestination = Routes.HOME,
@@ -376,6 +391,14 @@ fun SudokuApp(
                     }
                     Box(Modifier.fillMaxSize()) {
                     HomeScreen(
+                        dailyRewards = if (rewards == null) null else ({
+                            com.paper.sudoku.presentation.home.DailyRewardsCard(app, rewards, account?.uid, settings) {
+                                coroutineScope.launch { signInForPencils() }
+                            }
+                        }),
+                        onBattle = if (com.paper.sudoku.BuildConfig.BATTLE_ENABLED) ({
+                            navController.navigate(Routes.BATTLE) { launchSingleTop = true }
+                        }) else null,
                         onPractice = { navController.navigate(Routes.PRACTICE) { launchSingleTop = true } },
                         hexHistory = hexHistory,
                         onChooseHexBoard = { board ->
@@ -402,7 +425,7 @@ fun SudokuApp(
                             }
                         },
                         onPlayMini = { navController.navigate(Routes.MINI) { launchSingleTop = true } },
-                        modifier = Modifier.padding(innerPadding),
+                        modifier = page,
                         state = state.copy(showDailyPrompt = popup == StartupPopup.DAILY),
                         settings = settings,
                         onPlayDaily = {
@@ -468,12 +491,25 @@ fun SudokuApp(
                     }
                 }
 
+                if (com.paper.sudoku.BuildConfig.BATTLE_ENABLED) composable(Routes.BATTLE) {
+                    val partition by app.partitionState.active.collectAsStateWithLifecycle()
+                    if (partition == owner) androidx.compose.runtime.key(owner) {
+                        val battle: com.paper.sudoku.presentation.battle.BattleViewModel = viewModel(key = "battle:$owner")
+                        com.paper.sudoku.presentation.battle.BattleScreen(battle, settings, page,
+                            signIn = { coroutineScope.launch { signInForPencils() } },
+                            home = { navController.popBackStack() })
+                    }
+                }
                 composable(Routes.PROFILE) {
                     val viewModel: ProfileViewModel = viewModel(factory = ProfileViewModel.factory(app))
                     val state by viewModel.state.collectAsStateWithLifecycle()
                     RefreshOnResume(allowAutoRefresh = true, onResume = viewModel::refresh)
                     ProfileScreen(
-                        modifier = Modifier.padding(innerPadding),
+                        inventory = {
+                            if (account?.uid == state.account?.uid)
+                                com.paper.sudoku.presentation.shop.InventorySummary(app, state.account?.uid)
+                        },
+                        modifier = page,
                         state = state,
                         onRetry = viewModel::refresh,
                         onUpdateName = viewModel::updateName,
@@ -497,7 +533,7 @@ fun SudokuApp(
                     composable(route) { entry ->
                         GlobalDestination(
                             app, route, entry.arguments?.getString("playerId"), settings,
-                            modifier = Modifier.padding(innerPadding),
+                            modifier = page,
                             onProfile = { navigateToTab(Routes.PROFILE) },
                             onOpen = { target -> navController.navigate(target) { launchSingleTop = true } },
                             onBack = { navController.popBackStack() }
@@ -506,11 +542,11 @@ fun SudokuApp(
                 }
 
                 composable(Routes.WEEKLY_CONTEST) {
-                    ChampionshipGuide(Modifier.padding(innerPadding)) { navController.popBackStack() }
+                    ChampionshipGuide(page) { navController.popBackStack() }
                 }
                 globalCards.filter { it.route == Routes.TOURNAMENTS }.forEach { card ->
                     composable(card.route) {
-                        GlobalComingSoon(card.title, Modifier.padding(innerPadding)) {
+                        GlobalComingSoon(card.title, page) {
                             navController.popBackStack()
                         }
                     }
@@ -549,7 +585,7 @@ fun SudokuApp(
                     key(settingsOwner) {
                         SettingsScreen(
                             signedIn = settingsOwner != null,
-                            modifier = Modifier.padding(innerPadding),
+                            modifier = page,
                             viewModel = viewModel,
                             onBackToGame = if (openedFromGame) {
                                 { navController.popBackStack() }
@@ -563,7 +599,10 @@ fun SudokuApp(
 
                 composable(Routes.PENCIL_ITEMS) {
                     PuzzleShopScreen(
-                        modifier = Modifier.padding(innerPadding), settings = settings, state = puzzleShopState,
+                        inventory = { com.paper.sudoku.presentation.shop.Inventory(app, account?.uid, settings) {
+                            coroutineScope.launch { signInForPencils() }
+                        } },
+                        modifier = page, settings = settings, state = puzzleShopState,
                         items = { com.paper.sudoku.presentation.shop.PencilItems(app, true,
                             { coroutineScope.launch { signInForPencils() } }, { navController.popBackStack() }) },
                         onOpenCollection = { navController.navigate(Routes.PUZZLE_COLLECTION) },
@@ -579,7 +618,10 @@ fun SudokuApp(
                 }
                 composable(Routes.PUZZLE_SHOP) {
                     PuzzleShopScreen(
-                        modifier = Modifier.padding(innerPadding),
+                        inventory = { com.paper.sudoku.presentation.shop.Inventory(app, account?.uid, settings) {
+                            coroutineScope.launch { signInForPencils() }
+                        } },
+                        modifier = page,
                         settings = settings,
                         state = puzzleShopState,
                         items = { com.paper.sudoku.presentation.shop.PencilItems(app, false,
@@ -602,7 +644,7 @@ fun SudokuApp(
 
                 composable(Routes.PUZZLE_COLLECTION) {
                     PuzzleCollectionScreen(
-                        modifier = Modifier.padding(innerPadding),
+                        modifier = page,
                         settings = settings,
                         state = puzzleShopState,
                         onBack = { navController.popBackStack() },
@@ -634,8 +676,14 @@ fun SudokuApp(
                     val scope = rememberCoroutineScope()
                     var opening by remember { mutableStateOf(false) }
                     var failed by remember { mutableStateOf(false) }
+                    androidx.compose.runtime.key(owner) {
                     com.paper.sudoku.presentation.practice.PracticeScreen(
-                        modifier = Modifier.padding(innerPadding),
+                        onMilestone = { key ->
+                            if (app.playEnabled) app.applicationScope.launch {
+                                runCatching { app.playProgress.save(owner, mapOf(key to 1)) }
+                            }
+                        },
+                        modifier = page,
                         settings = settings,
                         onExit = { navController.popBackStack() },
                         opening = opening,
@@ -660,11 +708,12 @@ fun SudokuApp(
                             }
                         }
                     )
+                    }
                 }
 
                 composable(Routes.HOW_TO_PLAY) {
                     HowToPlayScreen(
-                        modifier = Modifier.padding(innerPadding),
+                        modifier = page,
                         onBack = { navController.popBackStack() }
                     )
                 }
@@ -912,7 +961,7 @@ private fun RefreshOnResume(
 }
 
 @Composable
-private fun PaperBottomBar(
+internal fun PaperBottomBar(
     currentRoute: String?,
     settings: AppSettings,
     onNavigate: (String) -> Unit
@@ -942,7 +991,8 @@ private fun PaperBottomBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(
+                        WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
                     .height(62.dp)
                     .padding(horizontal = 6.dp)
                     .drawBehind {

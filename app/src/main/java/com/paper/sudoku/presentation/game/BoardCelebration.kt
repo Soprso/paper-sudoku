@@ -1,5 +1,6 @@
 package com.paper.sudoku.presentation.game
 
+import android.animation.ValueAnimator
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -12,7 +13,12 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.paper.sudoku.domain.model.BoardGeometry
+import com.paper.sudoku.R
+import com.paper.sudoku.domain.game.ScoreEvent
+import com.paper.sudoku.domain.game.ScoreEventType
+import com.paper.sudoku.util.FeedbackController
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 internal fun completedSymbols(geometry: BoardGeometry, grid: List<Int>, errors: Set<Int>): Set<Int> {
@@ -25,6 +31,55 @@ internal fun completedSymbols(geometry: BoardGeometry, grid: List<Int>, errors: 
 }
 
 internal val LineCompletionEvent.units get() = listOfNotNull(row, column, subgrid).size
+
+/** Presentation only. Collect events serially so a new entry never cancels a running combo. */
+internal class CompletionEffects {
+    val glow = mutableStateMapOf<Int, Float>()
+    val scale = mutableStateMapOf<Int, Float>()
+    val popups = mutableStateListOf<ScoreEvent>()
+    private val popupIds = mutableSetOf<String>()
+    private var lastText: String? = null
+    var flourish by mutableStateOf<Flourish?>(null)
+
+    fun show(popup: ScoreEvent) {
+        if (popupIds.add(popup.id)) popups.add(popup)
+    }
+
+    suspend fun play(
+        event: LineCompletionEvent,
+        feedback: FeedbackController,
+        audible: () -> Boolean,
+        onBoardFinished: suspend (animated: Boolean) -> Unit
+    ) {
+        val animated = ValueAnimator.areAnimatorsEnabled()
+        if (animated) {
+            flourish = Flourish(event, lastText).also { lastText = it.text }
+            // Input already played the triggering cell's pop.
+            val trigger = event.sourceCell ?: event.scoreEvents
+                .firstOrNull { it.type == ScoreEventType.CORRECT_ENTRY }?.sourceCell
+            playCompletionWave(event, glow, scale, onScorePopup = { show(it) },
+                onCellStart = { if (it != trigger) feedback.correctEntry(audible()) })
+            if (event.units > 1 || event.celebrateBoard) {
+                feedback.accent(if (event.celebrateBoard || event.units == 3)
+                    R.raw.paper_trio else R.raw.paper_pair, audible())
+            }
+        } else event.scoreEvents.forEach(::show)
+        if (event.celebrateBoard) onBoardFinished(animated)
+    }
+}
+
+@Composable
+internal fun rememberCompletionEffects(boardKey: Any): CompletionEffects {
+    val effects = remember { CompletionEffects() }
+    LaunchedEffect(boardKey) { effects.flourish = null }
+    LaunchedEffect(effects.flourish) {
+        if (effects.flourish != null) {
+            delay(1250)
+            effects.flourish = null
+        }
+    }
+    return effects
+}
 
 internal class Flourish(val event: LineCompletionEvent, previous: String?) {
     val text = when {

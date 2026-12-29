@@ -98,6 +98,7 @@ internal class ChampionshipApiClient(
         withTimeoutOrNull(90_000) {
             for (refresh in listOf(false, true)) {
                 val headers = mutableMapOf("Accept" to "application/json")
+                if (path.startsWith("/pencils")) headers["X-Pencil-Buckets"] = "earned"
                 if (owner != null) {
                     checkOwner(owner)
                     val token = try { identity.token(owner, refresh) }

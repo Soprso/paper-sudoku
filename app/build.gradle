@@ -116,8 +116,9 @@ android {
         applicationId "com.paper.sudoku"
         minSdk 26
         targetSdk 36
-        versionCode 6
-        versionName "1.2.0"
+        versionCode 7
+        versionName "1.3.0"
+        buildConfigField "boolean", "BATTLE_ENABLED", "false"
         buildConfigField "boolean", "COSMETIC_A015_INTEGRATION", "false"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -138,6 +139,7 @@ android {
 
     buildTypes {
         debug {
+            buildConfigField "boolean", "BATTLE_ENABLED", staging.toString()
             if (staging) applicationIdSuffix ".staging"
             buildConfigField "String", "CHAMPIONSHIP_ORIGIN", developmentOrigin
             buildConfigField "String", "PENCIL_ORIGIN", staging ? stagingPencilOrigin : championshipOrigin("Development", "pencil")
@@ -156,6 +158,9 @@ android {
         }
         release {
             signingConfig signingConfigs.release
+            // Only opt in for a release whose backend supports Battle.
+            buildConfigField "boolean", "BATTLE_ENABLED",
+                (providers.gradleProperty("battleReleaseEnabled").orNull == "true").toString()
             // The client can reach the service; the server still controls activation.
             buildConfigField "String", "CHAMPIONSHIP_ORIGIN", productionOrigin
             buildConfigField "String", "PENCIL_ORIGIN", championshipOrigin("Production", "pencil")
@@ -242,6 +247,7 @@ dependencies {
     implementation 'androidx.work:work-runtime-ktx:2.10.1'
 
     implementation 'com.google.android.gms:play-services-ads:25.5.0'
+    implementation 'com.google.android.gms:play-services-games-v2:22.1.0'
     implementation 'com.android.billingclient:billing:8.3.0'
 
     // Firebase Authentication + Cloud Firestore are versioned by the BoM so the

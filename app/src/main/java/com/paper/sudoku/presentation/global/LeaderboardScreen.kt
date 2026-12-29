@@ -27,7 +27,6 @@ import com.paper.sudoku.presentation.components.*
 import com.paper.sudoku.presentation.navigation.Routes
 import com.paper.sudoku.presentation.profile.AchievementBadge
 import com.paper.sudoku.presentation.profile.ChampionshipMedals
-import com.paper.sudoku.presentation.profile.achievementTier
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.presentation.theme.PaperTypography
 import com.paper.sudoku.util.rememberFeedbackController
@@ -132,7 +131,7 @@ internal fun GlobalDestination(
                     items(badges, key = { it.id }) { badge ->
                         PaperCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                AchievementBadge(badge.icon, colors.accent, true, Modifier.size(48.dp), achievementTier(badge))
+                                AchievementBadge(badge.id, true, Modifier.size(48.dp))
                                 Spacer(Modifier.width(12.dp))
                                 Text(badge.name, style = PaperTypography.titleMedium)
                             }

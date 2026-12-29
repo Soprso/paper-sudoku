@@ -75,6 +75,9 @@ import com.paper.sudoku.domain.model.PlayerProfile
 import com.paper.sudoku.domain.model.ProfileStatistics
 import com.paper.sudoku.domain.model.StatisticsOverview
 import com.paper.sudoku.presentation.components.PaperCard
+import com.paper.sudoku.presentation.components.LocalUpdates
+import com.paper.sudoku.presentation.components.UpdateDot
+import com.paper.sudoku.presentation.components.readOnView
 import com.paper.sudoku.presentation.components.PaperDialogCard
 import com.paper.sudoku.presentation.components.PrimaryActionButton
 import com.paper.sudoku.presentation.components.QuietActionButton
@@ -102,7 +105,8 @@ fun ProfileScreen(
     onImportGuestProgress: () -> Unit,
     onKeepGuestSeparate: () -> Unit,
     onDismissGuestClaimNotice: () -> Unit,
-    onOpenChallengeVault: () -> Unit = {}
+    onOpenChallengeVault: () -> Unit = {},
+    inventory: (@Composable () -> Unit)? = null
 ) {
     val colors = LocalSudokuColors.current
     val context = LocalContext.current
@@ -167,6 +171,7 @@ fun ProfileScreen(
                     onSignOut = { onSignOut(context) },
                     onRetrySync = onRetrySync,
                     vaultPurchased = state.challengeVaultPurchased,
+                    inventory = inventory,
                     onOpenChallengeVault = onOpenChallengeVault
                 )
             }
@@ -202,6 +207,7 @@ private fun ProfileContent(
     onSignOut: () -> Unit,
     onRetrySync: () -> Unit,
     vaultPurchased: Boolean,
+    inventory: (@Composable () -> Unit)?,
     onOpenChallengeVault: () -> Unit
 ) {
     var showAvatarPicker by remember { mutableStateOf(false) }
@@ -224,6 +230,7 @@ private fun ProfileContent(
             onRetrySync = onRetrySync
         )
 
+        if (account != null) inventory?.invoke()
         Dashboard(overview, stats, history, achievements, account?.uid, vaultPurchased, onOpenChallengeVault)
     }
 
@@ -421,10 +428,12 @@ private fun HeaderStats(
         "Badges earned" to (badgesEarned?.let(::formatHeaderPoints) ?: "—")
     )
     ProfileMetricGrid(items) { label, value, modifier ->
+        val score = label == "Total points"
         Box(
-            modifier.paperEntrance().clip(RoundedCornerShape(6.dp))
+            modifier.then(if (score) Modifier.readOnView("score") else Modifier).paperEntrance().clip(RoundedCornerShape(6.dp))
                 .background(colors.paperSecondary).padding(12.dp)
         ) {
+            if (score) UpdateDot(LocalUpdates.current.unread("score"), "Score change", Modifier.align(Alignment.TopEnd))
             CompactStat(
                 icon = if (label == "Total points") Icons.Outlined.Star else Icons.Outlined.MilitaryTech,
                 iconTint = if (label == "Total points") colors.hint else colors.correct,

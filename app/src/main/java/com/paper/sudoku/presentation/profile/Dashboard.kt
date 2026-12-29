@@ -123,10 +123,13 @@ internal fun Dashboard(overview: StatisticsOverview, stats: ProfileStatistics, h
         overview.totalCompleted + stats.mini.completed + stats.hex.completed,
         overview.highestSingleScore.takeIf { overview.totalCompleted > 0 })
     val updates = LocalUpdates.current
-    Segments(listOf("Activity", "Games", "Awards"), section, buildSet {
+    val sections = if (com.paper.sudoku.BuildConfig.BATTLE_ENABLED) listOf("Activity", "Games", "Awards", "Battle")
+        else listOf("Activity", "Games", "Awards")
+    Segments(sections, section, buildSet {
         if (updates.unread("daily")) add(0)
         if (updates.any("game:")) add(1)
         if (updates.any("award:") || updates.unread("medal")) add(2)
+        if (sections.size == 4 && updates.any("battle:")) add(3)
     }) { section = it }
     val medals = rememberMedals(owner, section == 2)
     val state = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
@@ -139,7 +142,9 @@ internal fun Dashboard(overview: StatisticsOverview, stats: ProfileStatistics, h
                         category = it
                         section = 2
                     }
+                    3 -> com.paper.sudoku.presentation.battle.ProfileBattle()
                     2 -> {
+                        PlayAchievements(owner)
                         BadgeGallery(achievements, category) { category = it }
                         MedalCollection(medals)
                     }

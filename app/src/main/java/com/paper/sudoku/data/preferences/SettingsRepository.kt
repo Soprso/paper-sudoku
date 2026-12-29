@@ -18,8 +18,10 @@ import com.paper.sudoku.data.partition.GUEST_CLAIM_VERSION
 import com.paper.sudoku.data.partition.GuestClaim
 import com.paper.sudoku.data.partition.PartitionIds
 import com.paper.sudoku.data.partition.PartitionState
+import com.paper.sudoku.data.play.PlayProgress
 import com.paper.sudoku.data.repository.ChallengeVaultAccess
 import com.paper.sudoku.domain.model.AppSettings
+import com.paper.sudoku.domain.achievements.PlayerRank
 import com.paper.sudoku.domain.model.AppFont
 import com.paper.sudoku.domain.model.BoardSkinId
 import com.paper.sudoku.domain.model.BoardShape
@@ -319,7 +321,7 @@ class SettingsRepository(
         dataStore.edit { prefs ->
             photo = prefs[Keys.googlePhoto(uid)]
             // Match exact keys: a UID may itself contain the '_' prefix separator.
-            Keys.accountKeys(uid).forEach { prefs.remove(it) }
+            (Keys.accountKeys(uid) + PlayProgress.keys(uid)).forEach { prefs.remove(it) }
             if (prefs[LEGACY_MIGRATION_OWNER] == uid) {
                 prefs.remove(LEGACY_MIGRATION_OWNER)
                 prefs.remove(LEGACY_ROOM_ADOPTION_PENDING)
@@ -385,6 +387,10 @@ class SettingsRepository(
             decodeTimestampMap(prefs[Keys.achievementUnlockedAt(owner)])
         }.first()
 
+    // Pre-timestamp installs can still have earned badge IDs.
+    internal suspend fun earnedFor(owner: String) =
+        preferences().first()[Keys.unlockedAchievements(owner)].orEmpty()
+
     private fun readSyncableSettings(
         prefs: Preferences,
         owner: String
@@ -428,6 +434,70 @@ class SettingsRepository(
     /** Achievement badges whose conditions have already been satisfied. */
     val unlockedAchievementIds: Flow<Set<String>> = partitioned { prefs, owner ->
         prefs[Keys.unlockedAchievements(owner)] ?: emptySet()
+    }
+
+    internal val battleData = partitioned { prefs, owner -> owner to (prefs[Keys.battleKey(owner)] ?: "{}") }
+        .distinctUntilChanged()
+
+    internal suspend fun editBattle(owner: String, resultMode: String? = null, lifetimeBefore: Int? = null,
+                                   change: (org.json.JSONObject) -> Unit) {
+        partitionState.awaitReady()
+        dataStore.edit { prefs ->
+            if (partitionState.retired(owner)) return@edit
+            val key = Keys.battleKey(owner)
+            val root = org.json.JSONObject(prefs[key] ?: "{}")
+            val old = resultMode?.let { root.optJSONObject(it) }
+            fun cancelledId() = if (resultMode == "online") root.optJSONObject("online")?.optString("cancelledId")
+                else root.optString("cancelledId")
+            val previousCancel = cancelledId()
+            change(root)
+            prefs[key] = root.toString()
+            val cancelled = cancelledId()
+            if (!cancelled.isNullOrEmpty() && cancelled != previousCancel) {
+                prefs.changeUpdates(owner) { put("score", cancelled) }
+            }
+            if (resultMode == null) return@edit
+            val next = root.optJSONObject(resultMode) ?: return@edit
+            val added = next.optLong("played") - (old?.optLong("played") ?: 0L)
+            if (added <= 0) return@edit
+            val recent = next.optJSONArray("recent") ?: return@edit
+            val id = recent.optJSONObject(0)?.getString("id") ?: return@edit
+            val changed = (0 until minOf(added, recent.length().toLong()).toInt()).any {
+                recent.getJSONObject(it).optLong("credit") != 0L
+            }
+            // One DataStore commit for settlement, score and the destination watermarks.
+            prefs.changeUpdates(owner) {
+                var result = put("battle:$resultMode:result", id)
+                if (changed) result = result.put("score", id)
+                if (lifetimeBefore != null) {
+                    val before = PlayerRank.forScore(lifetimeBefore)
+                    val after = PlayerRank.forScore((lifetimeBefore + recent.getJSONObject(0).optLong("credit"))
+                        .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())
+                    if (before != after) result = result.put("rank", after.ordinal.toString(), after > before)
+                }
+                if (next.has("high") && next.optLong("high") > (old?.optLong("high", Long.MIN_VALUE) ?: Long.MIN_VALUE))
+                    result = result.put("battle:$resultMode:best", id)
+                result
+            }
+        }
+    }
+
+    /** Only the Ktor/Firestore projection is authoritative online. A delayed snapshot must
+     * not undo a newer loss, and a repeated snapshot must never add its delta again. */
+    internal suspend fun lifetimeCredits(owner: String, confirmed: Pair<Long, Long>? = null): Long {
+        fun read(raw: String?) = org.json.JSONObject(raw ?: "{}")
+        val key = Keys.battleKey(owner)
+        var saved = read(preferences().first()[key])
+        if (confirmed != null && confirmed.second >= saved.optLong("officialRevision") &&
+            (confirmed.first != saved.optLong("officialTotal") || confirmed.second != saved.optLong("officialRevision"))) {
+            editBattle(owner) {
+                if (confirmed.second >= it.optLong("officialRevision")) {
+                    it.put("officialTotal", confirmed.first).put("officialRevision", confirmed.second)
+                }
+            }
+            saved = read(preferences().first()[key])
+        }
+        return saved.optLong("officialTotal") + saved.optLong("practiceAdjustment")
     }
 
     internal val updates = partitioned { prefs, owner -> Updates(owner, prefs[updatesKey(owner)].orEmpty()) }
@@ -692,11 +762,13 @@ class SettingsRepository(
 
     /** Compare and enqueue in one owner-bound transaction, including when a
      * remote unlock arrives while a local evaluation is running. */
-    internal suspend fun recordAchievements(owner: String, earned: Set<String>, notify: Boolean, rank: Int? = null, before: Int? = null):
+    internal suspend fun recordAchievements(owner: String, earned: Set<String>, notify: Boolean, rank: Int? = null, before: Int? = null,
+                                            play: Map<String, Int> = emptyMap()):
         Pair<Set<String>, Set<String>> {
         val saved = dataStore.edit { prefs ->
             if (partitionState.retired(owner)) return@edit
             val new = earned - prefs[Keys.unlockedAchievements(owner)].orEmpty()
+            if (owner != PartitionIds.GUEST) PlayProgress.record(prefs, owner, play)
             val now = clock()
             writeSyncedAchievements(prefs, owner, new.associateWith { now })
             if (notify && new.isNotEmpty() && prefs[Keys.achievementsInitialized(owner)] == true) {
@@ -709,7 +781,8 @@ class SettingsRepository(
             }
             if (rank != null) prefs.changeUpdates(owner) {
                 val last = value("rank")?.toIntOrNull()
-                if (last == null || rank > last) put("rank", rank.toString(), notify && rank > (last ?: before ?: rank)) else this
+                if (last == null || rank > last || (before != null && before > rank))
+                    put("rank", rank.toString(), notify && rank > (last ?: before ?: rank)) else this
             }
             prefs[Keys.achievementsInitialized(owner)] = true
         }
@@ -1019,11 +1092,12 @@ class SettingsRepository(
         if (PartitionIds.normalize(from) == PartitionIds.normalize(to)) return
         dataStore.edit { prefs ->
             val sourcePrefix = PartitionIds.dataPrefix(from)
+            if (from == PartitionIds.GUEST) PlayProgress.importTutorial(prefs, to)
             val entries = prefs.asMap().entries.toList()
             entries.forEach { (key, _) ->
                 if (!key.name.startsWith(sourcePrefix)) return@forEach
                 val base = key.name.removePrefix(sourcePrefix)
-                if (base in IMPORT_EXCLUDED_KEYS) return@forEach
+                if (base in IMPORT_EXCLUDED_KEYS || base == PlayProgress.DESIRED) return@forEach
                 copyValue(
                     prefs = prefs,
                     source = key,
@@ -1206,8 +1280,9 @@ class SettingsRepository(
     }
 
     private object Keys {
+        fun battleKey(owner: String) = stringPreferencesKey(PartitionIds.dataPrefix(owner) + "battle_v1")
         fun accountKeys(u: String): List<Preferences.Key<*>> = listOf(
-            updatesKey(u), boardSkin(u), boardShape(u), boardWallpaper(u), boardSkinUnlocks(u), boardWallpaperUnlocks(u), cosmeticPending(u),
+            battleKey(u), updatesKey(u), boardSkin(u), boardShape(u), boardWallpaper(u), boardSkinUnlocks(u), boardWallpaperUnlocks(u), cosmeticPending(u),
             sound(u), haptics(u), highlightMatching(u), highlightMistakes(u), conflictWarnings(u),
             autoRemoveNotes(u), mistakeLimit(u), themeMode(u), dailyPromptDate(u), interruptedSessions(u),
             playerName(u), playerAvatar(u), unlockedAchievements(u), challengeVaultPurchased(u),
@@ -1371,7 +1446,7 @@ class SettingsRepository(
          * - achievements are re-seeded from the imported completions.
          */
         val IMPORT_EXCLUDED_KEYS = setOf(
-            "local_updates",
+            "battle_v1", "local_updates", PlayProgress.ACK, PlayProgress.PLAYER, PlayProgress.LABEL,
             "board_skin", "board_shape", "board_wallpaper", "board_skin_unlocks", "board_wallpaper_unlocks", "cosmetic_pending",
             "google_uid",
             "google_display_name",

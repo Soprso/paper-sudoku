@@ -1,5 +1,7 @@
 package com.paper.sudoku.partition
 
+import com.paper.sudoku.presentation.battle.*
+import com.paper.sudoku.domain.battle.*
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
@@ -102,6 +104,252 @@ class SettingsPartitionIsolationTest {
         assertFalse(reopened.updates.first().global)
         state.activate("alice")
         assertTrue(reopened.updates.first().global)
+    }
+
+    @Test fun cancelledRevealsAdvanceWithoutChangingPointsOrRecords() = runBlocking {
+        val owner = "cancel"
+        state.activate(owner)
+        val seen = mutableListOf<Rival>()
+        repeat(3 * Rival.entries.size) { index ->
+            val repo = SettingsRepository(dataStore, partitionState = state)
+            val draw = org.json.JSONObject(repo.battleData.first().second).drawComputer()
+            seen.add(draw.rival)
+            repo.reserveComputer(owner, draw, org.json.JSONObject().put("id", "draw-$index"), 1000)
+            repo.cancelComputer(owner, "draw-$index", confirmed = false)
+            assertEquals(0L, repo.lifetimeCredits(owner))
+            assertFalse(repo.updates.first().profile)
+            assertFalse(org.json.JSONObject(repo.battleData.first().second).has("computer"))
+        }
+        seen.chunked(Rival.entries.size).forEach { assertEquals(Rival.entries.toSet(), it.toSet()) }
+        assertTrue(seen.zipWithNext().none { (a, b) -> a == b })
+    }
+
+    @Test fun confirmedCancellationChargesOnlyOnceWithoutRecordingDefeat() = runBlocking {
+        val owner = "cancel-fee"
+        state.activate(owner)
+        suspend fun saved() = org.json.JSONObject(repository.battleData.first().second)
+        suspend fun start(id: String, balance: Int) = repository.reserveComputer(owner, saved().drawComputer(),
+            org.json.JSONObject().put("id", id), balance)
+        start("free", 99)
+        repository.cancelComputer(owner, "free", true)
+        assertFalse(repository.updates.first().profile)
+        assertEquals(0L, repository.lifetimeCredits(owner))
+        start("confirmed", 100)
+        repeat(2) { repository.cancelComputer(owner, "confirmed", true) }
+        assertEquals(-5L, repository.lifetimeCredits(owner))
+        assertFalse(saved().has("computer"))
+        assertFalse(saved().has("session"))
+        assertTrue(repository.updates.first().unread("score"))
+        assertFalse(repository.updates.first().any("battle:"))
+        repository.updateLocal(owner) { viewed("score", "confirmed") }
+        start("started", 100)
+        repository.cancelComputer(owner, "confirmed", true)
+        assertFalse(repository.updates.first().profile)
+        repository.completeComputer(owner, "started", "Rival", Run(), Run(), Outcome.LOSS, "SURRENDER", lifetimeBefore = 100)
+        repository.cancelComputer(owner, "started", true)
+        assertEquals(-105L, repository.lifetimeCredits(owner))
+        assertEquals(1L, saved().stats("computer").countOf("LOSS"))
+        val stats = mapOf("creditRevision" to 1L, "confirmedTotal" to -5L, "cancelledId" to "online")
+        repository.cacheOnline(owner, stats)
+        assertEquals(-110L, repository.lifetimeCredits(owner))
+        assertEquals("online", repository.updates.first().value("score"))
+        repository.updateLocal(owner) { viewed("score", "online") }
+        repository.cacheOnline(owner, stats)
+        assertFalse(repository.updates.first().unread("score"))
+        assertEquals(0L, saved().stats("online").countOf("played"))
+    }
+
+    @Test fun oldPinnedDrawIsSkippedEvenAtCycleBoundary() {
+        val root = org.json.JSONObject().put("rotation", "Nora,Kai,Maya").put("drawSeed", 42L)
+        assertEquals(listOf(Rival.Kai, Rival.Maya) + Rival.entries.filter { it.expansion },
+            root.drawComputer().order.sortedBy { it.ordinal })
+        root.put("rotation", "Nora")
+        repeat(30) {
+            val draw = root.drawComputer()
+            assertTrue(draw.rival != Rival.Nora)
+            assertEquals(Rival.entries.toSet(), draw.order.toSet())
+        }
+    }
+
+    @Test fun freePracticeAfterCancellationDoesNotAdvanceTwice() = runBlocking {
+        val owner = "rotation"
+        state.activate(owner)
+        suspend fun saved() = org.json.JSONObject(repository.battleData.first().second)
+        val draw = saved().drawComputer()
+        assertEquals(Rival.entries.toSet(), draw.order.toSet())
+        fun session() = org.json.JSONObject().put("id", "draw")
+        repository.reserveComputer(owner, draw, session(), 100)
+        assertEquals(100L, saved().getJSONObject("session").getLong("held"))
+        repository.editBattle(owner) { it.remove("session") }
+        val next = saved().drawComputer()
+        assertEquals(draw.order.drop(1), next.order)
+        assertFalse(repository.updates.first().profile)
+        repository.reserveComputer(owner, next, session(), 24)
+        val rival = next.rival
+        repeat(2) { repository.completeComputer(owner, "draw", rival.name, Run(correct=3), Run(), Outcome.WIN,
+            "TIME", rival.person.avatarId, rival, 24) }
+        assertEquals(next.order.drop(1), saved().drawComputer().order)
+        assertEquals(0L, repository.lifetimeCredits(owner))
+        assertFalse(repository.updates.first().unread("score"))
+        assertEquals(1L, saved().stats("computer").countOf("played"))
+    }
+
+    @Test fun upgradeMixesNewRivalsIntoUnfinishedBagWithoutResettingOldRecords() = runBlocking {
+        val owner = "legacy"
+        state.activate(owner)
+        repository.editBattle(owner) {
+            it.put("rotation", "Milo,Theo").put("lastReveal", "Nora")
+                .put("computer", org.json.JSONObject("""{"rivals":{"Nora":{"WIN":4}}}"""))
+        }
+        suspend fun saved() = org.json.JSONObject(repository.battleData.first().second)
+        val draw = saved().drawComputer()
+        assertEquals(12, draw.order.size)
+        assertEquals(setOf(Rival.Milo, Rival.Theo), draw.order.filterNot { it.expansion }.toSet())
+        repository.reserveComputer(owner, draw, org.json.JSONObject().put("id", "upgrade"), 1000)
+        repository.cancelComputer(owner, "upgrade", false)
+        assertEquals(draw.order.drop(1), saved().drawComputer().order)
+        val stats = saved().stats("computer")
+        assertEquals(4L, stats.against(Rival.Nora).countOf("WIN"))
+        for (rival in Rival.entries.filter { it.expansion }) assertEquals(0L, stats.against(rival).countOf("WIN"))
+    }
+
+    @Test fun portraitsMatchAllStableKeysAndTiers() {
+        val original = "Milo Nora Kai Ivy Leo Zara Theo Maya Ren Nova".split(' ')
+        val additions = "aiko rafi sienna omar jun freya elias tessa amara luca".split(' ')
+        assertEquals(original + additions, Rival.entries.map { it.id })
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
+        for ((i, rival) in Rival.entries.withIndex()) {
+            assertEquals(rival, rivalForAvatar(rival.person.avatarId))
+            assertEquals("battle_${rival.id.lowercase()}", resources.getResourceEntryName(rival.portrait.image))
+            val tier = when (rival.name) {
+                "Milo", "Nora", "Kai", "Aiko", "Sienna", "Luca" -> Skill.Beginner
+                "Maya", "Ren", "Nova", "Jun", "Elias", "Amara" -> Skill.Advanced
+                else -> Skill.Intermediate
+            }
+            assertEquals(tier, rival.skill)
+            assertEquals(i >= 10, rival.portrait.approach != null)
+            assertTrue(rival.portrait.greeting.isNotBlank() && rival.portrait.style.isNotBlank())
+        }
+        assertNull(rivalForAvatar("fox"))
+    }
+
+    @Test fun threeCompleteRotationsSurviveRetriesRestartsAndOwnerSwitches() = runBlocking {
+        val owner = "rotation-a"
+        state.activate(owner)
+        var repo = repository
+        suspend fun saved() = org.json.JSONObject(repo.battleData.first().second)
+        val sequence = mutableListOf<Rival>()
+        repeat(3 * Rival.entries.size) { index ->
+            val draw = saved().drawComputer()
+            val rival = draw.rival
+            sequence.add(rival)
+            assertEquals(rival, Rival.entries.single { it.reelSlot(rival, reelDistance(REEL_STOP)) == 0f })
+            val id = "game-$index"
+            repo.reserveComputer(owner, draw, org.json.JSONObject().put("id", id), 1000)
+            val snapshot = saved().getJSONObject("session")
+            assertEquals(rival.id, snapshot.getString("character"))
+            assertEquals(rival.skill.name, snapshot.getString("skill"))
+            assertEquals(draw.seed, snapshot.getLong("seed"))
+            if (index == 5) {
+                state.activate("rotation-b")
+                val other = saved().drawComputer()
+                repo.reserveComputer("rotation-b", other, org.json.JSONObject().put("id", "other"), 0)
+                state.activate(owner)
+                repo = SettingsRepository(dataStore, partitionState = state)
+                val restored = saved().getJSONObject("session")
+                assertEquals(draw.rival.id, restored.getString("character"))
+                assertEquals(draw.seed, restored.getLong("seed"))
+                assertEquals(draw.order.drop(1), saved().drawComputer().order)
+            }
+            repeat(2) {
+                repo.completeComputer(owner, id, "stale", Run(), Run(), Outcome.DRAW, "TIME", lifetimeBefore = 1000)
+            }
+            val stats = saved().stats("computer")
+            assertEquals(index + 1L, stats.countOf("played"))
+            assertEquals(rival.name, stats.history().first()["name"])
+            assertEquals(rival.person.avatarId, stats.history().first()["avatar"])
+            assertFalse(saved().has("drawSeed"))
+        }
+        sequence.chunked(Rival.entries.size).forEach { assertEquals(Rival.entries.toSet(), it.toSet()) }
+        assertTrue(sequence.zipWithNext().none { (a, b) -> a == b })
+        for (rival in Rival.entries) assertEquals(3L, saved().stats("computer").against(rival).countOf("DRAW"))
+        state.activate("rotation-b")
+        assertEquals("other", saved().getJSONObject("session").getString("id"))
+    }
+
+    @Test fun prizeAndPerformanceReachProfileOnceAcrossReplayAndRestart() = runBlocking {
+        val owner = "winner"
+        state.activate(owner)
+        val draw = org.json.JSONObject().drawComputer()
+        repository.reserveComputer(owner, draw, org.json.JSONObject().put("id", "round"), 9500)
+        repeat(2) {
+            repository.completeComputer(owner, "round", draw.rival.name,
+                Run(correct = 41, mistakes = 1, bonus = 135), Run(correct = 35), Outcome.WIN,
+                "TIME", lifetimeBefore = 9500)
+        }
+        val repo = SettingsRepository(dataStore, partitionState = state)
+        val row = org.json.JSONObject(repo.battleData.first().second).stats("computer").history().single()
+        assertEquals(525L, row.countOf("performance"))
+        assertEquals(725L, row.countOf("payout"))
+        assertEquals(625L, repo.lifetimeCredits(owner))
+        assertEquals("round", repo.updates.first().value("score"))
+        assertTrue(repo.updates.first().unread("rank"))
+        state.activate("other")
+        assertEquals(0L, repo.lifetimeCredits("other"))
+    }
+
+    @Test fun battlePersistenceIsolationAndDeletion() = runBlocking {
+        state.activate("battle-a")
+        repository.editBattle("battle-a") { it.put("session", org.json.JSONObject().put("id", "match").put("held", 25)) }
+        repeat(2) { repository.completeComputer("battle-a", "match", "Milo", Run(correct=7), Run(), Outcome.WIN, "TIME",
+            Rival.Milo.person.avatarId, Rival.Milo, 9990) }
+        assertEquals(25L, repository.lifetimeCredits("battle-a"))
+        assertTrue(repository.updates.first().unread("rank"))
+        // An unrelated 10-point gameplay gain keeps this player at Apprentice after the loss.
+        repository.editBattle("battle-a") { it.put("session", org.json.JSONObject().put("id", "rematch").put("held", 25)) }
+        repository.completeComputer("battle-a", "rematch", "Ivy", Run(), Run(correct=1), Outcome.LOSS, "TIME",
+            Rival.Ivy.person.avatarId, Rival.Ivy, 10025)
+        repository.cacheOnline("battle-a", mapOf("played" to 2L, "WIN" to 2L))
+        repository.cacheOnline("battle-a", mapOf("played" to 1L, "WIN" to 1L))
+        val reopened = SettingsRepository(dataStore, partitionState = state)
+        assertEquals(0L, reopened.lifetimeCredits("battle-a"))
+        val pending = reopened.updates.first()
+        assertTrue(pending.profile)
+        assertTrue(pending.unread("rank"))
+        assertEquals("match", pending.value("battle:computer:best"))
+        assertEquals("rematch", pending.value("battle:computer:result"))
+        reopened.updateLocal("battle-a") { viewed("score", "match") }
+        assertTrue(reopened.updates.first().unread("score"))
+        reopened.updateLocal("battle-a") {
+            viewed("score", "rematch").viewed("rank", "1")
+                .viewed("battle:computer:result", "rematch").viewed("battle:computer:best", "match")
+        }
+        assertFalse(reopened.updates.first().profile)
+        val data = org.json.JSONObject(reopened.battleData.first().second)
+        assertEquals(1L, data.stats("computer").countOf("WIN"))
+        assertEquals(2L, data.stats("online").countOf("WIN"))
+        assertEquals(2, data.stats("computer").history().size)
+        assertEquals(1L, data.stats("computer").against(Rival.Milo).countOf("WIN"))
+        assertEquals(0L, data.stats("computer").against(Rival.Milo).countOf("LOSS"))
+        assertEquals(1L, data.stats("computer").against(Rival.Ivy).countOf("LOSS"))
+        val official = emptyMap<String, Any>().settle("online", "Other", Run(), Run(), Outcome.LOSS,
+            "TIME", held = CONTRIBUTION) + mapOf("played" to 3L, "confirmedTotal" to -25L)
+        repeat(2) { reopened.cacheOnline("battle-a", official) }
+        assertEquals(-25L, reopened.lifetimeCredits("battle-a", 0L to 2L))
+        assertTrue(reopened.updates.first().unread("battle:online:result"))
+        reopened.updateLocal("battle-a") { viewed("battle:online:result", "online") }
+        reopened.cacheOnline("battle-a", official)
+        assertFalse(reopened.updates.first().unread("battle:online:result"))
+        state.activate("battle-b")
+        assertFalse(reopened.updates.first().profile)
+        assertEquals(0L, reopened.lifetimeCredits("battle-b"))
+        assertEquals("{}", reopened.battleData.first().second)
+        state.activate(PartitionIds.GUEST)
+        assertEquals("{}", reopened.battleData.first().second)
+        state.retire("battle-a")
+        repository.eraseAccount("battle-a")
+        repository.cacheOnline("battle-a", mapOf("points" to 300L))
+        assertFalse(dataStore.data.first().asMap().keys.any { it.name == "p_battle-a_battle_v1" })
     }
 
     @After

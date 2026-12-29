@@ -7,10 +7,13 @@ import org.junit.Test
 
 class PracticeTest {
     @Test fun allLessonsCanBeCompletedAndRecreated() {
+        val milestones = mutableListOf<String>()
         lessons.forEachIndexed { index, lesson ->
             var p = Practice(index)
             for (step in lesson.steps) {
                 assertEquals(step, p.current)
+                assertNull(p.milestone())
+                assertNull(p.milestone(finish = true))
                 assertEquals(p.cells, Practice(index, p.step).cells)
                 p = when (val task = step.task) {
                     is Task.Place -> {
@@ -25,8 +28,11 @@ class PracticeTest {
                 }
             }
             assertNull(p.current)
+            p.milestone()?.let(milestones::add)
+            p.milestone(finish = true)?.let(milestones::add)
             if (index == lessons.lastIndex) assertEquals(TestPuzzles.solvedBoard.values, p.cells.map { it.value })
         }
+        assertEquals(listOf("guide_box", "guide_fix", "guide_notes", "guide_finish"), milestones)
     }
 
     @Test fun practiceToolsHaveLocalEffectsOnly() {

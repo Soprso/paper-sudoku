@@ -20,7 +20,7 @@ import java.util.UUID
  * tables.
  *
  * The test builds a real v7 database file from the v7 schema, opens it with the
- * production Room configuration at version 10, and reads the rows back.
+ * production Room configuration at version 12, and reads the rows back.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -43,7 +43,8 @@ class DatabaseMigrationTest {
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
                 AppDatabase.MIGRATION_9_10,
-                AppDatabase.MIGRATION_10_11
+                AppDatabase.MIGRATION_10_11,
+                AppDatabase.MIGRATION_11_12
             )
             .allowMainThreadQueries()
             .build()
@@ -63,6 +64,7 @@ class DatabaseMigrationTest {
             }.single()
             assertEquals(PartitionIds.GUEST, completed.ownerUid)
             assertEquals(500, completed.finalScore)
+            assertEquals(false, completed.futureSight)
 
             val daily = kotlinx.coroutines.runBlocking {
                 database.dailyPuzzleDao().getByDate("2026-12-14")

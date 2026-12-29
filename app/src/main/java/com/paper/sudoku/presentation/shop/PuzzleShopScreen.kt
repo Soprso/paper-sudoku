@@ -13,8 +13,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoFixHigh
-import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -43,16 +42,13 @@ import com.paper.sudoku.util.rememberFeedbackController
 
 /** The two internal sections of the unified Shop screen. */
 private enum class ShopTab(val label: String, val icon: ImageVector) {
-    ITEMS("Items", Icons.Outlined.AutoFixHigh),
-    PUZZLES("Puzzles", Icons.Outlined.GridView)
+    SHOP("Shop", Icons.Outlined.Storefront),
+    INVENTORY("Inventory", Icons.Outlined.Inventory2)
 }
 
 /**
- * The Shop: one bottom-navigation destination that gathers consumable items
- * and the puzzle collection behind two lightweight internal tabs.
- *
- * The Puzzles tab shows a single collection folder; the full puzzle grid lives
- * on the dedicated collection screen so the Shop stays calm and organised.
+ * Products and the Challenge Vault share the storefront. Account-owned
+ * consumables are presented separately without any purchase controls.
  */
 @Composable
 fun PuzzleShopScreen(
@@ -60,6 +56,7 @@ fun PuzzleShopScreen(
     settings: AppSettings = AppSettings(),
     state: PuzzleShopUiState = PuzzleShopUiState(),
     items: @Composable () -> Unit,
+    inventory: @Composable () -> Unit,
     onOpenCollection: () -> Unit,
     vaultPrice: String? = null,
     purchaseMessage: String? = null,
@@ -71,10 +68,10 @@ fun PuzzleShopScreen(
     val colors = LocalSudokuColors.current
     val feedback = rememberFeedbackController()
     val puzzleCount = state.totalPuzzles
-    var selectedTabIndex by rememberSaveable { mutableIntStateOf(ShopTab.ITEMS.ordinal) }
+    var selectedTabIndex by rememberSaveable { mutableIntStateOf(ShopTab.SHOP.ordinal) }
     val selectedTab = ShopTab.entries[selectedTabIndex]
 
-    val puzzlesListState = rememberScrollState()
+    val shopScroll = rememberScrollState()
     val tabState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var showVaultPaywall by rememberSaveable { mutableStateOf(false) }
 
@@ -106,11 +103,12 @@ fun PuzzleShopScreen(
                 .weight(1f)
         ) { tab ->
             when (tab) {
-                ShopTab.ITEMS -> tabState.SaveableStateProvider("items") { items() }
-                ShopTab.PUZZLES -> Column(
-                    Modifier.fillMaxSize().verticalScroll(puzzlesListState).padding(16.dp),
+                ShopTab.INVENTORY -> tabState.SaveableStateProvider("inventory") { inventory() }
+                ShopTab.SHOP -> Column(
+                    Modifier.fillMaxSize().verticalScroll(shopScroll).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    tabState.SaveableStateProvider("items") { items() }
                     VaultFeature(puzzleCount, state.completedCount, state.vaultPurchased, state.isLoading) {
                         feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
                         if (state.vaultPurchased) onOpenCollection() else showVaultPaywall = true

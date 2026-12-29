@@ -71,6 +71,16 @@ internal val lessons = listOf(
 
 /** Replay just the completed instructions. Only the two cursors need saving. */
 internal data class Practice(val lessonIndex: Int = 0, val step: Int = 0) {
+    fun milestone(finish: Boolean = false): String? {
+        if (current != null) return null
+        if (finish) return if (lessonIndex == lessons.lastIndex) "guide_finish" else null
+        return when (lessonIndex) {
+            3 -> "guide_box"
+            5 -> "guide_fix"
+            6 -> "guide_notes"
+            else -> null
+        }
+    }
     val lesson = lessons[lessonIndex]
     val current = lesson.steps.getOrNull(step)
     val task = current?.task

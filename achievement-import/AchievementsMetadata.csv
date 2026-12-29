@@ -1,0 +1,65 @@
+Box Clever,Complete the Inside a box lesson in How to Play.,False,,Revealed,5,1
+Second Thoughts,Correct the repeated digit in the Spot a mistake lesson.,False,,Revealed,5,2
+In the Margins,Mark both candidates in the Make a note lesson.,False,,Revealed,5,3
+Ready to Solve,Finish the interactive How to Play tutorial.,False,,Revealed,10,4
+First Victory,Solve your first 9×9 puzzle.,False,,Revealed,5,5
+First Mini,Complete your first Mini Sudoku.,False,,Revealed,5,6
+A Date with Sudoku,Solve your first Daily Challenge.,False,,Revealed,5,7
+First Steps,Reach 1000 Profile points.,False,,Revealed,20,8
+Calendar Collector,Solve 30 different Daily Challenges in any order.,True,30,Revealed,20,9
+Getting Serious,Reach 10000 Profile points for Apprentice rank D.,False,,Revealed,20,10
+Rising Solver,Reach 50000 Profile points for Solver rank C.,False,,Revealed,20,11
+Score Hunter,Reach 100000 Profile points.,False,,Revealed,30,12
+Expert on Paper,Reach Expert rank B at 150000 Profile points.,False,,Revealed,30,13
+High Achiever,Reach 250000 Profile points.,False,,Revealed,30,14
+Master on Paper,Reach Master rank A at 350000 Profile points.,False,,Revealed,40,15
+Halfway to Legend,Reach 500000 Profile points.,False,,Revealed,40,16
+Millionaire,Reach 1000000 Profile points for Grandmaster rank S.,False,,Revealed,50,17
+Getting Started,Solve 10 different 9×9 puzzles.,True,10,Revealed,10,18
+Dedicated Solver,Solve 50 different 9×9 puzzles.,True,50,Revealed,10,19
+Sudoku Enthusiast,Solve 100 different 9×9 puzzles.,True,100,Revealed,20,20
+Puzzle Veteran,Solve 250 different 9×9 puzzles.,True,250,Revealed,20,21
+Sudoku Legend,Solve 500 different 9×9 puzzles.,True,500,Revealed,30,22
+Three-Day Spark,Solve Daily Challenges on 3 consecutive dates.,False,,Revealed,10,23
+Week Warrior,Solve Daily Challenges on 7 consecutive dates.,False,,Revealed,10,24
+Two-Week Habit,Solve Daily Challenges on 14 consecutive dates.,False,,Revealed,15,25
+Monthly Dedication,Solve Daily Challenges on 30 consecutive dates.,False,,Revealed,15,26
+Unstoppable,Solve Daily Challenges on 60 consecutive dates.,False,,Revealed,25,27
+Century Streak,Solve Daily Challenges on 100 consecutive dates.,False,,Revealed,40,28
+Quick Thinker,Finish a 9×9 puzzle in 10:00 or less.,False,,Revealed,10,29
+Speed Solver,Finish a 9×9 puzzle in 5:00 or less.,False,,Revealed,15,30
+Lightning Mind,Finish a 9×9 puzzle in 3:00 or less.,False,,Revealed,25,31
+Flawless Start,Solve a 9×9 without mistakes.,False,,Revealed,10,32
+No Looking Back,Solve a 9×9 without hints or Future Sight.,False,,Revealed,10,33
+Perfect Solver,Solve a 9×9 without mistakes or hints or Future Sight.,False,,Revealed,15,34
+Consistent Perfection,Solve 10 different 9×9 puzzles without mistakes or hints or Future Sight.,True,10,Revealed,25,35
+Easy Explorer,Complete 10 Easy 9×9 puzzles.,True,10,Revealed,15,36
+Medium Master,Complete 10 Medium 9×9 puzzles.,True,10,Revealed,15,37
+Hard Challenger,Complete 10 Hard 9×9 puzzles.,True,10,Revealed,15,38
+Diabolical Conqueror,Complete 10 Diabolical 9×9 puzzles.,True,10,Revealed,15,39
+Getting Started — Mini,Complete 5 Mini puzzles.,False,,Revealed,10,40
+Mini Enthusiast,Complete 10 Mini puzzles.,True,10,Revealed,15,41
+Mini Master,Complete 25 Mini puzzles.,True,25,Revealed,20,42
+Mini Legend,Complete 50 Mini puzzles.,True,50,Revealed,30,43
+Mini Champion,Complete 100 Mini puzzles.,True,100,Revealed,40,44
+Easy Does It,Complete 5 Easy Mini puzzles.,False,,Revealed,15,45
+Stepping Up,Complete 5 Medium Mini puzzles.,False,,Revealed,15,46
+Think Small Think Hard,Complete 5 Hard Mini puzzles.,False,,Revealed,15,47
+Diabolical Mind,Complete 5 Diabolical Mini puzzles.,False,,Revealed,15,48
+Flawless Mini,Finish a Mini without mistakes.,False,,Revealed,10,49
+No Hints Needed,Finish a Mini without hints or Future Sight.,False,,Revealed,10,50
+Speed Solver — Mini,Finish a Mini in 60 seconds or less.,False,,Revealed,15,51
+Perfect Streak — Mini,Finish 3 consecutive Mini puzzles without mistakes or restarts.,False,,Revealed,20,52
+Mini Momentum,Complete Minis on 3 consecutive days.,False,,Revealed,10,53
+Mini Dedication,Complete Minis on 7 consecutive days.,False,,Revealed,10,54
+Mini Consistency,Complete Minis on 14 consecutive days.,False,,Revealed,15,55
+Beyond Nine,Complete 1 distinct 16×16 puzzle.,False,,Revealed,5,56
+Wide Horizons,Complete 5 distinct 16×16 puzzles.,False,,Revealed,10,57
+Grid Architect,Complete 25 distinct 16×16 puzzles.,True,25,Revealed,20,58
+Master of Sixteen,Complete 100 distinct 16×16 puzzles.,True,100,Revealed,35,59
+Easy × 16,Complete 3 Easy 16×16 puzzles.,False,,Revealed,15,60
+Medium × 16,Complete 3 Medium 16×16 puzzles.,False,,Revealed,15,61
+Hard × 16,Complete 3 Hard 16×16 puzzles.,False,,Revealed,15,62
+Diabolical × 16,Complete 3 Diabolical 16×16 puzzles.,False,,Revealed,15,63
+Clean Grid,Solve a 16×16 without mistakes.,False,,Revealed,15,64
+Solo Sixteen,Solve a 16×16 without hints or Future Sight.,False,,Revealed,15,65
