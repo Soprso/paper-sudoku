@@ -2,6 +2,8 @@ package com.paper.sudoku.presentation
 
 import android.app.Application
 import android.graphics.Insets
+import android.graphics.Rect
+import android.view.DisplayCutout
 import android.os.Looper
 import android.view.WindowInsets
 import androidx.activity.ComponentActivity
@@ -23,7 +25,7 @@ import org.robolectric.annotation.Config
 import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34, 36], application = Application::class, qualifiers = "w640dp-h360dp-xhdpi")
+@Config(sdk = [34, 35, 36], application = Application::class, qualifiers = "w640dp-h360dp-xhdpi")
 class WindowInsetsTest {
     @Test fun navigationAvoidsSideBarsAndUsesTallestBottomInsetOnlyOnce() {
         val host = Robolectric.buildActivity(ComponentActivity::class.java).setup()
@@ -45,7 +47,9 @@ class WindowInsetsTest {
                 if (SemanticsActions.OnClick in node.config) listOf(node) else node.children.flatMap(::buttons)
             for (ime in listOf(0, 240, 0)) {
                 child.dispatchApplyWindowInsets(WindowInsets.Builder()
-                    .setInsets(WindowInsets.Type.navigationBars(), Insets.of(90, 0, 56, 48))
+                    .setDisplayCutout(DisplayCutout(Insets.of(90, 0, 0, 0),
+                        Rect(0, 260, 90, 460), null, null, null))
+                    .setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 56, 48))
                     .setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, ime))
                     .setVisible(WindowInsets.Type.ime(), ime != 0).build())
                 settle()
