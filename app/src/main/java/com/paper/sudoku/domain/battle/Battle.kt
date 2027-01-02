@@ -218,7 +218,8 @@ fun Data.history() = get("recent") as? List<Data> ?: emptyList()
 
 /** Called within the same transaction that retires the active match. */
 fun Data.settle(id: String, name: String, mine: Run, rival: Run, result: Outcome, reason: String,
-                at: Long = 0, mode: String = "practice", avatar: String = "robot", held: Long = 0): Data {
+                at: Long = 0, mode: String = "practice", avatar: String = "robot", held: Long = 0,
+                avatarShared: Boolean = false): Data {
     if (history().any { it["id"] == id }) return this
     val payout = result.payout(held, mine)
     val streak = if (result == Outcome.WIN) countOf("streak") + 1 else 0L
@@ -229,7 +230,8 @@ fun Data.settle(id: String, name: String, mine: Run, rival: Run, result: Outcome
         "finish" to mine.finish, "otherFinish" to rival.finish,
         "bonus" to mine.bonus.toLong(), "otherBonus" to rival.bonus.toLong(),
         "correct" to mine.correct.toLong(), "mistakes" to mine.mistakes.toLong(),
-        "otherCorrect" to rival.correct.toLong(), "otherMistakes" to rival.mistakes.toLong())
+        "otherCorrect" to rival.correct.toLong(), "otherMistakes" to rival.mistakes.toLong()) +
+        if (avatarShared) mapOf("avatarShared" to true) else emptyMap()
     return (this - setOf("points", "day", "credited")) + mapOf("played" to countOf("played") + 1,
         result.name to countOf(result.name) + 1, "streak" to streak, "best" to maxOf(countOf("best"), streak),
         "high" to maxOf(countOf("high", Long.MIN_VALUE), mine.score.toLong()),

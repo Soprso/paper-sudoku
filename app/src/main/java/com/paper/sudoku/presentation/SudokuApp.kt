@@ -103,9 +103,8 @@ import com.paper.sudoku.presentation.game.GameScreen
 import com.paper.sudoku.presentation.game.GameViewModel
 import com.paper.sudoku.presentation.game.studio.BoardStudioHost
 import com.paper.sudoku.presentation.global.GlobalDestination
-import com.paper.sudoku.presentation.global.GlobalComingSoon
 import com.paper.sudoku.presentation.global.ChampionshipGuide
-import com.paper.sudoku.presentation.global.globalCards
+import com.paper.sudoku.util.*
 import com.paper.sudoku.presentation.home.HomeScreen
 import com.paper.sudoku.presentation.home.HomeViewModel
 import com.paper.sudoku.presentation.home.HomeLoadStage
@@ -274,9 +273,15 @@ fun SudokuApp(
 
     val owner = PartitionIds.normalize(account?.uid)
     val pending by app.settingsRepository.updates.collectAsStateWithLifecycle(Updates(""))
-    val saturday = app.sight?.championship?.collectAsStateWithLifecycle()?.value == true
+    val saturday = BuildConfig.CHAMPIONSHIP_ENABLED && app.sight?.championship?.collectAsStateWithLifecycle()?.value == true
     val updates = if (owner == pending.owner) pending.visible(saturday && account != null) else Updates(owner)
-    androidx.compose.runtime.CompositionLocalProvider(LocalUpdates provides updates, LocalViewed provides { topic ->
+    val audio = rememberUiAudio(loadedSettings?.soundEnabled == true)
+    var previousRoute by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(currentRoute) {
+        if (previousRoute != null && previousRoute != currentRoute) audio.play(Cue.Slide)
+        previousRoute = currentRoute
+    }
+    androidx.compose.runtime.CompositionLocalProvider(LocalUiAudio provides audio, LocalUpdates provides updates, LocalViewed provides { topic ->
         val id = updates.value(topic)
         app.applicationScope.launch {
             app.settingsRepository.updateLocal(owner) { viewed(topic, id) }
@@ -531,8 +536,13 @@ fun SudokuApp(
 
                 listOf(Routes.GLOBAL, Routes.LEADERBOARDS, Routes.PUBLIC_PLAYER_PROFILE).forEach { route ->
                     composable(route) { entry ->
+                        // Reuse the first page for the preview and list. Profile reads have their own state.
+                        val owner = remember(entry) {
+                            if (route == Routes.LEADERBOARDS) navController.getBackStackEntry(Routes.GLOBAL) else entry
+                        }
                         GlobalDestination(
                             app, route, entry.arguments?.getString("playerId"), settings,
+                            vm = viewModel(viewModelStoreOwner = owner),
                             modifier = page,
                             onProfile = { navigateToTab(Routes.PROFILE) },
                             onOpen = { target -> navController.navigate(target) { launchSingleTop = true } },
@@ -541,15 +551,13 @@ fun SudokuApp(
                     }
                 }
 
+                // Old notifications and restored navigation stacks can still reference these routes.
                 composable(Routes.WEEKLY_CONTEST) {
-                    ChampionshipGuide(page) { navController.popBackStack() }
+                    if (BuildConfig.CHAMPIONSHIP_ENABLED) ChampionshipGuide(page) { navController.popBackStack() }
+                    else LaunchedEffect(Unit) { navigateToTab(Routes.GLOBAL) }
                 }
-                globalCards.filter { it.route == Routes.TOURNAMENTS }.forEach { card ->
-                    composable(card.route) {
-                        GlobalComingSoon(card.title, page) {
-                            navController.popBackStack()
-                        }
-                    }
+                composable(Routes.TOURNAMENTS) {
+                    LaunchedEffect(Unit) { navigateToTab(Routes.GLOBAL) }
                 }
 
                 for (route in listOf(Routes.DELETE_ACCOUNT, Routes.RESTORE_VAULT)) {
@@ -713,6 +721,7 @@ fun SudokuApp(
 
                 composable(Routes.HOW_TO_PLAY) {
                     HowToPlayScreen(
+                        settings = settings,
                         modifier = page,
                         onBack = { navController.popBackStack() }
                     )
@@ -860,6 +869,7 @@ private fun NotificationIntroduction(
     onLater: () -> Unit
 ) {
     val colors = LocalSudokuColors.current
+    ModalCue(Cue.Notice)
     Dialog(onDismissRequest = onLater) {
         Surface(
             shape = PaperDialogShape,
@@ -901,6 +911,7 @@ private fun GlobalSignInPrompt(
     onDismiss: () -> Unit
 ) {
     val colors = LocalSudokuColors.current
+    ModalCue()
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = PaperDialogShape,
@@ -969,7 +980,8 @@ internal fun PaperBottomBar(
     val colors = LocalSudokuColors.current
     val feedback = rememberFeedbackController()
     fun navigateWithSound(route: String) {
-        feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+        feedback.ui(Cue.Nav, settings.soundEnabled)
+        feedback.tap(false, settings.hapticsEnabled)
         onNavigate(route)
     }
     val tab = when {
@@ -1073,7 +1085,7 @@ private fun BottomBarItem(
                 modifier = Modifier.size(20.dp)
             )
             val updates = LocalUpdates.current
-            UpdateDot(when (label) { "Profile" -> updates.profile; "Global" -> updates.global; else -> false },
+            UpdateDot(when (label) { "Profile" -> updates.profile; else -> false },
                 "$label updates", Modifier.align(Alignment.TopEnd))
         }
         Spacer(Modifier.height(3.dp))

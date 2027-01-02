@@ -13,6 +13,7 @@ import com.paper.sudoku.data.partition.PartitionIds
 import com.paper.sudoku.data.partition.PartitionState
 import com.paper.sudoku.data.preferences.SettingsRepository
 import com.paper.sudoku.domain.model.PlayerProfile
+import com.paper.sudoku.presentation.global.ArenaPortrait
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -87,6 +88,24 @@ class SettingsPartitionIsolationTest {
         assertFalse(wallet.consume("bob", "attempt", UUID.randomUUID()))
         wallet.eraseAccount("alice")
         assertFalse(wallet.assisted("alice", "attempt"))
+    }
+
+    @Test fun competitivePortraitFollowsSelectionButNeverCrossesAccountsOrPublicIds() = runBlocking {
+        state.activate("alice")
+        repository.setPlayerAvatar("bear")
+        val previous = repository.ownedProfile.first()
+        assertEquals("dragon", ArenaPortrait.resolve("alice", "member", previous)?.forPlayer("member"))
+        repository.setPlayerAvatar("bunny")
+        val current = repository.ownedProfile.first()
+        val portrait = requireNotNull(ArenaPortrait.resolve("alice", "member", current))
+        assertEquals("bunny", portrait.forPlayer("member"))
+        assertNull(portrait.forPlayer("other"))
+        assertNull(ArenaPortrait.resolve("alice", null, current))
+        repository.setPlayerAvatar("unknown")
+        assertNull(ArenaPortrait.resolve("alice", "member", repository.ownedProfile.first()))
+        state.activate("bob")
+        assertNull(ArenaPortrait.resolve("bob", "member", current))
+        assertNull(ArenaPortrait.resolve("alice", "member", repository.ownedProfile.first()))
     }
 
     @Test fun durableUnreadChildrenAndAccountIsolation() = runBlocking {

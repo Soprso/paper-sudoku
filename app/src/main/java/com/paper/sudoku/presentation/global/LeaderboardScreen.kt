@@ -1,13 +1,21 @@
 package com.paper.sudoku.presentation.global
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import kotlinx.coroutines.launch
+import com.paper.sudoku.util.LocalUiAudio
+import com.paper.sudoku.util.Cue
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.Switch
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -15,7 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.paper.sudoku.SudokuApplication
 import com.paper.sudoku.data.cloud.CloudSyncState
 import com.paper.sudoku.domain.achievements.AchievementCatalog
@@ -31,7 +38,7 @@ import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.presentation.theme.PaperTypography
 import com.paper.sudoku.util.rememberFeedbackController
 
-private fun Number.points() = "%,d".format(this)
+internal fun Number.points() = "%,d".format(this)
 
 @Composable
 internal fun GlobalDestination(
@@ -42,6 +49,7 @@ internal fun GlobalDestination(
     modifier: Modifier,
     onProfile: () -> Unit,
     onOpen: (String) -> Unit,
+    vm: GlobalViewModel,
     onBack: () -> Unit
 ) {
     val account by app.authRepository.currentAccount.collectAsStateWithLifecycle()
@@ -50,7 +58,7 @@ internal fun GlobalDestination(
     val online by app.connectivityMonitor.isOnline.collectAsStateWithLifecycle(app.connectivityMonitor.isCurrentlyOnline())
     val uid = account?.uid?.takeIf { it == partition }
     val synced = sync == CloudSyncState.FullySynchronized
-    val vm: GlobalViewModel = viewModel()
+
     LaunchedEffect(uid, online, synced) {
         if (uid == null || online && (synced || vm.state.owner != uid || vm.state.error != null)) {
             vm.load(uid, route, playerId)
@@ -65,13 +73,21 @@ internal fun GlobalDestination(
         state.error != null -> state.error
         else -> null
     }
+    val owned by app.settingsRepository.ownedProfile.collectAsStateWithLifecycle(null)
+    // The account and the publication are independently scoped. Never match by name or list position.
+    val portrait = remember(uid, state.member, owned) { ArenaPortrait.resolve(uid, state.member, owned) }
     val standing = state.standing
+    val audio = LocalUiAudio.current
+    LaunchedEffect(standing, status) {
+        if (status == null && standing != null && route != Routes.PUBLIC_PLAYER_PROFILE &&
+            vm.reachedMilestone(standing)) audio?.play(Cue.Milestone)
+    }
     if (route == Routes.GLOBAL) {
         GlobalScreen(
             account != null, if (status == null) standing else null,
             status ?: standing?.let { "${it.player.name} · ${it.player.score.points()} lifetime points" }
-                ?: "Open Leaderboards to choose a public name and join when you’re ready.",
-            settings, onProfile, onOpen, modifier
+                ?: "Choose a public name on the leaderboard to join when you’re ready.",
+            if (status == null) state.rows else emptyList(), settings, onProfile, onOpen, modifier, portrait
         )
         return
     }
@@ -82,10 +98,12 @@ internal fun GlobalDestination(
         feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
         onOpen(Routes.publicPlayer(player.id))
     }
+    val list = key(uid, state.member) { rememberLazyListState() }
+    val scope = rememberCoroutineScope()
     LazyColumn(
         modifier.fillMaxSize().paperTexture(colors),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        state = list, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -96,8 +114,9 @@ internal fun GlobalDestination(
                     })
                 }
             }
-            Text(if (profile) "Player profile" else "Leaderboards",
+            Text(if (profile) "Player profile" else "Hall of Fame",
                 style = PaperTypography.headlineLarge, color = colors.ink)
+            state.refreshNotice?.let { Text(it, color = colors.inkSecondary, style = PaperTypography.bodySmall) }
             if (!profile) Text("Lifetime points · Equal scores share a rank.",
                 style = PaperTypography.bodyMedium, color = colors.inkSecondary)
         }
@@ -121,8 +140,8 @@ internal fun GlobalDestination(
                 if (standing == null) item {
                     Text("This player’s profile is no longer available.", color = colors.ink)
                 } else {
-                    item { PlayerHeader(standing) }
-                    item { ChampionshipMedals(standing.player.id, public = true) }
+                    item { Box(Modifier.paperEntrance(0, 12f)) { PlayerHeader(standing, null) } }
+                    item { Box(Modifier.paperEntrance(70)) { ChampionshipMedals(standing.player.id, public = true) } }
                     item { SectionLabel("Badges acquired") }
                     val badges = AchievementCatalog.all.filter { it.id in standing.player.badges }
                     if (badges.isEmpty()) item {
@@ -142,45 +161,52 @@ internal fun GlobalDestination(
             return@LazyColumn
         }
         item {
-            PaperCard(Modifier.fillMaxWidth().paperEntrance(), cornerRadius = 6.dp, containerColor = colors.sageAccentSoft,
-                contentPadding = PaddingValues(14.dp)) {
-                Column {
-                    if (standing != null) {
-                        Text("Your rank #${standing.rank}  ·  Grade ${standing.player.grade}",
-                            style = PaperTypography.titleMedium)
-                        Text("${standing.player.name} · ${standing.player.score.points()} points",
-                            style = PaperTypography.bodyMedium)
-                        QuietActionButton("My public profile", onClick = { open(standing.player) })
+            if (standing != null) {
+                SectionLabel("Your standing")
+                Spacer(Modifier.height(8.dp))
+                PlayerHeader(standing, portrait)
+                Spacer(Modifier.height(8.dp))
+                val mine = state.rows.indexOfFirst { it.player.id == state.member }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ArenaAction("My public profile", Modifier.weight(1f)) { open(standing.player) }
+                    if (mine >= 0 && status == null) ArenaAction("Jump to my rank", Modifier.weight(1f)) {
+                        feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
+                        // Header, personal panel and podium precede the paged list.
+                        scope.launch { list.animateScrollToItem(3 + mine) }
                     }
-                    Text("Leaving removes your public profile and keeps your private progress.",
-                        style = PaperTypography.bodySmall, color = colors.inkSecondary)
-                    QuietActionButton("Leave leaderboard", enabled = !state.loading, onClick = { vm.leave(uid) })
                 }
+            }
+            var privacy by rememberSaveable(uid) { mutableStateOf(false) }
+            QuietActionButton(if (privacy) "Hide privacy controls" else "Participation & privacy",
+                onClick = { privacy = !privacy })
+            if (privacy && com.paper.sudoku.BuildConfig.PUBLIC_AVATARS_ENABLED) {
+                val selected = portrait?.forPlayer(state.member)
+                val sharing = standing?.player?.avatarId != null
+                val canEdit = !state.loading && standing != null && (sharing || (synced && selected != null))
+                Row(Modifier.fillMaxWidth().toggleable(sharing, role = Role.Switch, enabled = canEdit) {
+                    vm.setAvatar(uid, state.member, if (it) selected ?: return@toggleable else null)
+                }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Show my bundled avatar", Modifier.weight(1f), color = colors.ink, style = PaperTypography.titleMedium)
+                    Switch(checked = sharing, onCheckedChange = null, enabled = canEdit)
+                }
+                state.avatarNotice?.let { Text(it, color = colors.error, style = PaperTypography.bodySmall) }
+                if (!sharing && !canEdit && !state.loading) Text("Select a character in Profile and finish syncing to share it.",
+                    color = colors.inkSecondary, style = PaperTypography.bodySmall)
+                Text("Share your selected character on Global, your public profile and with new Battle opponents. Your Google photo stays private. Your personal card always previews your selection.",
+                    style = PaperTypography.bodySmall, color = colors.inkSecondary)
+            }
+            if (privacy) {
+                Text("Participants see your public name, grade, points, rank and earned badges. Leaving removes your public profile and keeps your private progress.",
+                    style = PaperTypography.bodySmall, color = colors.inkSecondary)
+                QuietActionButton("Leave leaderboard", enabled = !state.loading, onClick = { vm.leave(uid) })
             }
         }
         if (state.error != null) return@LazyColumn
+        item { Podium(state.rows) { open(it.player) } }
         items(state.rows, key = { it.player.id }) { row ->
-            val player = row.player
-            val mine = player.id == state.member
-            PaperCard(
-                Modifier.fillMaxWidth().clickable(role = Role.Button) { open(player) },
-                containerColor = if (mine) colors.accentSoft else colors.paperElevated,
-                contentPadding = PaddingValues(14.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("#${row.rank}", style = PaperTypography.titleMedium, color = colors.accent)
-                    Column(Modifier.weight(1f)) {
-                        Text(player.name + if (mine) " (you)" else "", style = PaperTypography.titleMedium)
-                        Text("Grade ${player.grade}", style = PaperTypography.bodySmall, color = colors.inkSecondary)
-                    }
-                    Text(player.score.points(), style = PaperTypography.titleMedium)
-                }
-            }
+            StandingRow(row, row.player.id == state.member, Modifier.animateItem()) { open(row.player) }
         }
-        if (!state.loading && state.rows.none { it.player.id != state.member }) item {
-            Text("You’re first here! Other players will appear as they join.",
-                style = PaperTypography.bodyMedium, color = colors.inkSecondary)
-        }
+
         if (state.more) item {
             QuietActionButton("Load more", enabled = !state.loading, onClick = { vm.next(uid) })
         }
@@ -188,15 +214,24 @@ internal fun GlobalDestination(
 }
 
 @Composable
-private fun JoinCard(uid: String, synced: Boolean, onRetry: () -> Unit, onJoin: (String) -> Unit) {
+internal fun JoinCard(uid: String, synced: Boolean, onRetry: () -> Unit, onJoin: (String) -> Unit) {
     var alias by rememberSaveable(uid) { mutableStateOf("") }
     PaperCard(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Join the leaderboard", style = PaperTypography.titleLarge)
             Text("Other participants will see your public name, lifetime score, grade, rank and earned badges. You can leave at any time.",
                 style = PaperTypography.bodyMedium)
-            Text("Grade starts at: " + PlayerRank.entries.joinToString(" · ") { "${it.letter} ${it.minScore.points()}" },
-                style = PaperTypography.bodySmall)
+            SectionLabel("Personal grades · lifetime points")
+            PlayerRank.entries.chunked(3).forEach { grades ->
+                Row(Modifier.fillMaxWidth()) {
+                    grades.forEach { rank ->
+                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            GradeEmblem(rank, Modifier.size(46.dp))
+                            Text(rank.minScore.points(), style = PaperTypography.bodySmall)
+                        }
+                    }
+                }
+            }
             OutlinedTextField(
                 value = alias, onValueChange = { alias = it.take(24) }, singleLine = true,
                 label = { Text("Public name") }, modifier = Modifier.fillMaxWidth(),
@@ -215,18 +250,27 @@ private fun JoinCard(uid: String, synced: Boolean, onRetry: () -> Unit, onJoin: 
 }
 
 @Composable
-private fun PlayerHeader(standing: Standing) {
+internal fun StandingRow(row: Standing, mine: Boolean, modifier: Modifier, open: () -> Unit) {
     val colors = LocalSudokuColors.current
-    val player = standing.player
-    PaperCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.size(60.dp).background(colors.sageAccentSoft, CircleShape), contentAlignment = Alignment.Center) {
-                Text(player.name.take(1).uppercase(), style = PaperTypography.headlineMedium)
+    val player = row.player
+    PaperCard(modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+        .clickable(role = Role.Button, onClickLabel = "Open public profile", onClick = open),
+        containerColor = if (mine) colors.sageAccentSoft else colors.paperElevated,
+        borderColor = if (mine) colors.sageAccent else colors.border,
+        cornerRadius = 16.dp, contentPadding = PaddingValues(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+            Box {
+                RankPortrait(row, null, Modifier.size(56.dp))
+                if (row.rank <= 3) Box(Modifier.align(Alignment.BottomEnd).offset(7.dp, 8.dp)) {
+                    PlaceMedal(row.rank)
+                }
             }
-            Text(player.name, style = PaperTypography.headlineMedium)
-            Text("Global rank #${standing.rank}  ·  Grade ${player.grade}", style = PaperTypography.titleMedium)
-            Text("${player.score.points()} lifetime points", style = PaperTypography.bodyMedium)
+            Column(Modifier.weight(1f)) {
+                Text(player.name + if (mine) " · You" else "", style = PaperTypography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("#${row.rank}  ·  ${player.score.points()} pts", style = PaperTypography.titleSmall,
+                    color = if (mine) colors.sageAccent else colors.ink, fontWeight = FontWeight.SemiBold)
+            }
+            GradeEmblem(PlayerRank.forScore(player.score), Modifier.size(48.dp))
         }
     }
 }

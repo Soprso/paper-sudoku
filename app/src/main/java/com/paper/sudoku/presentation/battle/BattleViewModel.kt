@@ -118,7 +118,11 @@ internal class BattleViewModel(application: Application) : AndroidViewModel(appl
                 }
             }
         }
-        viewModelScope.launch { settings.playerProfile.collect { if (current()) profile = it } }
+        viewModelScope.launch {
+            settings.ownedProfile.collect { (partition, person) ->
+                if (partition == owner && current()) profile = person
+            }
+        }
         viewModelScope.launch {
             app.connectivityMonitor.isOnline.distinctUntilChanged().collect { connected ->
                 if (foreground && connected && disconnected && skill == null && !busy) retry()
@@ -373,10 +377,10 @@ internal class BattleViewModel(application: Application) : AndroidViewModel(appl
                 val body = when (action) {
                     "state" -> null
                     "quick" -> JSONObject().put("deadline", deadline).put("revision", turn)
-                        .put("name", profile.name.take(24)).put("avatar", profile.avatarId)
+                        .put("name", profile.name.take(24)).put("avatar", "private")
                     "enter" -> JSONObject().put("kind", kind).put("code", code).put("revision", turn)
                         .put("entryPoints", CONTRIBUTION)
-                        .put("name", profile.name.take(24)).put("avatar", profile.avatarId)
+                        .put("name", profile.name.take(24)).put("avatar", "private")
                     "moves" -> JSONObject().put("match", match).put("revision", accepted)
                         .put("moves", mine.moves.drop(accepted * 3).take(MAX_BATCH * 3))
                     else -> JSONObject().put("match", match)
@@ -537,7 +541,10 @@ internal class BattleViewModel(application: Application) : AndroidViewModel(appl
         val player = data.getJSONObject("opponent")
         rivalCard = player.stats("card")
         rivalReady = player.getBoolean("ready")
-        opponent = PlayerProfile(player.getString("name"), player.getString("avatar"))
+        opponent = PlayerProfile(player.getString("name"),
+            if (com.paper.sudoku.BuildConfig.PUBLIC_AVATARS_ENABLED)
+                com.paper.sudoku.domain.model.AvatarCatalog.opponent(player.opt("avatar"), player.opt("avatarShared"))
+            else "private")
         val run = Run("", player.getInt("correct"), player.getInt("mistakes"), player.getLong("finish"), player.optInt("bonus"))
         if (run != other || lastProgress == 0L) lastProgress = clock
         other = run

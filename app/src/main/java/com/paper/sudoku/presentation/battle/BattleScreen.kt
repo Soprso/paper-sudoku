@@ -182,7 +182,8 @@ internal fun BattleScreen(vm: BattleViewModel, settings: AppSettings, modifier: 
                                 Text("Quick Match looks for an online player for up to six seconds, then draws a computer rival. Private rooms are for friends only.")
                                 Text("Each player contributes $CONTRIBUTION Profile points. The winner receives the $PRIZE_POOL-point pool plus their final board score, never less than zero for the bonus. A loss costs $CONTRIBUTION points. A draw returns both contributions. Only winners earn the performance bonus.")
                                 Text("Cancel for free before the reveal. After the reveal and before play, cancelling costs $CANCELLATION_FEE points and returns ${CONTRIBUTION - CANCELLATION_FEE}. Below $CONTRIBUTION points, Quick Match is free practice with no rewards or penalties.")
-                                Text("Surrender after the start counts as a loss. Online opponents see your name, avatar, synced lifetime rank, score and online record. Online scores are provisional. Only moves received before time expires count. Computer results stay on this device.")
+                                val portrait = if (com.paper.sudoku.BuildConfig.PUBLIC_AVATARS_ENABLED) "shared avatar (if enabled), " else ""
+                                Text("Surrender after the start counts as a loss. Online opponents see your name, ${portrait}synced lifetime rank, score and online record. Online scores are provisional. Only moves received before time expires count. Computer results stay on this device.")
                             }
                             else -> BattleStats(vm.online, vm.computer, guest, practiceFirst = page == "practiceRecords")
                         }
@@ -201,7 +202,7 @@ internal fun BattleScreen(vm: BattleViewModel, settings: AppSettings, modifier: 
                             people.forEachIndexed { i, (person, ready) ->
                                 Row(Modifier.fillMaxWidth().paperEntrance(70*i), verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    if (person.name.isNotEmpty()) BattleAvatar(person.avatarId, Modifier.size(40.dp))
+                                    if (person.name.isNotEmpty()) BattleAvatar(person.avatarId, Modifier.size(40.dp), person.name)
                                     Column(Modifier.weight(1f)) {
                                         Text(person.name.ifBlank { "Waiting for a friend…" }, style = PaperTypography.titleMedium)
                                         if (person.name.isNotEmpty()) {

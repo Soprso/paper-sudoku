@@ -2,10 +2,41 @@ package com.paper.sudoku.global
 
 import com.paper.sudoku.domain.global.PublicPlayer
 import com.paper.sudoku.domain.global.appendPage
+import com.paper.sudoku.domain.model.AvatarCatalog
+import com.paper.sudoku.presentation.profile.AvatarOptions
 import org.junit.Assert.*
 import org.junit.Test
 
 class LeaderboardTest {
+    @Test fun nonStagingUsesLegacyPublicationAndInitials() {
+        if (com.paper.sudoku.BuildConfig.APPLICATION_ID != "com.paper.sudoku") return
+        assertFalse(com.paper.sudoku.BuildConfig.PUBLIC_AVATARS_ENABLED)
+        val row = player("member", 5000).copy(avatarId = "fox")
+        val visible = com.paper.sudoku.data.cloud.LeaderboardRepository.visible(row)
+        assertNull(visible.avatarId)
+        assertEquals(setOf("badges", "score", "name"), visible.fields().keys)
+    }
+    @Test fun onlyPublicCanonicalIdsCanSurviveSync() {
+        val hidden = player("opaque", 5000)
+        assertEquals(AvatarOptions.map { it.id }.toSet(), AvatarCatalog.ids)
+        for (id in AvatarCatalog.ids) {
+            assertEquals("private", AvatarCatalog.opponent(id, null))
+            assertEquals("private", AvatarCatalog.opponent(id, false))
+            assertEquals(id, AvatarCatalog.opponent(id, true))
+            assertNull(hidden.refreshingPortrait(hidden.fields(), id).avatarId)
+            val optedIn = hidden.copy(avatarId = id)
+            assertEquals(optedIn, PublicPlayer.read(hidden.id, optedIn.fields()))
+            assertEquals(optedIn, hidden.refreshingPortrait(optedIn.fields(), null))
+            assertEquals("dragon", hidden.refreshingPortrait(optedIn.fields(), "bear").avatarId)
+            assertNull(hidden.refreshingPortrait(optedIn.fields(), "unknown").avatarId)
+        }
+        for (bad in listOf("cat", "battle_milo", "", "https://example.org", "a@example.org", 2, listOf("fox"))) {
+            val fields = hidden.fields() + ("avatarId" to bad)
+            assertEquals(hidden, PublicPlayer.read(hidden.id, fields))
+            assertNull(hidden.refreshingPortrait(fields, "fox").avatarId)
+        }
+    }
+
     private fun player(id: String, score: Int) = PublicPlayer.publish(id, "Solver", score.toLong(), emptyList<String>())
 
     @Test fun scoreOrderTiesAcrossPagesAndRepeatedCursor() {

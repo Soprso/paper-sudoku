@@ -8,7 +8,12 @@ enum class BoardSkinId(val storageKey: String, val requiresReward: Boolean = fal
     AMETHYST("royal_amethyst", requiresReward = true),
     GOLD("golden_royal"),
     NEON("cyber_neon", requiresReward = true),
-    FROST("arctic_frost");
+    FROST("arctic_frost"),
+    SAGE_LINEN("sage_linen"),
+    EMBER_NOIR("ember_noir"),
+    OCEAN_SANDS("ocean_sands"),
+    LAVENDER_BLOOM("lavender_bloom"),
+    MIDNIGHT_ROYAL("midnight_royal");
 
     companion object {
         fun fromStorage(value: String?) = entries.find { it.storageKey == value } ?: CLASSIC

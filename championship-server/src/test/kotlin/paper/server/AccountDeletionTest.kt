@@ -288,6 +288,7 @@ class AccountDeletionTest {
         val id = db.read(member("alice"))!!.data.text("id")
         val keep = mapOf("uid" to "bob", "name" to "Otter")
         db.atomic { tx ->
+            tx.update("globalPlayers/$id", mapOf("avatarId" to "dragon"))
             tx.update(root, mapOf("roster" to listOf("alice", "bob")))
             tx.create("$root/private/settlement", record("rows" to listOf(mapOf("uid" to "alice"), keep)))
             tx.create("$root/drafts/alice", record("draft" to "private"))

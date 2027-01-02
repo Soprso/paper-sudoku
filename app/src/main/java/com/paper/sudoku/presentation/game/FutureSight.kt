@@ -11,6 +11,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
 import com.paper.sudoku.presentation.game.studio.LocalBoardShape
+import com.paper.sudoku.presentation.game.studio.LocalBoardPalette
+import com.paper.sudoku.presentation.game.studio.regionGrid
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -142,6 +145,7 @@ internal fun SightDialog(host: Window, active: SightReveal, state: GameUiState, 
         }
         if (!secured) return@Dialog
         val colors = LocalSudokuColors.current
+        val regions = LocalBoardPalette.current?.regions
         val accent = violet(colors.isDark)
         val focused = LocalWindowInfo.current.isWindowFocused
         val motion = remember { ValueAnimator.areAnimatorsEnabled() }
@@ -181,7 +185,7 @@ internal fun SightDialog(host: Window, active: SightReveal, state: GameUiState, 
                 val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER } }
                 val g = active.geometry
                 val labels = remember(active) { active.digits.map(g::symbol) }
-                Canvas(Modifier.size(side).border(4.dp, accent.copy(alpha = .16f), LocalBoardShape.current)
+                Canvas(Modifier.size(side).then(if (regions != null) Modifier.clip(LocalBoardShape.current) else Modifier).border(4.dp, accent.copy(alpha = .16f), LocalBoardShape.current)
                     .border(1.dp, accent.copy(alpha = .58f), LocalBoardShape.current)) {
                     if (!focused || !protection.isProtected() ||
                         lifecycle.currentState != Lifecycle.State.RESUMED || remaining == 0L) return@Canvas
@@ -189,7 +193,14 @@ internal fun SightDialog(host: Window, active: SightReveal, state: GameUiState, 
                     paint.textSize = cell * .64f
                     val baseline = (cell - paint.descent() - paint.ascent()) / 2
                     drawRect(colors.paperElevated)
-                    for (i in 0..g.size) {
+                    if (regions != null) {
+                        for (box in g.boxes) {
+                            val i = box.first()
+                            drawRect(regions[g, i].gridBackground, Offset(g.col(i)*cell, g.row(i)*cell),
+                                androidx.compose.ui.geometry.Size(g.boxWidth*cell, g.boxHeight*cell))
+                        }
+                        regionGrid(regions, g)
+                    } else for (i in 0..g.size) {
                         val pos = i * cell
                         fun weight(n: Int) = if (i % n == 0) 2.dp.toPx() else .55.dp.toPx()
                         drawLine(colors.lineThick, Offset(pos, 0f), Offset(pos, size.height), weight(g.boxWidth))
@@ -200,12 +211,12 @@ internal fun SightDialog(host: Window, active: SightReveal, state: GameUiState, 
                         for (i in g.indices) {
                             val value = state.cells[i].value
                             if (value == 0) continue
-                            paint.color = colors.ink.toArgb()
+                            paint.color = (regions?.get(g, i)?.fixedClue ?: colors.ink).toArgb()
                             drawContext.canvas.nativeCanvas.drawText(g.symbol(value), (g.col(i) + .5f) * cell,
                                 g.row(i) * cell + baseline, paint)
                         }
                         val y = scan.value * (size.height + 2 * cell) - cell
-                        drawRect(Brush.verticalGradient(listOf(Color.Transparent, accent.copy(alpha = .22f),
+                        drawRect(Brush.verticalGradient(listOf(Color.Transparent, accent.copy(alpha = if (regions == null) .22f else .07f),
                             Color.Transparent), y - cell, y + cell))
                         return@Canvas
                     }
@@ -214,7 +225,9 @@ internal fun SightDialog(host: Window, active: SightReveal, state: GameUiState, 
                     if (left == 0L) return@Canvas
                     val alpha = if (motion) (left / 115f).coerceAtMost(1f) else 1f
                     for (i in g.indices) {
-                        paint.color = (if (state.cells[i].given) colors.ink else accent.copy(alpha = alpha)).toArgb()
+                        val tone = regions?.get(g, i)
+                        paint.color = (if (state.cells[i].given) tone?.fixedClue ?: colors.ink
+                            else (tone?.hint ?: accent).copy(alpha = alpha)).toArgb()
                         drawContext.canvas.nativeCanvas.drawText(labels[i], (g.col(i) + .5f) * cell,
                             g.row(i) * cell + baseline, paint)
                     }

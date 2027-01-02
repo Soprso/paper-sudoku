@@ -12,6 +12,10 @@ import com.paper.sudoku.R
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.snapshots.Snapshot
+import kotlinx.coroutines.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
@@ -57,6 +61,11 @@ class JournalPreviewTest {
             val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
             val activity = controller.get()
             val view = ComposeView(activity)
+            val clock = BroadcastFrameClock()
+            val scope = CoroutineScope(Dispatchers.Unconfined + clock)
+            val recomposer = Recomposer(scope.coroutineContext)
+            scope.launch { recomposer.runRecomposeAndApplyChanges() }
+            view.setParentCompositionContext(recomposer)
             val clicks = mutableListOf<String>()
             activity.setContentView(view)
             view.setContent {
@@ -87,10 +96,16 @@ class JournalPreviewTest {
                 }
             }
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1100))
+            // Explicitly drive Compose layers; idling Android alone can capture the first transparent frame.
+            repeat(60) {
+                Snapshot.sendApplyNotifications()
+                clock.sendFrame(it * 16_666_667L)
+            }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(120))
             val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
             view.draw(Canvas(image))
             val file = File("build/reports/journal/home-$theme-$width.png")
-            file.parentFile.mkdirs()
+            file.parentFile?.mkdirs()
             file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
             if (width == 411 || width == 600) {
                 val root = (view.getChildAt(0) as ViewRootForTest).semanticsOwner
@@ -106,6 +121,8 @@ class JournalPreviewTest {
                 check(clicks.containsAll(listOf("guide", "refresh", "rewards", "battle", "daily", "mini", "hex", "MEDIUM", "HARD",
                     "DIABOLICAL", if (width == 411) "EASY" else "test"))) { clicks.toString() }
             }
+            recomposer.cancel()
+            scope.cancel()
             controller.pause().stop().destroy()
         }
     }

@@ -24,7 +24,8 @@ internal data class BoardSkin(
 @Immutable
 internal class BoardPalette(
     val colors: SudokuColors,
-    val classic: Boolean = false
+    val classic: Boolean = false,
+    val regions: RegionInks? = null
 ) {
     // Full-screen paper and its texture always follow the original app theme.
     val originalPaper = if (colors.isDark) DarkPaperColors else LightPaperColors
@@ -49,7 +50,7 @@ internal class BoardPalette(
 internal val LocalBoardPalette = staticCompositionLocalOf<BoardPalette?> { null }
 
 internal object BoardSkinRegistry {
-    val skins = listOf(
+    private val originals = listOf(
         BoardSkin(BoardSkinId.CLASSIC, "Classic Paper",
             BoardPalette(LightPaperColors, classic = true), BoardPalette(DarkPaperColors, classic = true)),
         BoardSkin(BoardSkinId.SAKURA, "Sakura Blossom",
@@ -74,6 +75,7 @@ internal object BoardSkinRegistry {
             palette(0xEAF0F5, 0xFCFEFF, 0x354F65, 0xA0B5C5, 0xC3DFEF, 0xE2EEF6, 0x427FA6, 0xB38A47, 0x245ABD),
             palette(0x192630, 0x243642, 0xD6EAF5, 0x718C9E, 0x3C6076, 0x304754, 0x9EDCF7, 0xE4CA93, 0x82BFFF))
     )
+    val skins = originals + regionalSkins(originals)
     private val byId = skins.associateBy { it.id }
     operator fun get(id: BoardSkinId) = byId.getValue(id)
 

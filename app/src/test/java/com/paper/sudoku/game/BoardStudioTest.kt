@@ -16,6 +16,7 @@ import com.paper.sudoku.data.championship.ContestIdentity
 import com.paper.sudoku.data.preferences.SettingsRepository
 import com.paper.sudoku.data.repository.MiniRepository
 import com.paper.sudoku.domain.model.BoardSkinId
+import com.paper.sudoku.domain.model.BoardGeometry
 import com.paper.sudoku.domain.model.BoardShape
 import com.paper.sudoku.domain.model.BoardStudioPreferences
 import com.paper.sudoku.domain.model.BoardWallpaper
@@ -42,9 +43,44 @@ import org.robolectric.annotation.Config
 class BoardStudioTest {
     @get:Rule val temp = TemporaryFolder()
 
+    @Test fun regionalContrastAndGeometry() {
+        val studio = BoardSkinRegistry.skins.filter { it.light.regions != null }
+        assertEquals(5, studio.size)
+        var worst = Float.MAX_VALUE
+        for (skin in studio) for (dark in listOf(false, true)) {
+            val palette = requireNotNull(skin.resolve(dark).regions)
+            for (g in BoardGeometry.entries) {
+                for (box in g.boxes) {
+                    val first = box.first()
+                    assertTrue(box.all { palette[g, it] === palette[g, first] })
+                    if (g.col(first) > 0) assertNotSame(palette[g, first], palette[g, first - 1])
+                    if (g.row(first) > 0) assertNotSame(palette[g, first], palette[g, first - g.size])
+                }
+                assertEquals(palette.tones.toSet(), g.indices.map { palette[g, it] }.toSet())
+            }
+            for (c in palette.tones) {
+                assertNotEquals(c.fixedClue, c.userNumber)
+                for (bg in listOf(c.gridBackground, c.selectedCell, c.relatedCell, c.matchingCell,
+                    c.matchingNumberCell, c.errorWash, c.hintWash, c.completionHighlight)) {
+                    fun ratio(fg: Color): Float {
+                        val x = fg.luminance() + .05f
+                        val y = bg.luminance() + .05f
+                        return maxOf(x,y) / minOf(x,y)
+                    }
+                    for (ink in listOf(c.fixedClue, c.userNumber, c.pencil, c.hint, c.error, c.accent, c.sageAccent)) {
+                        worst = minOf(worst, ratio(ink))
+                        assertTrue("${skin.name} $ink on $bg: ${ratio(ink)}", ratio(ink) >= 4.5f)
+                    }
+                    assertTrue(ratio(c.lineThin) >= 3f && ratio(c.lineThick) >= 3f)
+                }
+            }
+        }
+        println("Minimum regional text contrast: $worst")
+    }
+
     @Test fun `all variants resolve and custom inks contrast with cells`() {
         val skins = BoardSkinRegistry.skins
-        assertEquals(8, skins.size)
+        assertEquals(13, skins.size)
         assertEquals(BoardSkinId.entries.toSet(), skins.map { it.id }.toSet())
         assertSame(LightPaperColors, BoardSkinRegistry[BoardSkinId.CLASSIC].light.colors)
         assertSame(DarkPaperColors, BoardSkinRegistry[BoardSkinId.CLASSIC].dark.colors)
@@ -121,6 +157,14 @@ class BoardStudioTest {
             it.setBoardSkin(BoardSkinId.NEON)
             it.setBoardShape(BoardShape.SQUARE)
             assertEquals(BoardSkinId.NEON, it.boardStudio.first().skin)
+        }
+        for (skin in BoardSkinRegistry.skins.filter { it.light.regions != null }) {
+            assertFalse(skin.id.requiresReward)
+            open { it.setBoardSkin(skin.id) }
+            open {
+                assertEquals(skin.id, it.boardStudio.first().skin)
+                assertEquals(setOf(BoardSkinId.NEON), it.boardStudio.first().unlocked)
+            }
         }
         val job = SupervisorJob()
         try {
@@ -239,7 +283,7 @@ class BoardStudioTest {
                 assertTrue(playing.canUndo)
                 vm.openBoardStudio()
                 val elapsed = vm.elapsedMillis.value
-                for (id in listOf(BoardSkinId.OCEAN, BoardSkinId.GOLD)) {
+                for (id in BoardSkinId.entries.filter { !it.requiresReward }) {
                     vm.selectBoardSkin(id)
                     vm.boardStudio.first { it.skin == id }
                     assertEquals(playing, vm.state.value)

@@ -70,6 +70,7 @@ internal fun DailyRewardsCard(app: SudokuApplication, login: DailyLogin, uid: St
         open = true
     }
     if (!open) return
+    com.paper.sudoku.util.ModalCue()
     ModalBottomSheet(onDismissRequest = { open = false }, sheetState = rememberModalBottomSheetState(true),
         contentWindowInsets = { WindowInsets.safeDrawing },
         containerColor = colors.paperElevated, contentColor = colors.ink) {
@@ -111,17 +112,18 @@ internal fun RewardCard(state: LoginState, message: String, open: Boolean, click
     val gold = HomeTone.Gold.foreground()
     val colors = LocalSudokuColors.current
     val available = receipt?.claimed == false
-    val glow = homeLight(battle = false, fresh = available, enabled = !open)
+    val glow = homeLight(battle = false, fresh = available, enabled = !open,
+        tint = if (receipt?.index == 6) Color(0xFFFFAE24) else Color(0xFFE9B257))
     HomeCard(HomeTone.Gold, Modifier.fillMaxWidth().then(glow.frame).clickable(role = Role.Button,
         onClickLabel = "View daily rewards", onClick = click), PaddingValues(horizontal = 12.dp, vertical = 9.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            GiftChest(Modifier.size(37.dp).graphicsLayer {
+            GiftChest(Modifier.size(46.dp).graphicsLayer {
                 if (available) {
                     scaleX = 1f + .065f * glow.pulse()
                     scaleY = scaleX
                     rotationZ = -5f * glow.pulse()
                 }
-            }, golden = receipt?.index == 6)
+            }, golden = receipt?.index == 6) { if (receipt?.claimed == true) 1f else 0f }
             Column(Modifier.weight(1f)) {
                 Text("Daily Rewards", style = PaperTypography.titleSmall, color = gold)
                 Text(message, style = PaperTypography.bodySmall, color = colors.ink)
@@ -185,7 +187,7 @@ internal fun RewardSheet(own: LoginState, message: String, inventory: Consumable
             Row(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(gold.copy(if (daySeven) .29f else .17f),
                 gold.copy(.04f))), panel).border(1.dp, gold.copy(.23f), panel).padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                GiftChest(Modifier.size(if (daySeven) 74.dp else 58.dp)
+                GiftChest(Modifier.size(if (daySeven) 86.dp else 72.dp)
                     .onVisibilityChanged(minFractionVisible = .3f) { visibility(it) }
                     .onGloballyPositioned {
                         anchors.chest = it.positionInRoot() + Offset(it.size.width * .5f, it.size.height * .4f)

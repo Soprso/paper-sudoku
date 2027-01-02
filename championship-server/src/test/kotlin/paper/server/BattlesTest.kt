@@ -33,6 +33,38 @@ class BattlesTest {
         clock.time = clock.time.plusMillis(INTRO)
         return id
     }
+    @Test fun admissionIgnoresSubmittedAvatarAndProjectsOnlyAnEligibleCatalogId() {
+        val id = "P".repeat(20)
+        store.atomic { tx ->
+            tx.set(member("a"), mapOf("id" to id))
+            tx.set("globalPlayers/$id", mapOf("avatarId" to "bunny"))
+            tx.set(member("b"), mapOf("id" to "Q".repeat(20)))
+            tx.set("globalPlayers/${"Q".repeat(20)}", mapOf("avatarId" to "battle_milo"))
+        }
+        val first = game.enter("a", "quick", "", 0, "Alpha", "dragon")
+        assertEquals("private", first.fields("mine")["avatar"])
+        val second = enter("b")
+        assertEquals("bunny", second.fields("opponent")["avatar"])
+        assertEquals(true, second.fields("opponent")["avatarShared"])
+        assertEquals("private", second.fields("mine")["avatar"])
+        assertEquals("private", game.act("a").fields("opponent")["avatar"])
+        assertEquals("private", enter("old").fields("mine")["avatar"])
+    }
+
+    @Test fun withdrawnWhileWaitingCannotPublishCachedPortrait() {
+        val id = "F".repeat(20)
+        store.atomic { tx ->
+            tx.set(member("a"), mapOf("id" to id))
+            tx.set("globalPlayers/$id", mapOf("avatarId" to "dragon"))
+        }
+        val ticket = enter("a", "create")
+        store.atomic { tx ->
+            tx.delete(member("a"))
+            tx.delete("globalPlayers/$id")
+        }
+        val joined = enter("b", "join", ticket.text("code"))
+        assertEquals("private", joined.fields("opponent")["avatar"])
+    }
     @Test fun privateSeatsCountdownAndCancellation() {
         val response = enter("a", "create")
         val code = response.text("code")

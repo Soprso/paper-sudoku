@@ -2,16 +2,33 @@ package com.paper.sudoku.domain.global
 
 import com.paper.sudoku.domain.achievements.AchievementCatalog
 import com.paper.sudoku.domain.achievements.PlayerRank
+import com.paper.sudoku.domain.model.AvatarCatalog
 
 /** An opaque publication ID, never the authentication UID. */
 internal data class PublicPlayer(
     val id: String,
     val name: String,
     val score: Int,
-    val badges: List<String>
+    val badges: List<String>,
+    val avatarId: String? = null
 ) {
     val grade get() = PlayerRank.forScore(score).letter
-    fun fields() = mapOf("name" to name, "score" to score.toLong(), "badges" to badges)
+    fun fields(): Map<String, Any> = buildMap {
+        put("name", name)
+        put("score", score.toLong())
+        put("badges", badges)
+        AvatarCatalog.publicId(avatarId)?.let { put("avatarId", it) }
+    }
+
+    /** Never infer permission from a private preference. A legacy overwrite revokes sharing. */
+    fun refreshingPortrait(previous: Map<String, Any>?, syncedSelection: String?): PublicPlayer {
+        val consent = AvatarCatalog.publicId(previous?.get("avatarId"))
+        return copy(avatarId = when {
+            consent == null -> null
+            syncedSelection == null -> consent // score-only refresh
+            else -> AvatarCatalog.selected(syncedSelection)
+        })
+    }
 
     companion object {
         private val publicIds = AchievementCatalog.all.map { it.id }
@@ -26,7 +43,7 @@ internal data class PublicPlayer(
         fun read(id: String, fields: Map<String, Any>?): PublicPlayer? {
             if (fields == null) return null
             return publish(id, fields.getValue("name") as String, fields.getValue("score") as Long,
-                fields.getValue("badges") as List<*>)
+                fields.getValue("badges") as List<*>).copy(avatarId = AvatarCatalog.publicId(fields["avatarId"]))
         }
     }
 }

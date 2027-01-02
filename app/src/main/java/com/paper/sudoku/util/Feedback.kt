@@ -12,15 +12,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import com.paper.sudoku.R
 
-/**
- * Application UI interactions are silent; optional haptics remain. The main
- * recurring application sound is [correctEntry], for an accepted correct manual
- * value. [reveal] accompanies the one-time ink reveal on gameplay entry.
- */
 class FeedbackController(
     private val context: Context,
     private val view: View
 ) {
+    internal var uiAudio: UiAudio? = null
+    internal fun ui(cue: Cue, sound: Boolean) { if (sound && !released) uiAudio?.play(cue) }
     private val soundPool = SoundPool.Builder()
         // Permit quick consecutive correct entries to overlap instead of
         // stopping the preceding pop.
@@ -100,16 +97,19 @@ class FeedbackController(
 
     /** A tactile click for primary interactions (navigation, cards, buttons). */
     fun tap(sound: Boolean, haptics: Boolean) {
+        ui(Cue.Tap, sound)
         if (haptics) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
     }
 
     /** A gentler tap for secondary or quieter actions. */
     fun soft(sound: Boolean, haptics: Boolean) {
+        ui(Cue.Soft, sound)
         if (haptics) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
 
     /** A soft two-note chime for finishing a page. */
     fun success(sound: Boolean, haptics: Boolean) {
+        ui(Cue.Notice, sound)
         if (haptics) view.performHapticFeedback(
             if (android.os.Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM
             else HapticFeedbackConstants.VIRTUAL_KEY
@@ -118,6 +118,7 @@ class FeedbackController(
 
     /** Two quiet low thuds for a mistake. */
     fun error(sound: Boolean, haptics: Boolean) {
+        ui(Cue.Close, sound)
         if (haptics) view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
     }
 
@@ -175,6 +176,7 @@ fun rememberFeedbackController(): FeedbackController {
     val context = LocalContext.current
     val view = LocalView.current
     val controller = remember(context, view) { FeedbackController(context, view) }
+    controller.uiAudio = LocalUiAudio.current
     DisposableEffect(controller) {
         onDispose { controller.release() }
     }

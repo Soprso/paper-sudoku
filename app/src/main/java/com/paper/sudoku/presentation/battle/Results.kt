@@ -132,8 +132,12 @@ internal fun JournalEntry(row: Data, unreadTopic: String? = null, open: (() -> U
     }, PaddingValues(12.dp), cornerRadius = 14.dp) {
         Column(Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                BattleAvatar(row["avatar"] as? String ?: if (row["name"].toString().startsWith("Computer ·")) "robot" else "fox",
-                    Modifier.size(36.dp))
+                val portrait = if (row["mode"] == "practice") row["avatar"] as? String ?: "robot"
+                    else if (com.paper.sudoku.BuildConfig.PUBLIC_AVATARS_ENABLED)
+                        com.paper.sudoku.domain.model.AvatarCatalog.opponent(row["avatar"], row["avatarShared"])
+                    else "private"
+                BattleAvatar(portrait,
+                    Modifier.size(36.dp), row["name"].toString())
                 Column(Modifier.weight(1f)) {
                     Text(row["name"].toString(), style = PaperTypography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val mode = when (row["mode"]) {

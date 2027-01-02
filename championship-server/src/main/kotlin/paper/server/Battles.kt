@@ -2,6 +2,7 @@ package paper.server
 
 import com.paper.sudoku.domain.battle.*
 import com.paper.sudoku.domain.championship.displayedLifetime
+import com.paper.sudoku.domain.model.AvatarCatalog
 import java.security.SecureRandom
 import java.time.Clock
 import java.util.UUID
@@ -43,6 +44,18 @@ internal class Battles(private val db: Database, private val clock: Clock,
             docs[summaryPath(uid)]?.data.orEmpty().countOf("total"))
     }
 
+    /** Resolve consent only when pairing. No profile reads, queued portraits or per-move lookups. */
+    private fun Transaction.portraits(host: String, guest: String): Pair<String, String> {
+        val members = read(listOf(member(host), member(guest)))
+        fun path(uid: String) = (members[member(uid)]?.data?.get("id") as? String)
+            ?.takeIf { it.matches(Regex("[A-Za-z0-9]{20}")) }?.let { "globalPlayers/$it" }
+        val paths = listOfNotNull(path(host), path(guest)).distinct()
+        val players = if (paths.isEmpty()) emptyMap() else read(paths)
+        fun portrait(uid: String) = path(uid)?.let { AvatarCatalog.publicId(players[it]?.data?.get("avatarId")) }
+            ?: "private"
+        return portrait(host) to portrait(guest)
+    }
+
     fun enter(uid: String, kind: String, invitation: String, turn: Long, name: String, avatar: String,
               deadline: Long = clock.millis() + SEARCH): Fields {
         user(uid)
@@ -70,14 +83,17 @@ internal class Battles(private val db: Database, private val clock: Clock,
             // Freeze a small public card at admission. No ID, recent games, or private account fields.
             val card = stats.filterKeys { it in setOf("played", "WIN", "LOSS", "DRAW", "best", "high", "streak") } +
                 ("lifetime" to lifetime.toLong())
-            val person = mapOf("name" to name, "avatar" to avatar, "ready" to false, "moves" to "",
+            val person = mapOf("name" to name, "avatar" to "private", "ready" to false, "moves" to "",
                 "card" to card, "correct" to 0L, "mistakes" to 0L, "finish" to -1L, "bonus" to 0L)
             val next = if (available != null) {
                 val host = available.text("a")
                 ensure(host != uid && tx.player(host).text("id") == available.text("id"), 409, "ROOM_UNAVAILABLE")
                 tx.requireOpen(host)
+                val (firstAvatar, secondAvatar) = tx.portraits(host, uid)
+                fun Fields.withPortrait(id: String) = this + mapOf("avatar" to id, "avatarShared" to (id != "private"))
                 tx.delete(index(key))
-                available + mapOf("b" to uid, "second" to person, "phase" to "READY", "rev" to 2L,
+                available + mapOf("b" to uid, "first" to available.fields("first").withPortrait(firstAvatar),
+                    "second" to person.withPortrait(secondAvatar), "phase" to "READY", "rev" to 2L,
                     // No unconfirmed pair can outlive either search. Both ready messages
                     // must commit before this lease ends, including transaction retries.
                     "expires" to if (kind == "quick") minOf(deadline, available.number("expires")) else now + 90_000)
@@ -203,7 +219,7 @@ internal class Battles(private val db: Database, private val clock: Clock,
             val next = if (credit == null) stats else {
                 val updatedStats = if (outcome == null) stats + ("cancelledId" to id)
                     else stats.settle(id, b.text("name"), a.progress(), b.progress(), outcome, reason,
-                        g.number("start"), g.text("kind"), b.text("avatar"), held)
+                        g.number("start"), g.text("kind"), b.text("avatar"), held, b["avatarShared"] == true)
                 updatedStats + mapOf("confirmedTotal" to credit.total, "creditRevision" to revision)
             }
             val updated = seatData.idle() + summary + ("stats" to next)

@@ -61,9 +61,9 @@ internal val Rival.person get() = PlayerProfile(name, "battle_$id")
 internal fun rivalForAvatar(avatar: String) = Rival.entries.firstOrNull { avatar == "battle_${it.id}" }
 
 @Composable
-internal fun BattleAvatar(id: String, modifier: Modifier) {
+internal fun BattleAvatar(id: String, modifier: Modifier, name: String = "") {
     val rival = rivalForAvatar(id)
-    if (rival == null) PlayerAvatar(id, modifier)
+    if (rival == null) CompetitiveAvatar(id, name, modifier)
     else Image(painterResource(rival.portrait.image), null, modifier.clip(CircleShape), contentScale = ContentScale.Crop)
 }
 

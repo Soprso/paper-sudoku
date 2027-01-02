@@ -277,8 +277,8 @@ class SettingsRepository(
      * The locally stored profile identity. Missing or blank values fall back to
      * the friendly defaults, so every fresh partition has a usable profile.
      */
-    val playerProfile: Flow<PlayerProfile> = partitioned { prefs, owner ->
-        PlayerProfile(
+    internal val ownedProfile: Flow<Pair<String, PlayerProfile>> = partitioned { prefs, owner ->
+        owner to PlayerProfile(
             name = prefs[Keys.playerName(owner)]
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
@@ -290,6 +290,7 @@ class SettingsRepository(
                 ?.takeIf { it.isNotBlank() && prefs[Keys.avatarCustomized(owner)] != true }
         )
     }
+    val playerProfile: Flow<PlayerProfile> = ownedProfile.map { it.second }
 
     /** Achievements with their first-known unlock time, for cloud merging. */
     val achievementUnlockTimestamps: Flow<Map<String, Long>> = partitioned { prefs, owner ->

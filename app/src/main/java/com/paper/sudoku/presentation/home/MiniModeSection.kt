@@ -103,7 +103,7 @@ private fun NumberedModeCard(
             },
         expanded = expanded, onPlay = onPlay, onExpand = onExpand
     ) { preview ->
-        if (hex) HexPreview(preview, tone.foreground()) else MiniPreview(preview, tone.foreground())
+        BoardArt(tone, preview)
     }
 }
 

@@ -143,160 +143,174 @@ fun HomeScreen(
     }
     var levelPickerDifficulty by remember { mutableStateOf<Difficulty?>(null) }
 
-    Box(
-        contentAlignment = Alignment.TopCenter,
-        modifier = modifier
-            .fillMaxSize()
-            .paperTexture(colors)
-    ) {
-        LazyColumn(
-            modifier = Modifier.widthIn(max = 740.dp).fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { context.getSharedPreferences("studio_intro", 0) }
+    val firstVisit = remember { !prefs.contains("welcomed") }
+    val debut = firstVisit && state.activeGames.isEmpty() && state.levels.values.all { it.completedLevels.isEmpty() }
+    androidx.compose.runtime.LaunchedEffect(state.isLoading) {
+        if (!state.isLoading && !prefs.contains("welcomed")) {
+            prefs.edit().putBoolean("welcomed", true).apply()
+            if (debut) {
+                kotlinx.coroutines.delay(240)
+                feedback.ui(com.paper.sudoku.util.Cue.Welcome, settings.soundEnabled)
+            }
+        }
+    }
+    androidx.compose.runtime.CompositionLocalProvider(LocalDebut provides debut) {
+        Box(
+            contentAlignment = Alignment.TopCenter,
+            modifier = modifier
+                .fillMaxSize()
+                .background(colors.ink.copy(if (colors.isDark) .018f else .045f)).paperTexture(colors)
         ) {
-            item(key = "heading") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    BoxWithConstraints(Modifier.weight(1f).padding(end = 4.dp)) {
-                        val space = maxWidth.value / LocalDensity.current.fontScale
-                        Text(
-                            text = if (space < 135) "Play" else "Ready to play?",
-                            style = when {
-                                space >= 200 -> PaperTypography.headlineMedium
-                                space >= 162 -> PaperTypography.headlineSmall
-                                else -> PaperTypography.titleLarge
-                            },
-                            color = colors.ink
-                        )
-                    }
-                    TextButton(shape = SmallActionShape, onClick = { tap(); onPractice() },
-                        modifier = Modifier.widthIn(max = 165.dp).heightIn(min = 48.dp),
-                        contentPadding = PaddingValues(horizontal = 6.dp)) {
-                        if (LocalDensity.current.fontScale <= 1.25f) {
-                            Icon(Icons.Outlined.School, null, Modifier.size(18.dp), tint = HomeTone.Blue.foreground())
-                            Spacer(Modifier.width(4.dp))
-                        }
-                        Text("How to Play", style = PaperTypography.labelMedium, color = HomeTone.Blue.foreground())
-                    }
-                    IconButton(
-                        enabled = !state.isRefreshing && !state.isLoading,
-                        onClick = { soft(); onRefresh() },
-                        modifier = Modifier.size(48.dp)
+            LazyColumn(
+                modifier = Modifier.widthIn(max = 740.dp).fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item(key = "heading") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (state.isRefreshing || state.isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = colors.accent
+                        BoxWithConstraints(Modifier.weight(1f).padding(end = 4.dp)) {
+                            val space = maxWidth.value / LocalDensity.current.fontScale
+                            Text(
+                                text = if (space < 135) "Play" else "Ready to play?",
+                                style = when {
+                                    space >= 200 -> PaperTypography.headlineMedium
+                                    space >= 162 -> PaperTypography.headlineSmall
+                                    else -> PaperTypography.titleLarge
+                                },
+                                color = colors.ink
                             )
-                        } else {
-                            Icon(
-                                Icons.Outlined.Refresh,
-                                contentDescription = "Refresh puzzles",
-                                tint = colors.accent
-                            )
+                        }
+                        TextButton(shape = SmallActionShape, onClick = { tap(); onPractice() },
+                            modifier = Modifier.widthIn(max = 165.dp).heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp)) {
+                            if (LocalDensity.current.fontScale <= 1.25f) {
+                                Icon(Icons.Outlined.School, null, Modifier.size(18.dp), tint = HomeTone.Blue.foreground())
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            Text("How to Play", style = PaperTypography.labelMedium, color = HomeTone.Blue.foreground())
+                        }
+                        IconButton(
+                            enabled = !state.isRefreshing && !state.isLoading,
+                            onClick = { soft(); onRefresh() },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            if (state.isRefreshing || state.isLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.accent
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Outlined.Refresh,
+                                    contentDescription = "Refresh puzzles",
+                                    tint = colors.accent
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            if (state.showInterruptionNotice && state.continueGame != null) {
-                item {
-                    InterruptionNoticeCard(
-                        visible = true,
-                        onContinue = { onResumeInterrupted(state.continueGame) },
-                        onDismiss = {
-                            soft()
-                            onDismissInterruptionNotice()
-                        }
-                    )
-                }
-            }
-
-            // Show database error card when a classified DB error is present,
-            // regardless of whether stale daily/level data exists.
-            val dbError = state.dbError
-            if (dbError != null) {
-                item {
-                    ErrorCard(
-                        title = dbError.title,
-                        message = dbError.message,
-                        isTransient = dbError.isTransient,
-                        onRetry = {
-                            soft()
-                            onRetry()
-                        }
-                    )
-                }
-            } else {
-                if (state.activeGames.isNotEmpty()) {
-                    item(key = "resume") {
-                        CollapsibleResumeSection(
-                            activeGames = state.activeGames.values.sortedByDescending { it.lastPlayedAt },
-                            onToggle = { soft() },
-                            onContinue = { info -> tap(); onContinue(info) }
-                        )
-                    }
-                }
-                if (dailyRewards != null) item(key = "login-rewards") { dailyRewards() }
-                item(key = "classic-heading") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Classic Sudoku", style = PaperTypography.titleLarge, color = colors.ink)
-                        Box(Modifier.weight(1f).padding(horizontal = 12.dp).height(1.dp).background(colors.border))
-                        Text("9 × 9", style = PaperTypography.labelSmall, color = homeSupportingInk())
-                    }
-                }
-                item(key = "difficulties") {
-                    DifficultyGrid(
-                        state = state,
-                        expanded = levelPickerDifficulty,
-                        onContinue = { info -> tap(); onContinue(info) },
-                        onPlayLevel = { difficulty, level, replay ->
-                            tap()
-                            onPlayLevel(difficulty, level, replay)
-                        },
-                        onChooseLevel = { difficulty ->
-                            soft()
-                            levelPickerDifficulty = difficulty
-                        }
-                    )
-                }
-
-                item(key = "daily") {
-                    if (onBattle != null) {
-                        BattlePair(state.daily, state.date, { tap(); onPlayDaily() }, { tap(); onBattle() })
-                    } else if (state.daily == null) {
-                        LoadingDailyCard()
-                    } else {
-                        DailyCard(
-                            daily = state.daily,
-                            date = state.date,
-                            onPlay = {
-                                tap()
-                                onPlayDaily()
+                if (state.showInterruptionNotice && state.continueGame != null) {
+                    item {
+                        InterruptionNoticeCard(
+                            visible = true,
+                            onContinue = { onResumeInterrupted(state.continueGame) },
+                            onDismiss = {
+                                soft()
+                                onDismissInterruptionNotice()
                             }
                         )
                     }
                 }
 
-                item(key = "game-modes") {
-                    NumberedModesSection(
-                        hexHistory = hexHistory,
-                        onChooseHex = { board -> tap(); onChooseHexBoard(board) },
-                        onExpandHex = { soft(); onAcknowledgeHex() },
-                        history = miniHistory,
-                        onPlay = { onAcknowledgeMini(); tap(); onPlayMini() },
-                        onChooseBoard = { board -> tap(); onChooseMiniBoard(board) },
-                        onAcknowledge = { soft(); onAcknowledgeMini() }
-                    )
-                }
+                // Show database error card when a classified DB error is present,
+                // regardless of whether stale daily/level data exists.
+                val dbError = state.dbError
+                if (dbError != null) {
+                    item {
+                        ErrorCard(
+                            title = dbError.title,
+                            message = dbError.message,
+                            isTransient = dbError.isTransient,
+                            onRetry = {
+                                soft()
+                                onRetry()
+                            }
+                        )
+                    }
+                } else {
+                    if (state.activeGames.isNotEmpty()) {
+                        item(key = "resume") {
+                            CollapsibleResumeSection(
+                                activeGames = state.activeGames.values.sortedByDescending { it.lastPlayedAt },
+                                onToggle = { soft() },
+                                onContinue = { info -> tap(); onContinue(info) }
+                            )
+                        }
+                    }
+                    if (dailyRewards != null) item(key = "login-rewards") { dailyRewards() }
+                    item(key = "classic-heading") {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Classic Sudoku", style = PaperTypography.titleLarge, color = colors.ink)
+                            Box(Modifier.weight(1f).padding(horizontal = 12.dp).height(1.dp).background(colors.border))
+                            Text("9 × 9", style = PaperTypography.labelSmall, color = homeSupportingInk())
+                        }
+                    }
+                    item(key = "difficulties") {
+                        DifficultyGrid(
+                            state = state,
+                            expanded = levelPickerDifficulty,
+                            onContinue = { info -> tap(); onContinue(info) },
+                            onPlayLevel = { difficulty, level, replay ->
+                                tap()
+                                onPlayLevel(difficulty, level, replay)
+                            },
+                            onChooseLevel = { difficulty ->
+                                soft()
+                                levelPickerDifficulty = difficulty
+                            }
+                        )
+                    }
 
+                    item(key = "daily") {
+                        if (onBattle != null) {
+                            BattlePair(state.daily, state.date, { tap(); onPlayDaily() }, { tap(); onBattle() })
+                        } else if (state.daily == null) {
+                            LoadingDailyCard()
+                        } else {
+                            DailyCard(
+                                daily = state.daily,
+                                date = state.date,
+                                onPlay = {
+                                    tap()
+                                    onPlayDaily()
+                                }
+                            )
+                        }
+                    }
+
+                    item(key = "game-modes") {
+                        NumberedModesSection(
+                            hexHistory = hexHistory,
+                            onChooseHex = { board -> tap(); onChooseHexBoard(board) },
+                            onExpandHex = { soft(); onAcknowledgeHex() },
+                            history = miniHistory,
+                            onPlay = { onAcknowledgeMini(); tap(); onPlayMini() },
+                            onChooseBoard = { board -> tap(); onChooseMiniBoard(board) },
+                            onAcknowledge = { soft(); onAcknowledgeMini() }
+                        )
+                    }
+
+                }
             }
         }
     }
-
     val pickerDifficulty = levelPickerDifficulty
     val pickerLevel = pickerDifficulty?.let { state.levels[it] }
     if (pickerDifficulty != null && pickerLevel != null) {
@@ -395,7 +409,7 @@ private fun CollapsibleResumeSection(
                     .clickable(interactionSource = source, indication = null, role = Role.Button,
                         onClickLabel = "Resume ${latest.difficulty.displayName} board ${latest.level ?: ""}") {
                         onContinue(latest)
-                    }.heightIn(min = 48.dp).paperPress(pressed).background(ink, SmallActionShape)
+                    }.heightIn(min = 48.dp).paperPress(pressed).enamel(ink)
                     .padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center) {
                     val text = if (colors.isDark) colors.paper else Color.White
@@ -447,7 +461,7 @@ private fun DailyCard(
     val pressed by source.collectIsPressedAsState()
     val progress = animateFloatAsState(if (daily.completed) 1f else daily.progress.coerceIn(0f, 1f),
         tween(340), label = "daily progress")
-    HomeCard(HomeTone.Gold, Modifier.fillMaxWidth().clickable(
+    HomeCard(HomeTone.Gold, Modifier.fillMaxWidth().then(homeLight(false).frame).clickable(
         interactionSource = source, indication = null, role = Role.Button,
         onClickLabel = "$action today's puzzle", onClick = onPlay
     ).paperPress(pressed, .983f), PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
@@ -493,25 +507,26 @@ private fun DailyCard(
 }
 
 @Composable
-private fun CalendarTile(date: LocalDate) {
+internal fun CalendarTile(date: LocalDate, compact: Boolean = false) {
     val gold = HomeTone.Gold.foreground()
     val colors = LocalSudokuColors.current
     // A tear-off date leaf with two short binding loops.
-    Box(Modifier.width(50.dp)) {
+    Box(Modifier.width(if (compact) 42.dp else 50.dp).background(gold.copy(.23f), SmallActionShape).padding(bottom = 3.dp)) {
         Column(Modifier.padding(top = 4.dp).fillMaxWidth().clip(SmallActionShape)
             .background(colors.paperElevated).border(1.dp, gold.copy(alpha = .36f), SmallActionShape),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Text(date.month.getDisplayName(TextStyle.SHORT, Locale.getDefault()).uppercase(Locale.getDefault()),
                 modifier = Modifier.fillMaxWidth().background(gold).padding(top = 3.dp, bottom = 1.dp),
-                style = PaperTypography.labelSmall.copy(letterSpacing = .5.sp), textAlign = TextAlign.Center,
+                style = PaperTypography.labelSmall.copy(letterSpacing = .4.sp), maxLines = 1, textAlign = TextAlign.Center,
                 color = if (colors.isDark) colors.paper else Color.White)
-            Text(date.dayOfMonth.toString(), style = PaperTypography.headlineSmall,
+            Text(date.dayOfMonth.toString(), style = if (compact) PaperTypography.titleMedium else PaperTypography.headlineSmall,
                 fontWeight = FontWeight.Bold, color = gold)
         }
         Canvas(Modifier.fillMaxWidth().height(8.dp)) {
             for (position in listOf(.23f, .77f)) {
                 val x = size.width * position
-                drawLine(colors.ink, Offset(x, 2.dp.toPx()), Offset(x, size.height), 3.dp.toPx(), StrokeCap.Round)
+                drawLine(colors.ink, Offset(x, 2.dp.toPx()), Offset(x, size.height), 4.dp.toPx(), StrokeCap.Round)
+                drawLine(Color(0xFFFFDC8E), Offset(x, 1.dp.toPx()), Offset(x, size.height), 2.dp.toPx(), StrokeCap.Round)
             }
         }
     }
@@ -902,6 +917,7 @@ private fun DailyPromptDialog(
             scaleIn(tween(350, easing = FastOutSlowInEasing), initialScale = 0.92f),
         exit = fadeOut(tween(250, easing = FastOutSlowInEasing))
     ) {
+        com.paper.sudoku.util.ModalCue()
         Dialog(onDismissRequest = onDismiss) {
             val colors = LocalSudokuColors.current
             val difficultyTint = difficultyColor(difficulty)
@@ -1024,7 +1040,7 @@ private fun DifficultyGrid(
                 else if (level != null) onPlayLevel(difficulty, level.currentLevel, false)
             },
             onExpand = { onChooseLevel(difficulty) }
-        ) { MiniSudokuIllustration(difficulty, it) }
+        ) { BoardArt(homeTone(difficulty), it) }
     }
 }
 

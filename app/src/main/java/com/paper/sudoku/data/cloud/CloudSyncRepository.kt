@@ -403,7 +403,9 @@ class CloudSyncRepository(
         // Global is optional. A missing Global rules deployment must not break backup.
         checkpoint(uid, isActive)
         try {
-            serverRequest("Refresh Global") { LeaderboardRepository(firestore).publish(uid) }
+            serverRequest("Refresh Global") {
+                LeaderboardRepository(firestore).refresh(uid, alias = null, syncedSelection = effectiveProfile.avatarId)
+            }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {

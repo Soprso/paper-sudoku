@@ -68,6 +68,7 @@ import com.paper.sudoku.util.rememberFeedbackController
 
 @Composable
 fun HowToPlayScreen(
+    settings: com.paper.sudoku.domain.model.AppSettings,
     modifier: Modifier = Modifier,
     onBack: () -> Unit
 ) {
@@ -84,7 +85,7 @@ fun HowToPlayScreen(
         HowToPlayContent(
             modifier = Modifier.padding(innerPadding),
             onBack = {
-                feedback.tap(true, true)
+                feedback.tap(settings.soundEnabled, settings.hapticsEnabled)
                 onBack()
             }
         )

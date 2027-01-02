@@ -4,6 +4,11 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
+import com.paper.sudoku.presentation.theme.PaperTypography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -13,6 +18,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import com.paper.sudoku.R
+import com.paper.sudoku.domain.model.AvatarCatalog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -47,26 +53,24 @@ val AvatarOptions: List<AvatarOption> = listOf(
  * to draw. A previously chosen character therefore keeps a sensible equivalent
  * and any unknown value falls back to the fox without destroying user data.
  */
-private val AvatarAliases: Map<String, String> = mapOf(
-    "fox" to "fox",
-    "bunny" to "bunny",
-    "robot" to "robot",
-    "girl" to "girl",
-    "alien" to "alien",
-    "dragon" to "dragon",
-    "cat" to "fox",
-    "bear" to "dragon",
-    "owl" to "alien",
-    "sun" to "girl",
-    "panda" to "bunny",
-    "penguin" to "robot",
-    "lion" to "dragon",
-    "boy_glasses" to "girl",
-    "girl_glasses" to "girl"
-)
+internal fun validAvatarId(id: String?): String? = AvatarCatalog.selected(id)
 
-fun normalizedAvatarId(id: String): String =
-    AvatarAliases[id] ?: AvatarOptions.first().id
+fun normalizedAvatarId(id: String): String = validAvatarId(id) ?: AvatarOptions.first().id
+
+/** Only bundled artwork belongs in competitive surfaces, never an account photo URL. */
+@Composable
+internal fun CompetitiveAvatar(id: String?, name: String, modifier: Modifier) {
+    val bundled = validAvatarId(id)
+    if (bundled != null) {
+        PlayerAvatar(bundled, modifier)
+    } else {
+        val trimmed = name.trim().ifEmpty { "?" }
+        Box(modifier, contentAlignment = Alignment.Center) {
+            Text(trimmed.substring(0, trimmed.offsetByCodePoints(0, 1)).uppercase(),
+                style = PaperTypography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+    }
+}
 
 private fun avatarOption(id: String): AvatarOption {
     val normalized = normalizedAvatarId(id)

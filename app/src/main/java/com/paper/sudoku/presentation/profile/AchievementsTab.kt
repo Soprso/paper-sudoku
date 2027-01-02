@@ -6,7 +6,6 @@ import com.paper.sudoku.presentation.components.UpdateDot
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -30,11 +29,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -54,78 +50,12 @@ import com.paper.sudoku.presentation.components.PaperDialogCard
 import com.paper.sudoku.presentation.components.PrimaryActionButton
 import com.paper.sudoku.presentation.components.QuietActionButton
 import com.paper.sudoku.presentation.components.paperEntrance
-import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.presentation.theme.PaperTypography
 import com.paper.sudoku.presentation.theme.SudokuColors
 import com.paper.sudoku.util.formatDuration
 import java.text.NumberFormat
 import java.util.Locale
-
-@Composable
-private fun RankMedallion(
-    letter: String,
-    accent: Color,
-    modifier: Modifier = Modifier,
-    locked: Boolean = false
-) {
-    val colors = LocalSudokuColors.current
-    Box(modifier, contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val radius = size.minDimension * 0.46f
-            val center = Offset(size.width / 2f, size.height / 2f)
-            drawCircle(
-                color = Color.Black.copy(alpha = 0.12f),
-                radius = radius,
-                center = center + Offset(1.5.dp.toPx(), 3.dp.toPx())
-            )
-            drawCircle(
-                brush = Brush.verticalGradient(
-                    listOf(
-                        lerp(accent, Color.White, 0.32f),
-                        accent,
-                        lerp(accent, Color.Black, 0.22f)
-                    )
-                ),
-                radius = radius,
-                center = center
-            )
-            drawCircle(
-                color = if (locked) {
-                    lerp(colors.paperElevated, colors.inkSecondary, 0.12f)
-                } else {
-                    colors.paperElevated
-                },
-                radius = radius * 0.79f,
-                center = center
-            )
-            drawCircle(
-                color = accent.copy(alpha = 0.55f),
-                radius = radius * 0.79f,
-                center = center,
-                style = Stroke(width = 1.4.dp.toPx())
-            )
-            if (!locked) {
-                drawArc(
-                    color = Color.White.copy(alpha = 0.45f),
-                    startAngle = 200f,
-                    sweepAngle = 105f,
-                    useCenter = false,
-                    topLeft = Offset(center.x - radius * 0.92f, center.y - radius * 0.92f),
-                    size = androidx.compose.ui.geometry.Size(radius * 1.84f, radius * 1.84f),
-                    style = Stroke(width = 2.dp.toPx())
-                )
-            }
-        }
-        Text(
-            text = letter,
-            fontFamily = HandwrittenFamily,
-            fontSize = (19f / LocalDensity.current.fontScale).sp,
-            lineHeight = (23f / LocalDensity.current.fontScale).sp,
-            color = if (locked) accent.copy(alpha = 0.85f) else accent
-        )
-    }
-}
 
 @Composable
 private fun AchievementDetailDialog(
@@ -315,15 +245,6 @@ private fun detailProgress(progress: AchievementProgress): String {
 private fun formatPoints(value: Int): String =
     NumberFormat.getIntegerInstance(Locale.getDefault()).format(value.coerceAtLeast(0))
 
-private fun rankAccent(rank: PlayerRank, colors: SudokuColors): Color = when (rank) {
-    PlayerRank.E -> colors.inkSecondary
-    PlayerRank.D -> Color(0xFFB0794A)
-    PlayerRank.C -> colors.sageAccent
-    PlayerRank.B -> colors.accent
-    PlayerRank.A -> Color(0xFF8C7BB8)
-    PlayerRank.S -> Color(0xFFC9971F)
-}
-
 private fun achievementAccent(category: AchievementCategory, colors: SudokuColors): Color = when (category) {
     AchievementCategory.SCORE -> Color(0xFFC9971F)
     AchievementCategory.PUZZLES -> colors.accent
@@ -362,7 +283,7 @@ internal fun RankJourney(rank: RankProgress, solved: Int, best: Int?) {
                     Box(Modifier.weight(1f).clearAndSetSemantics {
                         contentDescription = "${step.title}, ${step.minScore} points, $status"
                     }, contentAlignment = Alignment.Center) {
-                        RankMedallion(step.letter, if (locked) c.inkSecondary else rankAccent(step, c),
+                        com.paper.sudoku.presentation.global.GradeEmblem(step,
                             Modifier.size(if (current) 52.dp else 38.dp), locked)
                         Icon(when { locked -> Icons.Outlined.Lock; current -> Icons.Outlined.ExpandLess; else -> Icons.Outlined.Check },
                             null, Modifier.align(Alignment.BottomEnd).size(16.dp).background(c.paperElevated, CircleShape),

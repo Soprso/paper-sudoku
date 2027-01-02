@@ -53,7 +53,7 @@ private fun Competitor(person: PlayerProfile, run: Run, total: Int, modifier: Mo
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
             Box {
                 BattleAvatar(person.avatarId, Modifier.size(if (compact) 36.dp else 48.dp)
-                    .border(2.dp, outline, CircleShape).padding(3.dp))
+                    .border(2.dp, outline, CircleShape).padding(3.dp), person.name)
                 androidx.compose.animation.AnimatedVisibility(leading, Modifier.align(Alignment.BottomEnd),
                     enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
                     Icon(Icons.Outlined.EmojiEvents, "Leading", Modifier.size(18.dp)

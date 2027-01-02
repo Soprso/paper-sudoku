@@ -213,7 +213,7 @@ private fun PlayerTicket(player: PlayerProfile, label: String, score: Int?, sent
                     if (search != null) {
                         CircularProgressIndicator(Modifier.fillMaxSize(), color = ink, strokeWidth = 3.dp)
                         Swords(Modifier.size(diameter * .45f))
-                    } else if (shown) BattleAvatar(player.avatarId, Modifier.fillMaxSize())
+                    } else if (shown) BattleAvatar(player.avatarId, Modifier.fillMaxSize(), player.name)
                     else Text("?", fontSize = 36.sp, color = ink, fontWeight = FontWeight.Bold)
                 }
             }

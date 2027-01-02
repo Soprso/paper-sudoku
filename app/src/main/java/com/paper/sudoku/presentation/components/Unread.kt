@@ -42,12 +42,14 @@ internal fun UpdateDot(show: Boolean, label: String, modifier: Modifier = Modifi
 internal fun Modifier.readOnView(topic: String): Modifier {
     val updates = LocalUpdates.current
     if (!updates.unread(topic)) return this
+    val audio = com.paper.sudoku.util.LocalUiAudio.current
     val viewed by rememberUpdatedState(LocalViewed.current)
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     var visible by remember(topic) { mutableStateOf(false) }
     LaunchedEffect(visible, lifecycle, updates.owner, topic, updates.value(topic)) {
         if (visible && lifecycle == Lifecycle.State.RESUMED) {
             delay(550)
+            if (topic == "rank") audio?.play(com.paper.sudoku.util.Cue.Promotion)
             viewed(topic)
         }
     }
@@ -60,11 +62,13 @@ internal fun WelcomeGift(allowed: Boolean, modifier: Modifier) {
     val updates = LocalUpdates.current
     val viewed = LocalViewed.current
     var showing by remember(updates.owner) { mutableStateOf(false) }
+    val audio = com.paper.sudoku.util.LocalUiAudio.current
     val pending = updates.unread("gift")
     LaunchedEffect(allowed, updates.owner, pending || showing) {
         if (!allowed) { showing = false; return@LaunchedEffect }
         if (!updates.unread("gift")) return@LaunchedEffect
         delay(500)
+        audio?.play(com.paper.sudoku.util.Cue.Notice)
         showing = true
         withFrameNanos { }
         viewed("gift")

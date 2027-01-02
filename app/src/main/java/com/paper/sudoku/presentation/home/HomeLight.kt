@@ -43,7 +43,7 @@ internal fun homeLight(battle: Boolean, fresh: Boolean = false, enabled: Boolean
     val ink = tint ?: if (battle) Color(0xFF9C65FF) else Color(0xFFF5A527)
     val strength = if (battle) .85f else if (fresh) 1.1f else .46f
     val frame = Modifier.onVisibilityChanged(minFractionVisible = .2f) { visible = it }.drawWithCache {
-        val radius = 10.dp.toPx()
+        val radius = 16.dp.toPx()
         val halo = Brush.horizontalGradient(listOf(ink.copy(.4f), ink, ink.copy(.65f)))
         val beam = Brush.linearGradient(listOf(Color.Transparent, Color.White, Color.Transparent),
             Offset.Zero, Offset(size.width * .28f, size.height * .24f))
@@ -62,6 +62,15 @@ internal fun homeLight(battle: Boolean, fresh: Boolean = false, enabled: Boolean
             drawContent()
             drawRoundRect(ink.copy(.38f * intensity), cornerRadius = CornerRadius(radius), style = edge)
             if (p > 0f && p < 1f) clipPath(clip) {
+                if (fresh || battle) repeat(if (fresh) 5 else 3) { i ->
+                    val x = size.width * (.06f + .86f * ((i * .37f) % 1f))
+                    val y = size.height * (if (i % 2 == 0) .24f else .92f) - p * 12.dp.toPx()
+                    val r = (2 + i % 3).dp.toPx() * pulse
+                    drawLine(ink.copy(pulse * .84f), Offset(x-r,y), Offset(x+r,y), 1.dp.toPx())
+                    drawLine(ink.copy(pulse * .84f), Offset(x,y-r*1.4f), Offset(x,y+r*1.4f), 1.dp.toPx())
+                }
+                drawRoundRect(beam, cornerRadius = CornerRadius(radius), style = edge, alpha = pulse * .7f)
+
                 translate(size.width * (1.65f * p - .42f)) {
                     drawRect(beam, Offset(-size.width, 0f), Size(size.width * 3, size.height),
                         alpha = pulse * intensity * if (dark) .09f else .18f)

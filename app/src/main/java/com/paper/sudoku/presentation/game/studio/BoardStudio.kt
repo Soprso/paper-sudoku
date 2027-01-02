@@ -46,6 +46,10 @@ import com.paper.sudoku.BuildConfig
 import com.paper.sudoku.SudokuApplication
 import com.paper.sudoku.data.partition.PartitionIds
 import com.paper.sudoku.domain.model.BoardSkinId
+import com.paper.sudoku.domain.model.BoardGeometry
+import androidx.compose.animation.animateColorAsState
+import com.paper.sudoku.util.LocalUiAudio
+import com.paper.sudoku.util.Cue
 import com.paper.sudoku.domain.model.BoardShape
 import com.paper.sudoku.domain.model.BoardStudioPreferences
 import com.paper.sudoku.domain.model.BoardWallpaper
@@ -81,6 +85,7 @@ internal fun BoardStudioHost(viewModel: GameViewModel, game: @Composable (Reward
         LocalDifficultyColors provides palette.difficulty
     ) { game(ads) }
     if (open) key(owner) {
+        val gameState by viewModel.state.collectAsStateWithLifecycle()
         val client = (context as SudokuApplication).cosmetics
         val guest = owner == PartitionIds.GUEST
         val cosmeticAds = remember(context) {
@@ -121,7 +126,7 @@ internal fun BoardStudioHost(viewModel: GameViewModel, game: @Composable (Reward
         }, viewModel::selectBoardShape, { id ->
             if (id.storageKey in prefs.verifying) viewModel.retryVerification(client)
             else if (available.locked(id)) wallpaperOffer = id else viewModel.selectBoardWallpaper(id)
-        }, viewModel::closeBoardStudio)
+        }, viewModel::closeBoardStudio, gameState.geometry)
         wallpaperOffer?.takeIf { available.locked(it) }?.let { id ->
             LaunchedEffect(id) { cosmeticAds.prepareForOffer() }
             WallpaperUnlockDialog(id, cancel = { wallpaperOffer = null }) {
@@ -151,7 +156,8 @@ internal fun BoardStudioHost(viewModel: GameViewModel, game: @Composable (Reward
 @Composable
 private fun BoardStudioSelector(
     prefs: BoardStudioPreferences, notice: String?, success: BoardWallpaper?, select: (BoardSkinId) -> Unit,
-    selectShape: (BoardShape) -> Unit, selectWallpaper: (BoardWallpaper) -> Unit, close: () -> Unit
+    selectShape: (BoardShape) -> Unit, selectWallpaper: (BoardWallpaper) -> Unit, close: () -> Unit,
+    geometry: BoardGeometry
 ) {
     val theme = LocalSudokuColors.current
     val window = LocalWindowInfo.current.containerSize
@@ -178,12 +184,13 @@ private fun BoardStudioSelector(
                 Modifier.padding(horizontal = 16.dp), color = theme.ink)
             if (success != null) WallpaperSuccess(success)
             when (tab) {
-                0 -> SkinGrid(prefs, wide, select)
-                1 -> ShapeGrid(prefs, selectShape)
+                0 -> SkinGrid(prefs, wide, geometry, select)
+                1 -> ShapeGrid(prefs, geometry, selectShape)
                 else -> WallpaperGrid(prefs, wide, selectWallpaper)
             }
         }
     }
+    com.paper.sudoku.util.ModalCue()
     if (wide) {
         Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(
@@ -202,7 +209,7 @@ private fun BoardStudioSelector(
 }
 
 @Composable
-private fun ShapeGrid(prefs: BoardStudioPreferences, select: (BoardShape) -> Unit) {
+private fun ShapeGrid(prefs: BoardStudioPreferences, geometry: BoardGeometry, select: (BoardShape) -> Unit) {
     val palette = BoardSkinRegistry[prefs.skin].resolve(LocalSudokuColors.current.isDark)
     val c = palette.colors
     LazyVerticalGrid(
@@ -227,15 +234,16 @@ private fun ShapeGrid(prefs: BoardStudioPreferences, select: (BoardShape) -> Uni
                         null, Modifier.size(19.dp), tint = if (selected) c.accent else c.lineThick)
                 }
                 Spacer(Modifier.height(10.dp))
-                BoardSample(palette, if (rounded) RoundedCornerShape(6.dp) else RectangleShape)
+                BoardSample(palette, if (rounded) RoundedCornerShape(6.dp) else RectangleShape, geometry)
             }
         }
     }
 }
 
 @Composable
-private fun SkinGrid(prefs: BoardStudioPreferences, wide: Boolean, select: (BoardSkinId) -> Unit) {
+private fun SkinGrid(prefs: BoardStudioPreferences, wide: Boolean, geometry: BoardGeometry, select: (BoardSkinId) -> Unit) {
     val theme = LocalSudokuColors.current
+    val audio = LocalUiAudio.current
     LazyVerticalGrid(
         columns = if (wide) GridCells.Adaptive(142.dp) else GridCells.Fixed(2),
         modifier = Modifier.fillMaxSize(),
@@ -255,19 +263,24 @@ private fun SkinGrid(prefs: BoardStudioPreferences, wide: Boolean, select: (Boar
         }
         items(BoardSkinRegistry.skins, key = { it.id.storageKey }) { skin ->
             SkinCard(skin, theme.isDark, prefs.skin == skin.id, prefs.locked(skin.id),
-                skin.id.storageKey in prefs.verifying) { select(skin.id) }
+                skin.id.storageKey in prefs.verifying, prefs.shape, geometry) {
+                if (prefs.skin != skin.id) audio?.play(Cue.Soft)
+                select(skin.id)
+            }
         }
     }
 }
 
 @Composable
-private fun SkinCard(skin: BoardSkin, dark: Boolean, selected: Boolean, locked: Boolean, verifying: Boolean, select: () -> Unit) {
+private fun SkinCard(skin: BoardSkin, dark: Boolean, selected: Boolean, locked: Boolean, verifying: Boolean,
+                     boardShape: BoardShape, geometry: BoardGeometry, select: () -> Unit) {
     val palette = skin.resolve(dark)
     val c = palette.colors
     val shape = RoundedCornerShape(16.dp)
+    val rim by animateColorAsState(if (selected) c.accent else c.border, label = "Skin selection")
     Column(
         Modifier.fillMaxWidth().paperSelection(selected).clip(shape).background(c.paper)
-            .border(if (selected) 2.dp else 1.dp, if (selected) c.accent else c.border, shape)
+            .border(if (selected) 2.dp else 1.dp, rim, shape)
             .selectable(selected, role = Role.RadioButton, onClick = select).padding(10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -285,7 +298,8 @@ private fun SkinCard(skin: BoardSkin, dark: Boolean, selected: Boolean, locked: 
             style = PaperTypography.labelSmall, color = c.accent)
         Spacer(Modifier.height(8.dp))
         Column(Modifier.clearAndSetSemantics {}, horizontalAlignment = Alignment.CenterHorizontally) {
-            BoardSample(palette)
+            BoardSample(palette, if (palette.regions == null) null
+                else if (boardShape == BoardShape.ROUNDED) RoundedCornerShape(6.dp) else RectangleShape, geometry)
             Spacer(Modifier.height(6.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 toolIcons.forEachIndexed { index, icon ->
@@ -317,33 +331,56 @@ private val toolIcons = listOf(Icons.Outlined.Undo, Icons.Outlined.Backspace, Ic
     Icons.Outlined.AutoFixHigh, Icons.Outlined.Lightbulb)
 private const val sample = "103050050103204060060204305010010305"
 
-/** Fixed Mini fragment; no repository, puzzle generator or interactive board. */
+/** A deterministic example in the current geometry. Never preview the player's solution. */
 @Composable
-private fun BoardSample(palette: BoardPalette, outline: Shape? = null) {
+internal fun BoardSample(palette: BoardPalette, outline: Shape? = null, geometry: BoardGeometry = BoardGeometry.MINI) {
     val c = palette.colors
-    val measurer = rememberTextMeasurer()
+    val measurer = rememberTextMeasurer(cacheSize = 16)
     val font = HandwrittenFamily
+    val g = if (palette.regions != null) geometry else BoardGeometry.MINI
+    val focus = (g.size - 1) / 2
+    val selected = focus * g.size + focus
+    val preview = remember(g) {
+        if (g == BoardGeometry.MINI) sample else g.indices.joinToString("") { i ->
+            val x = g.col(i)
+            val y = g.row(i)
+            if (i != selected && (x * 5 + y * 3 + y / 2) % 9 < 5) "0"
+            else g.symbol((y * g.boxWidth + y / g.boxHeight + x) % g.size + 1)
+        }
+    }
+    val hint = preview.indexOfLast { it != '0' }
     Canvas(Modifier.widthIn(max = 146.dp).fillMaxWidth().aspectRatio(1f)
         .then(if (outline == null) Modifier else Modifier.clip(outline).border(1.dp, c.outerLine, outline))) {
-        val cell = size.width / 6
+        val cell = size.width / g.size
         val style = TextStyle(fontFamily = font, fontSize = (cell * .72f).toSp())
         drawRect(c.gridBackground)
-        sample.forEachIndexed { i, digit ->
-            val x = i % 6
-            val y = i / 6
+        preview.forEachIndexed { i, digit ->
+            val x = g.col(i)
+            val y = g.row(i)
             val origin = Offset(x * cell, y * cell)
+            val tone = palette.regions?.get(g, i) ?: c
             val fill = when {
-                i == 14 -> c.pinkAccentSoft
-                x == 2 || y == 2 || (y == 3 && x < 3) -> c.relatedCell
-                else -> c.gridBackground
+                i == selected -> if (palette.regions != null) tone.matchingCell else tone.pinkAccentSoft
+                palette.regions != null && i == hint -> tone.hintWash
+                palette.regions != null && digit == preview[selected] -> tone.matchingNumberCell
+                x == focus || y == focus || g.box(i) == g.box(selected) -> tone.relatedCell
+                else -> tone.gridBackground
             }
             drawRect(fill, origin, Size(cell, cell))
-            if (i == 14) drawRect(c.pinkAccent, origin, Size(cell, cell), style = Stroke(1.5.dp.toPx()))
+            if (i == selected) drawRect(tone.pinkAccent, origin, Size(cell, cell), style = Stroke(1.5.dp.toPx()))
             if (digit != '0') {
                 val layout = measurer.measure(digit.toString(), style)
-                drawText(layout, if (i == 14 || i == 9 || i == 33) c.userNumber else c.fixedClue,
+                drawText(layout, when {
+                    i == hint && palette.regions != null -> tone.hint
+                    i == selected || i == 9 || i == 33 -> tone.userNumber
+                    else -> tone.fixedClue
+                },
                     origin + Offset((cell - layout.size.width) / 2, (cell - layout.size.height) / 2))
             }
+        }
+        if (palette.regions != null) {
+            regionGrid(palette.regions, g, preview = true)
+            return@Canvas
         }
         for (i in 1..5) {
             val p = cell * i

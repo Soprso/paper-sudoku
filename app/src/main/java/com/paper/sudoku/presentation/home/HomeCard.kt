@@ -8,7 +8,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import com.paper.sudoku.R
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -26,7 +31,7 @@ internal enum class HomeTone(val wash: Color, val ink: Color, val nightInk: Colo
     Sage(Color(0xFFDCE9D8), Color(0xFF346F59), Color(0xFF86B99F)),
     Peach(Color(0xFFF5DFC6), Color(0xFF885C27), Color(0xFFE8B77C)),
     Rose(Color(0xFFF0DCD8), Color(0xFF9B4B50), Color(0xFFDE9292)),
-    Stone(Color(0xFFE5E5DF), Color(0xFF454545), Color(0xFFD0D0C8)),
+    Stone(Color(0xFFDDD7F0), Color(0xFF493366), Color(0xFFCAB7FA)),
     Blue(Color(0xFFD8E5F0), Color(0xFF476982), Color(0xFF83AEEA)),
     Violet(Color(0xFFE3D9EF), Color(0xFF705589), Color(0xFFB8A4DE)),
     Gold(Color(0xFFF3E1BA), Color(0xFF805C23), Color(0xFFD6B875))
@@ -61,15 +66,15 @@ internal fun HomeCard(
 ) {
     val colors = LocalSudokuColors.current
     val dark = colors.paper.luminance() < 0.5f
-    val base = lerp(colors.paperElevated, tone.foreground(), if (dark) .028f else .012f)
-    val pigment = if (dark) lerp(base, tone.nightInk, 0.13f) else tone.wash
+    val base = lerp(colors.paperElevated, tone.foreground(), if (dark) .095f else .024f)
+    val pigment = if (dark) lerp(base, tone.nightInk, 0.22f) else tone.wash
     Surface(
-        modifier = modifier.paperEntrance(tone.ordinal * 17),
-        shape = RoundedCornerShape(10.dp),
+        modifier = modifier.paperEntrance(if (LocalDebut.current) 65 + tone.ordinal * 54 else 0, if (LocalDebut.current) 13f else 3f),
+        shape = RoundedCornerShape(16.dp),
         color = base,
         contentColor = colors.ink,
-        border = BorderStroke(1.dp, lerp(colors.border, tone.foreground(), .14f)),
-        shadowElevation = 1.dp
+        border = BorderStroke(1.dp, Brush.linearGradient(listOf(lerp(base, Color.White, .5f), tone.foreground().copy(.39f), tone.foreground().copy(.2f)))),
+        shadowElevation = 4.dp
     ) {
         Box(Modifier.drawWithCache {
             val w = size.width
@@ -103,4 +108,26 @@ internal fun HomeCard(
             Box(Modifier.padding(contentPadding), content = content)
         }
     }
+}
+
+internal val LocalDebut = staticCompositionLocalOf { false }
+
+@Composable
+internal fun BoardArt(tone: HomeTone, modifier: Modifier) {
+    val art = when (tone) {
+        HomeTone.Sage -> R.drawable.board_sage
+        HomeTone.Peach -> R.drawable.board_peach
+        HomeTone.Rose -> R.drawable.board_rose
+        HomeTone.Stone -> R.drawable.board_stone
+        HomeTone.Blue -> R.drawable.board_blue
+        HomeTone.Violet -> R.drawable.board_violet
+        HomeTone.Gold -> error("Daily Challenge uses a calendar")
+    }
+    Image(painterResource(art), null, modifier)
+}
+
+internal fun Modifier.enamel(tint: Color): Modifier {
+    val shape = RoundedCornerShape(10.dp)
+    return background(Brush.verticalGradient(listOf(lerp(tint, Color.White, .08f), tint,
+        lerp(tint, Color.Black, .13f))), shape).border(1.dp, Color.White.copy(.22f), shape)
 }

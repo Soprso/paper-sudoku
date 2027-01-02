@@ -1,5 +1,6 @@
 package com.paper.sudoku.presentation.components
 
+import com.paper.sudoku.util.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -83,7 +84,10 @@ fun PaperDialogCard(
     containerColor: Color = LocalSudokuColors.current.paperElevated,
     borderColor: Color = LocalSudokuColors.current.border,
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
-) = PaperCard(modifier.paperEntrance(), contentPadding, containerColor, borderColor, 14.dp, content)
+) {
+    ModalCue()
+    PaperCard(modifier.paperEntrance(), contentPadding, containerColor, borderColor, 14.dp, content)
+}
 
 internal val SmallActionShape = RoundedCornerShape(6.dp)
 internal val PaperDialogShape = RoundedCornerShape(14.dp)
@@ -243,6 +247,7 @@ fun PrimaryActionButton(
     textStyle: TextStyle = PaperTypography.labelLarge
 ) {
     val colors = LocalSudokuColors.current
+    val audio = LocalUiAudio.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
@@ -251,7 +256,7 @@ fun PrimaryActionButton(
         label = "primary-button-press"
     )
     Button(
-        onClick = onClick,
+        onClick = { audio?.play(Cue.Tap); onClick() },
         modifier = modifier.heightIn(min = 52.dp).scale(pressScale),
         enabled = enabled,
         interactionSource = interaction,
@@ -285,6 +290,7 @@ fun QuietActionButton(
     textStyle: TextStyle = PaperTypography.labelLarge
 ) {
     val colors = LocalSudokuColors.current
+    val audio = LocalUiAudio.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
@@ -294,7 +300,7 @@ fun QuietActionButton(
     )
     TextButton(
         shape = SmallActionShape,
-        onClick = onClick,
+        onClick = { audio?.play(Cue.Tap); onClick() },
         modifier = modifier.heightIn(min = 52.dp).scale(pressScale),
         enabled = enabled,
         interactionSource = interaction

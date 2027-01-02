@@ -68,6 +68,8 @@ import com.paper.sudoku.presentation.game.HintBulbEvent
 import com.paper.sudoku.presentation.theme.HandwrittenFamily
 import com.paper.sudoku.presentation.theme.LocalSudokuColors
 import com.paper.sudoku.presentation.game.studio.LocalBoardPalette
+import com.paper.sudoku.presentation.game.studio.regionGrid
+import com.paper.sudoku.presentation.theme.SudokuColors
 import com.paper.sudoku.presentation.game.studio.LocalBoardShape
 import com.paper.sudoku.presentation.theme.OpticalTier
 import com.paper.sudoku.presentation.theme.opticalSp
@@ -139,6 +141,8 @@ fun SudokuBoard(
 ) {
     val colors = LocalSudokuColors.current
     val styled = LocalBoardPalette.current?.classic == false
+    val regions = LocalBoardPalette.current?.regions
+    fun at(index: Int) = regions?.get(geometry, index) ?: colors
     val outline = if (championship) RoundedCornerShape(0.dp) else LocalBoardShape.current
     val n = geometry.size
     val selectedValue = selectedIndex?.let { cells.getOrNull(it)?.value } ?: 0
@@ -241,42 +245,53 @@ fun SudokuBoard(
             for (index in geometry.indices) {
                 val row = geometry.row(index)
                 val col = geometry.col(index)
+                val tone = at(index)
                 val cellValue = cells[index].value
                 fun wash(selected: Int?, digit: Int): Color? {
                     val matching = highlightMatchingNumbers && digit != 0 && cellValue == digit
                     return when {
-                        matching -> if (styled && selected == index) colors.matchingCell else colors.matchingNumberCell
-                        selected == index -> colors.pinkAccentSoft
+                        matching -> if (styled && selected == index) tone.matchingCell else tone.matchingNumberCell
+                        selected == index -> tone.pinkAccentSoft
                         selected != null && (row == geometry.row(selected) || col == geometry.col(selected) ||
-                            geometry.box(index) == geometry.box(selected)) -> colors.relatedCell
-                        else -> null
+                            geometry.box(index) == geometry.box(selected)) -> tone.relatedCell
+                        else -> if (regions != null) tone.gridBackground else null
                     }
                 }
                 var fill = wash(selectedIndex, effectiveNumber)
                 if (selection.progress.value < 1f) {
                     val old = wash(selection.index, selection.digit)
-                    if (old != fill) fill = androidx.compose.ui.graphics.lerp(old ?: colors.gridBackground,
-                        fill ?: colors.gridBackground, selection.progress.value)
+                    if (old != fill) fill = androidx.compose.ui.graphics.lerp(old ?: tone.gridBackground,
+                        fill ?: tone.gridBackground, selection.progress.value)
                 }
                 if (highlightMistakes && index in errorIndices) {
-                    fill = if (styled) colors.errorWash else blend(fill ?: colors.gridBackground, colors.error, 0.28f)
+                    fill = if (styled) tone.errorWash else blend(fill ?: tone.gridBackground, tone.error, 0.28f)
                 }
                 if (cells[index].hinted) {
-                    fill = if (styled) colors.hintWash else blend(fill ?: colors.gridBackground, colors.hint, 0.10f)
+                    fill = if (styled) tone.hintWash else blend(fill ?: tone.gridBackground, tone.hint, 0.10f)
                 }
-                // Hint highlighting: the relevant unit gets a faint sage wash,
-                // the deduced cell (later levels) a stronger blue wash.
-                if (index in hintFocusIndices) {
-                    fill = blend(fill ?: colors.gridBackground, colors.sageAccent, 0.16f)
-                }
-                if (index in hintEliminationIndices && index !in hintPatternIndices) {
-                    fill = blend(fill ?: colors.gridBackground, colors.error, 0.10f)
-                }
-                if (index in hintPatternIndices) {
-                    fill = blend(fill ?: colors.gridBackground, colors.accent, 0.18f)
-                }
-                if (index == hintTargetIndex) {
-                    fill = blend(fill ?: colors.gridBackground, colors.accent, 0.22f)
+                if (regions != null) {
+                    // Reserve one bounded wash rather than stacking translucent hints on an error/selection.
+                    fill = when {
+                        index == hintTargetIndex || index in hintPatternIndices -> tone.hintWash
+                        index in hintEliminationIndices -> tone.errorWash
+                        index in hintFocusIndices && fill == tone.gridBackground -> tone.relatedCell
+                        else -> fill
+                    }
+                } else {
+                    // Hint highlighting: the relevant unit gets a faint sage wash,
+                    // the deduced cell (later levels) a stronger blue wash.
+                    if (index in hintFocusIndices) {
+                        fill = blend(fill ?: tone.gridBackground, tone.sageAccent, 0.16f)
+                    }
+                    if (index in hintEliminationIndices && index !in hintPatternIndices) {
+                        fill = blend(fill ?: tone.gridBackground, tone.error, 0.10f)
+                    }
+                    if (index in hintPatternIndices) {
+                        fill = blend(fill ?: tone.gridBackground, tone.accent, 0.18f)
+                    }
+                    if (index == hintTargetIndex) {
+                        fill = blend(fill ?: tone.gridBackground, tone.accent, 0.22f)
+                    }
                 }
                 if (fill != null) {
                     drawRect(
@@ -296,7 +311,7 @@ fun SudokuBoard(
                     val row = geometry.row(index)
                     val col = geometry.col(index)
                     drawRect(
-                        color = colors.completionHighlight.copy(alpha = 0.75f * intensity),
+                        color = at(index).completionHighlight.copy(alpha = 0.75f * intensity),
                         topLeft = Offset(col * cell, row * cell),
                         size = Size(cell + 0.7f, cell + 0.7f)
                     )
@@ -307,7 +322,7 @@ fun SudokuBoard(
             val thin = 0.6.dp.toPx().coerceAtLeast(0.8f)
             val thick = 2.2.dp.toPx().coerceAtLeast(1.8f)
             val outerStroke = 2.5.dp.toPx().coerceAtLeast(2.0f)
-            for (i in 0..n) {
+            if (regions != null) regionGrid(regions, geometry) else for (i in 0..n) {
                 val isOuter = i == 0 || i == n
                 fun stroke(isThick: Boolean) = when {
                     isOuter -> outerStroke
@@ -342,7 +357,7 @@ fun SudokuBoard(
                 val col = geometry.col(index)
                 val inset = 1.5.dp.toPx() + (1f - strength) * cell * .055f
                 drawRect(
-                    color = colors.pinkAccent, alpha = strength,
+                    color = at(index).pinkAccent, alpha = strength,
                     topLeft = Offset(col * cell + inset, row * cell + inset),
                     size = Size(cell - inset * 2, cell - inset * 2),
                     style = Stroke(width = 2.dp.toPx())
@@ -350,7 +365,7 @@ fun SudokuBoard(
                 // Subtle inner glow
                 val innerInset = 3.5.dp.toPx()
                 drawRect(
-                    color = colors.pinkAccentSoft, alpha = strength,
+                    color = at(index).pinkAccentSoft, alpha = strength,
                     topLeft = Offset(col * cell + innerInset, row * cell + innerInset),
                     size = Size(cell - innerInset * 2, cell - innerInset * 2),
                     style = Stroke(width = 1.dp.toPx())
@@ -374,7 +389,7 @@ fun SudokuBoard(
                 val col = geometry.col(hintTargetIndex)
                 val inset = 1.5.dp.toPx()
                 drawRect(
-                    color = colors.accent,
+                    color = regions?.get(geometry, hintTargetIndex)?.hint ?: colors.accent,
                     topLeft = Offset(col * cell + inset, row * cell + inset),
                     size = Size(cell - inset * 2, cell - inset * 2),
                     style = Stroke(width = 2.dp.toPx())
@@ -390,7 +405,7 @@ fun SudokuBoard(
                 val col = geometry.col(index)
                 val inset = 1.5.dp.toPx()
                 drawRect(
-                    color = colors.accent,
+                    color = regions?.get(geometry, index)?.hint ?: colors.accent,
                     topLeft = Offset(col * cell + inset, row * cell + inset),
                     size = Size(cell - inset * 2, cell - inset * 2),
                     style = Stroke(width = 2.dp.toPx())
@@ -402,7 +417,7 @@ fun SudokuBoard(
                 val col = geometry.col(index)
                 val inset = 2.dp.toPx()
                 drawRect(
-                    color = colors.error.copy(alpha = 0.65f),
+                    color = regions?.get(geometry, index)?.error ?: colors.error.copy(alpha = 0.65f),
                     topLeft = Offset(col * cell + inset, row * cell + inset),
                     size = Size(cell - inset * 2, cell - inset * 2),
                     style = Stroke(width = 1.5.dp.toPx())
@@ -420,11 +435,17 @@ fun SudokuBoard(
                         y = (row + 1) * cell - cell * 0.18f
                     )
                     drawCircle(
-                        color = colors.error,
+                        color = at(index).error,
                         radius = (cell * 0.065f).coerceAtLeast(1.4f),
                         center = center
                     )
                 }
+            }
+            if (regions != null && highlightMistakes) for (index in errorIndices) {
+                if (index !in geometry.indices) continue
+                val y = (geometry.row(index) + .87f) * cell
+                val x = (geometry.col(index) + .5f) * cell
+                drawLine(at(index).error, Offset(x - cell*.18f, y), Offset(x + cell*.18f, y), 1.6.dp.toPx())
             }
         }
 
@@ -473,6 +494,7 @@ fun SudokuBoard(
                             contentAlignment = Alignment.Center
                         ) {
                             CellContent(
+                                colors = at(index), regional = regions != null,
                                 geometry = geometry,
                                 cell = cell,
                                 index = index,
@@ -505,7 +527,7 @@ fun SudokuBoard(
             androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
                 val cell = size.width / n
                 val fade = spotlightFade.value.coerceIn(0f, 1f)
-                val baseAlpha = 0.62f
+                val baseAlpha = if (regions != null) .035f else 0.62f
                 val current = currentSpotlight
                 val previous = previousSpotlight
                 val entering = previous.isEmpty() && current.isNotEmpty()
@@ -526,7 +548,7 @@ fun SudokuBoard(
                     val row = geometry.row(index)
                     val col = geometry.col(index)
                     drawRect(
-                        color = colors.paperElevated.copy(alpha = alpha),
+                        color = at(index).paperElevated.copy(alpha = alpha),
                         topLeft = Offset(col * cell, row * cell),
                         size = Size(cell + 0.7f, cell + 0.7f)
                     )
@@ -674,6 +696,7 @@ private class InkChange(val before: List<SudokuCell>, val manualEntry: Int?) {
 
 @Composable
 private fun CellContent(
+    colors: SudokuColors, regional: Boolean,
     geometry: BoardGeometry,
     cell: SudokuCell,
     index: Int,
@@ -692,7 +715,6 @@ private fun CellContent(
     emphasizedCandidates: Boolean = false,
     dimmed: Boolean = false
 ) {
-    val colors = LocalSudokuColors.current
     val dimAlpha by animateFloatAsState(if (dimmed) .15f else 1f, tween(if (dimmed) 160 else 220), label = "hint dim")
     val old = change?.before?.get(index)
     val manual = change?.manualEntry == index && cell.value != 0 && old?.value != cell.value
@@ -702,7 +724,7 @@ private fun CellContent(
     Box(Modifier.fillMaxSize().drawBehind {
         if (mistake) {
             val t = change!!.progress.value
-            if (t < 1f) drawRect(colors.error, alpha = .19f * sin(Math.PI * t).toFloat())
+            if (t < 1f) drawRect(if (regional) colors.errorWash else colors.error, alpha = .19f * sin(Math.PI * t).toFloat())
         }
     }, contentAlignment = Alignment.Center) {
         // Outgoing ink is not a second accessible value.
@@ -758,6 +780,7 @@ private fun CellContent(
                     .graphicsLayer { alpha = dimAlpha }
             ) {
                 CandidateHintGrid(
+                    colors = colors, regional = regional,
                     geometry = geometry,
                     digits = candidateOverlay,
                     eliminated = eliminatedCandidates,
@@ -778,7 +801,7 @@ private fun CellContent(
                         scaleY = scaleX
                     }
             ) {
-                NoteGrid(geometry, cell.notes, noteSize, old?.notes ?: cell.notes, change?.progress, stagger)
+                NoteGrid(colors, geometry, cell.notes, noteSize, old?.notes ?: cell.notes, change?.progress, stagger)
             }
         }
     }
@@ -786,6 +809,7 @@ private fun CellContent(
 
 @Composable
 private fun NoteGrid(
+    colors: SudokuColors,
     geometry: BoardGeometry,
     notes: Set<Int>,
     fontSize: androidx.compose.ui.unit.TextUnit,
@@ -793,7 +817,6 @@ private fun NoteGrid(
     progress: Progress?,
     stagger: Float
 ) {
-    val colors = LocalSudokuColors.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -838,13 +861,13 @@ private fun NoteGrid(
 
 @Composable
 private fun CandidateHintGrid(
+    colors: SudokuColors, regional: Boolean,
     geometry: BoardGeometry,
     digits: Set<Int>,
     eliminated: Set<Int>,
     emphasized: Boolean,
     fontSize: androidx.compose.ui.unit.TextUnit
 ) {
-    val colors = LocalSudokuColors.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -867,7 +890,7 @@ private fun CandidateHintGrid(
                                 fontSize = fontSize,
                                 lineHeight = fontSize,
                                 color = when {
-                                    removed -> colors.error.copy(alpha = 0.85f)
+                                    removed -> if (regional) colors.error else colors.error.copy(alpha = 0.85f)
                                     emphasized -> colors.accent
                                     else -> colors.pencil
                                 },

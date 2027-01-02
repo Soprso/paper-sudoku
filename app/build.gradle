@@ -116,8 +116,9 @@ android {
         applicationId "com.paper.sudoku"
         minSdk 26
         targetSdk 36
-        versionCode 7
-        versionName "1.3.0"
+        versionCode 8
+        versionName "1.4.0"
+        buildConfigField "boolean", "PUBLIC_AVATARS_ENABLED", "false"
         buildConfigField "boolean", "BATTLE_ENABLED", "false"
         buildConfigField "boolean", "COSMETIC_A015_INTEGRATION", "false"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -139,6 +140,7 @@ android {
 
     buildTypes {
         debug {
+            buildConfigField "boolean", "PUBLIC_AVATARS_ENABLED", pencilStaging.toString()
             buildConfigField "boolean", "BATTLE_ENABLED", staging.toString()
             if (staging) applicationIdSuffix ".staging"
             buildConfigField "String", "CHAMPIONSHIP_ORIGIN", developmentOrigin
@@ -161,10 +163,10 @@ android {
             // Only opt in for a release whose backend supports Battle.
             buildConfigField "boolean", "BATTLE_ENABLED",
                 (providers.gradleProperty("battleReleaseEnabled").orNull == "true").toString()
-            // The client can reach the service; the server still controls activation.
+            // Battle shares the production origin. Championship stays off independently.
             buildConfigField "String", "CHAMPIONSHIP_ORIGIN", productionOrigin
             buildConfigField "String", "PENCIL_ORIGIN", championshipOrigin("Production", "pencil")
-            buildConfigField "boolean", "CHAMPIONSHIP_ENABLED", (productionOrigin != '""').toString()
+            buildConfigField "boolean", "CHAMPIONSHIP_ENABLED", "false"
             buildConfigField "boolean", "CHALLENGE_VAULT_PURCHASE_ENABLED",
                 challengeVaultPurchaseEnabled.toString()
             minifyEnabled true

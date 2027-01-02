@@ -75,6 +75,7 @@ internal fun JournalBoardCard(
     illustration: @Composable (Modifier) -> Unit
 ) {
     val tint = tone.foreground()
+    val onTint = if (com.paper.sudoku.presentation.theme.LocalSudokuColors.current.isDark) Color(0xFF181529) else Color.White
     val ink = homeSupportingInk()
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
@@ -89,7 +90,7 @@ internal fun JournalBoardCard(
     ) {
         Column(Modifier.fillMaxSize()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                illustration(Modifier.size(36.dp).paperEntrance(65 + tone.ordinal * 16))
+                illustration(Modifier.size(41.dp))
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
                     Text(title, style = if (detail == null) PaperTypography.titleMedium else PaperTypography.titleSmall,
@@ -107,14 +108,14 @@ internal fun JournalBoardCard(
             ChapterTrack(chapter, percent, tint, previousChapterComplete)
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(Modifier.weight(1f).heightIn(min = 48.dp).background(tint.copy(alpha = .105f), SmallActionShape)
+                Row(Modifier.weight(1f).heightIn(min = 48.dp).enamel(tint)
                     .padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                    Icon(Icons.Outlined.PlayArrow, null, Modifier.size(18.dp), tint = tint)
+                    Icon(Icons.Outlined.PlayArrow, null, Modifier.size(18.dp), tint = onTint)
                     Column {
-                        Text(action, style = PaperTypography.labelMedium, color = tint)
+                        Text(action, style = PaperTypography.labelMedium, color = onTint, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                         Text("Board ${board ?: "…"}", style = PaperTypography.labelMedium.copy(
-                            fontSize = 12.sp, letterSpacing = 0.sp), color = ink)
+                            fontSize = 12.sp, letterSpacing = 0.sp), color = onTint)
                     }
                 }
                 Row(Modifier.size(48.dp).clip(SmallActionShape)
@@ -149,7 +150,7 @@ private fun ChapterTrack(chapter: Int?, percent: Int?, tint: Color, previousChap
         }
     }
     LaunchedEffect(chapter, percent) {
-        fill.animateTo((percent ?: 0).coerceIn(0, 100) / 100f, tween(360))
+        fill.animateTo((percent ?: 0).coerceIn(0, 100) / 100f, tween(630))
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) {
@@ -167,17 +168,20 @@ private fun ChapterTrack(chapter: Int?, percent: Int?, tint: Color, previousChap
     }
     Spacer(Modifier.height(5.dp))
     // Both repositories use ten boards per chapter. A dash is a board, not a score.
-    Canvas(Modifier.fillMaxWidth().height(4.dp).semantics {
+    Canvas(Modifier.fillMaxWidth().height(6.dp).semantics {
         if (percent != null) progressBarRangeInfo = ProgressBarRangeInfo(percent.coerceIn(0, 100) / 100f, 0f..1f)
     }) {
         val gap = 2.dp.toPx()
         val width = ((size.width - gap * 9) / 10).coerceAtLeast(0f)
-        val corner = CornerRadius(1.dp.toPx())
+        val corner = CornerRadius(3.dp.toPx())
         repeat(10) { i ->
             val origin = Offset(i * (width + gap), 0f)
             drawRoundRect(tint.copy(alpha = .18f), origin, Size(width, size.height), corner)
             val p = (fill.value * 10 - i).coerceIn(0f, 1f)
-            if (p > 0) drawRoundRect(tint, origin, Size(width * p, size.height), corner)
+            if (p > 0) {
+                drawRoundRect(tint, origin, Size(width * p, size.height), corner)
+                drawRoundRect(Color.White.copy(.32f), origin, Size(width * p, size.height * .38f), corner)
+            }
         }
     }
 }

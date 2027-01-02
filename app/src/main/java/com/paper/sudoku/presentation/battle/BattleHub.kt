@@ -40,7 +40,7 @@ private fun Identity(person: PlayerProfile, rank: RankProgress?) {
     val tint = violet(c.isDark)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Box {
-            BattleAvatar(person.avatarId, Modifier.size(60.dp).border(2.dp, tint, CircleShape).padding(4.dp))
+            BattleAvatar(person.avatarId, Modifier.size(60.dp).border(2.dp, tint, CircleShape).padding(4.dp), person.name)
             if (rank != null) Box(Modifier.align(Alignment.BottomEnd).sizeIn(minWidth = 23.dp, minHeight = 23.dp)
                 .background(tint, CircleShape), contentAlignment = Alignment.Center) {
                 Text(rank.rank.letter, color = c.onAccent, style = PaperTypography.labelLarge, fontWeight = FontWeight.Bold)
@@ -87,7 +87,7 @@ internal fun PlayerSheet(vm: BattleViewModel, rival: Boolean, dismiss: () -> Uni
                 .padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BattleAvatar(person.avatarId, Modifier.size(88.dp).border(2.dp, tint, CircleShape).padding(5.dp))
+                    BattleAvatar(person.avatarId, Modifier.size(88.dp).border(2.dp, tint, CircleShape).padding(5.dp), person.name)
                     Text(person.name, style = PaperTypography.headlineSmall, fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(role, Modifier.background(tint.copy(.1f), CircleShape).padding(horizontal = 12.dp, vertical = 4.dp),
